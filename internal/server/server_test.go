@@ -312,8 +312,9 @@ func TestServer_EmbeddedUIDistilledContracts(t *testing.T) {
 	}
 	assertUnauth(t, h, ts.URL, http.MethodGet, "/api/prefs", nil)
 	for _, step := range [][3]string{
-		{http.MethodGet, "", mcp.ModelIconPackElements}, {http.MethodPost, `{"model_icon_pack":"physics"}`, mcp.ModelIconPackPhysics},
 		{http.MethodGet, "", mcp.ModelIconPackPhysics}, {http.MethodPost, `{"model_icon_pack":"elements"}`, mcp.ModelIconPackElements},
+		{http.MethodGet, "", mcp.ModelIconPackElements}, {http.MethodPost, `{"model_icon_pack":"physics"}`, mcp.ModelIconPackPhysics},
+		{http.MethodGet, "", mcp.ModelIconPackPhysics},
 	} {
 		var p mcp.UIPrefs
 		mustLiveOK(t, h, ts.URL, step[0], "/api/prefs", step[1], &p)
@@ -1668,9 +1669,9 @@ const bGpt5 = fmt.resolveModelBadge('gpt-5.4', [], 'physics');
 assert(bGpt5.kind === '3p' && bGpt5.symbol === 'GP', 'non-celestial gpt stays 3p');
 const bCustom = fmt.resolveModelBadge('Aurora (XHigh)', [], 'elements');
 const bCustomLow = fmt.resolveModelBadge('Aurora (Low)', [], 'elements');
-assert(bCustom.kind === 'element' && bCustom.symbol === 'Au' && bCustom.tone === bCustomLow.tone, 'custom family deterministic tone & symbol');
+assert(bCustom.kind === '3p' && bCustom.key === '3p' && bCustom.tone === '3p' && bCustom.symbol === '3P' && bCustom.fullLabel === 'Aurora (XHigh)' && bCustom.tone === bCustomLow.tone, 'unknown nonempty model returns neutral 3p pill and retains label');
 const bEnum = fmt.resolveModelBadge({ model_enum: 'MODEL_CUSTOM_ENGINE_HIGH' }, [], 'elements');
-assert(bEnum.fullLabel === 'Custom Engine (High)' && bEnum.symbol === 'CE', 'humanized enum fallback');
+assert(bEnum.fullLabel === 'Custom Engine (High)' && bEnum.kind === '3p' && bEnum.key === '3p' && bEnum.tone === '3p' && bEnum.symbol === '3P', 'humanized unknown enum fallback retains label with neutral 3p pill');
 assert(fmt.shortBucketLabel('google-flash-lite') === 'flash-lite', 'shortBucketLabel google-flash-lite');
 assert(fmt.shortBucketLabel('google-pro') === 'pro', 'shortBucketLabel google-pro');
 assert(fmt.shortBucketLabel('anthropic-3p') === '3p', 'shortBucketLabel anthropic-3p');

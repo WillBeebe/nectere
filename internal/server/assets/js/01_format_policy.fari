@@ -551,7 +551,7 @@ export pure fn normalize_model_icon_pack(clean: Utf8<0, 32>) -> Utf8<0, 16>
         "elements" -> "elements"
         "physics"  -> "physics"
         "text"     -> "text"
-        _          -> "elements"
+        _          -> "physics"
     end
 end
 
@@ -603,7 +603,7 @@ export pure fn normalize_graph_bg_theme(clean: Utf8<0, 32>) -> Utf8<0, 16>
         "off"      -> "off"
         "static"   -> "off"
         "none"     -> "off"
-        _          -> "krypton"
+        _          -> "titanium"
     end
 end
 
@@ -626,7 +626,17 @@ export pure fn normalize_graph_bg_texture(clean: Utf8<0, 32>) -> Utf8<0, 16>
         "topo"     -> "topo"
         "contour"  -> "topo"
         "contours" -> "topo"
-        _          -> "strokes"
+        _          -> "ascii"
+    end
+end
+
+export pure fn normalize_graph_state_pools(clean: Utf8<0, 16>) -> Bool
+    match clean
+        "false" -> false
+        "0"     -> false
+        "off"   -> false
+        "no"    -> false
+        _       -> true
     end
 end
 

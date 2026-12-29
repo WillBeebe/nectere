@@ -652,7 +652,7 @@
         t.resolution_reason || '', t.hold_reason || '', (t.missing_obligations || []).length,
         t.lifecycle_receipt?.signature || '', bucket, orphanHint ? (orphanHint.covered_paths || []).length : 0,
         am?.state || '', am?.model_enum || '', am?.model_label || '', mTok,
-        N.ui?.getModelIconPack?.() || 'elements', inspectorAuxSig(itemPrefix),
+        N.ui?.getModelIconPack?.() || 'physics', inspectorAuxSig(itemPrefix),
       ].join('|');
       if (sameDomKey(body, 'inspector', taskSig)) return;
       const humanTitle = humanizeTaskTitle(t.name) || t.name;
@@ -1247,7 +1247,7 @@
         qs('members-role-summary').textContent = '';
       }
     }
-    const iconPack = N.ui?.getModelIconPack?.() || 'elements';
+    const iconPack = N.ui?.getModelIconPack?.() || 'physics';
     const remoteRun = isRemoteSwarm(sw);
     const remoteHost = swarmHostLabel(sw);
     if (

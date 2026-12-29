@@ -979,10 +979,18 @@ lg.resize();
 const bp = lg.getPerfStats();
 assert(bp.backingW * bp.backingH > 0 && bp.backingW * bp.backingH <= 400000,
   '3840x2160 backdrop must enforce 400k px cap, got ' + (bp.backingW * bp.backingH));
+const poolNodes100 = Array.from({ length: 100 }, (_, i) => ({ key: 'p:' + i, bucket: i % 4 === 0 ? 'running' : i % 4 === 1 ? 'ok' : 'waiting' }));
+const poolPos100 = new Map(poolNodes100.map((n, i) => [n.key, { x: (i % 10) * 260, y: Math.floor(i / 10) * 140, w: 220, h: 114 }]));
+lg.syncGraph({ orientation: 'TD', zoom: 1, nodes: poolNodes100, pos: poolPos100 });
+const bpPool = lg.getPerfStats();
+assert(bpPool.poolBackingW * bpPool.poolBackingH <= 65536 && bpPool.poolCount <= 36,
+  '3840x2160 100-node state pools must stay within 64k px & 36-node cap: ' + JSON.stringify(bpPool));
 const firstCv = surf.children.find((c) => c.tagName === 'CANVAS');
 assert(Boolean(firstCv), 'backdrop created canvas');
 firstCv.dispatch({ type: 'webglcontextlost', preventDefault() {} });
 lg.releaseNow();
+const bpRel = lg.getPerfStats();
+assert(bpRel.poolBackingW === 0 && bpRel.poolBackingH === 0, 'releaseNow must zero pool canvas: ' + JSON.stringify(bpRel));
 assert(lostCalled >= 1, 'backdrop releaseNow calls WEBGL_lose_context');
 lg.setTheme('krypton');
 lg.resize();

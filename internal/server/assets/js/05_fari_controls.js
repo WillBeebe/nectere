@@ -26,7 +26,7 @@
         physics: { tag: 'Elemental', intent: 'PickElemental' },
         text: { tag: 'Text', field: 'text_pack', intent: 'PickText' },
       },
-      selected: (_v, st) => st.prefs?.modelIconPack || N.ui?.getModelIconPack?.() || 'elements',
+      selected: (_v, st) => st.prefs?.modelIconPack || N.ui?.getModelIconPack?.() || 'physics',
       commit: value => N.ui?.setModelIconPack?.(value, { persist: false }),
       prefKey: 'model_icon_pack',
     },
@@ -40,7 +40,7 @@
         argon: { tag: 'Argon', intent: 'PickArgon' },
         off: { tag: 'Off', intent: 'PickOff' },
       },
-      selected: (_v, st) => st.prefs?.graphBgTheme || N.livingGrid?.getTheme?.() || 'krypton',
+      selected: (_v, st) => st.prefs?.graphBgTheme || N.livingGrid?.getTheme?.() || 'titanium',
       commit: value => {
         N.livingGrid?.setTheme?.(value, { persist: false });
         if (N.store && N.actions?.prefsUpdated && N.store.getState().prefs?.graphBgTheme !== value) {
@@ -64,7 +64,7 @@
         runes: { tag: 'Runes', intent: 'PickRunes' },
         topo: { tag: 'Topo', intent: 'PickTopo' },
       },
-      selected: (_v, st) => st.prefs?.graphBgTexture || N.ui?.getGraphBgTexture?.() || 'strokes',
+      selected: (_v, st) => st.prefs?.graphBgTexture || N.ui?.getGraphBgTexture?.() || 'ascii',
       commit: value => N.ui?.setGraphBgTexture?.(value, { persist: false }),
       prefKey: 'graph_bg_texture',
     },

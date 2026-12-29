@@ -1426,6 +1426,21 @@ details.mesh-proto-details .mesh-proto-line {
   justify-content: space-between;
   gap: var(--sp-2);
 }
+.menu-prefs-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  cursor: pointer;
+}
+.prefs-checkbox {
+  width: calc(16px * var(--ui-scale));
+  height: calc(16px * var(--ui-scale));
+  margin: 0;
+  accent-color: var(--plasma-slider-hue);
+  cursor: pointer;
+  flex-shrink: 0;
+}
 .prefs-slider-value {
   min-height: calc(22px * var(--ui-scale));
   padding: 0 calc(6px * var(--ui-scale));
@@ -2446,6 +2461,7 @@ details.mesh-proto-details .mesh-proto-line {
   background-size: auto, 20px 20px;
   overflow: hidden;
   position: relative;
+  isolation: isolate;
 }
 .graph-surface[data-living-grid]:not([data-living-grid="off"]) {
   background-image: none;
@@ -2462,6 +2478,15 @@ details.mesh-proto-details .mesh-proto-line {
 }
 .living-grid-canvas {
   image-rendering: crisp-edges;
+}
+.living-grid-pools-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 0;
+  pointer-events: none;
+  display: block;
 }
 .graph-bg-grid {
   display: grid;

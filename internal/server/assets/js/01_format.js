@@ -1,5 +1,5 @@
 /* BEGIN faric app -experimental-app -profile js -global __nectereFormatPolicy 01_format_policy.fari */
-// Source SHA256: 0f95b2e888c628cc1c48ec8ae5d3e556e45d46c60adca0e5cdce68d95bd05c9e
+// Source SHA256: 54706794c3c9a9aa2ad7ffb228b3ed2bc7f49d090b1360ae695907ef63b021e4
 (function (globalScope) {
 'use strict';
 
@@ -4261,7 +4261,7 @@ function normalize_model_icon_pack(clean) {
     if (true) {
       if (true) {
         _fari_mmatched_345 = true;
-        _fari_mr_344 = "elements";
+        _fari_mr_344 = "physics";
       }
     }
   }
@@ -4538,7 +4538,7 @@ function normalize_graph_bg_theme(clean) {
     if (true) {
       if (true) {
         _fari_mmatched_359 = true;
-        _fari_mr_358 = "krypton";
+        _fari_mr_358 = "titanium";
       }
     }
   }
@@ -4691,7 +4691,7 @@ function normalize_graph_bg_texture(clean) {
     if (true) {
       if (true) {
         _fari_mmatched_362 = true;
-        _fari_mr_361 = "strokes";
+        _fari_mr_361 = "ascii";
       }
     }
   }
@@ -4699,30 +4699,79 @@ function normalize_graph_bg_texture(clean) {
   return _fari_mr_361;
 }
 
+function normalize_graph_state_pools(clean) {
+  clean = _fariValidate(_FARI_SCH_11, clean, "clean");
+  const _fari_ms_363 = clean;
+  let _fari_mr_364 = undefined;
+  let _fari_mmatched_365 = false;
+  if (!_fari_mmatched_365) {
+    if (_fariEqTyped(_FARI_SCH_11, _fari_ms_363, "false")) {
+      if (true) {
+        _fari_mmatched_365 = true;
+        _fari_mr_364 = false;
+      }
+    }
+  }
+  if (!_fari_mmatched_365) {
+    if (_fariEqTyped(_FARI_SCH_11, _fari_ms_363, "0")) {
+      if (true) {
+        _fari_mmatched_365 = true;
+        _fari_mr_364 = false;
+      }
+    }
+  }
+  if (!_fari_mmatched_365) {
+    if (_fariEqTyped(_FARI_SCH_11, _fari_ms_363, "off")) {
+      if (true) {
+        _fari_mmatched_365 = true;
+        _fari_mr_364 = false;
+      }
+    }
+  }
+  if (!_fari_mmatched_365) {
+    if (_fariEqTyped(_FARI_SCH_11, _fari_ms_363, "no")) {
+      if (true) {
+        _fari_mmatched_365 = true;
+        _fari_mr_364 = false;
+      }
+    }
+  }
+  if (!_fari_mmatched_365) {
+    if (true) {
+      if (true) {
+        _fari_mmatched_365 = true;
+        _fari_mr_364 = true;
+      }
+    }
+  }
+  if (!_fari_mmatched_365) _fariFail("F5-COVER", "non-exhaustive match at runtime");
+  return _fari_mr_364;
+}
+
 function normalize_plasma_brightness(has_val, n, finite) {
   has_val = _fariValidate(_FARI_SCH_3, has_val, "has_val");
   n = _fariValidate(_FARI_SCH_0, n, "n");
   finite = _fariValidate(_FARI_SCH_3, finite, "finite");
-  let _fari_or_363 = true;
+  let _fari_or_366 = true;
   if (!((!(has_val)))) {
-    _fari_or_363 = Boolean((!(finite)));
+    _fari_or_366 = Boolean((!(finite)));
   }
-  let _fari_or_364 = true;
-  if (!(_fari_or_363)) {
-    const _fari_op_365 = n;
-    _fari_or_364 = Boolean(_fariFloatRel("<=", _fari_op_365, _fariFloatGuard(0, "canonical", "reject"), "canonical"));
+  let _fari_or_367 = true;
+  if (!(_fari_or_366)) {
+    const _fari_op_368 = n;
+    _fari_or_367 = Boolean(_fariFloatRel("<=", _fari_op_368, _fariFloatGuard(0, "canonical", "reject"), "canonical"));
   }
-  if (_fari_or_364) {
+  if (_fari_or_367) {
     return 100;
   }
-  const _fari_call_366 = round_pos_i32(n);
-  const r = _fari_call_366;
-  const _fari_op_367 = r;
-  if ((_fariCmpTyped(_FARI_SCH_1, _fari_op_367, 20) < 0)) {
+  const _fari_call_369 = round_pos_i32(n);
+  const r = _fari_call_369;
+  const _fari_op_370 = r;
+  if ((_fariCmpTyped(_FARI_SCH_1, _fari_op_370, 20) < 0)) {
     return 20;
   }
-  const _fari_op_368 = r;
-  if ((_fariCmpTyped(_FARI_SCH_1, _fari_op_368, 200) > 0)) {
+  const _fari_op_371 = r;
+  if ((_fariCmpTyped(_FARI_SCH_1, _fari_op_371, 200) > 0)) {
     return 200;
   }
   return r;
@@ -4730,192 +4779,192 @@ function normalize_plasma_brightness(has_val, n, finite) {
 
 function normalize_ui_scale(clean) {
   clean = _fariValidate(_FARI_SCH_4, clean, "clean");
-  const _fari_op_369 = clean;
-  let _fari_or_370 = true;
-  if (!(_fariEqTyped(_FARI_SCH_4, _fari_op_369, "100"))) {
-    const _fari_op_371 = clean;
-    _fari_or_370 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_371, "125"));
-  }
-  let _fari_or_372 = true;
-  if (!(_fari_or_370)) {
-    const _fari_op_373 = clean;
-    _fari_or_372 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_373, "150"));
-  }
-  if (_fari_or_372) {
+  const _fari_op_372 = clean;
+  let _fari_or_373 = true;
+  if (!(_fariEqTyped(_FARI_SCH_4, _fari_op_372, "100"))) {
     const _fari_op_374 = clean;
-    return _fariStrByteSlice(_fari_op_374, 0n, 16n, 0, 16, "plain", null);
+    _fari_or_373 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_374, "125"));
+  }
+  let _fari_or_375 = true;
+  if (!(_fari_or_373)) {
+    const _fari_op_376 = clean;
+    _fari_or_375 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_376, "150"));
+  }
+  if (_fari_or_375) {
+    const _fari_op_377 = clean;
+    return _fariStrByteSlice(_fari_op_377, 0n, 16n, 0, 16, "plain", null);
   }
   return "auto";
 }
 
 function graph_bg_slider_hue(clean) {
   clean = _fariValidate(_FARI_SCH_4, clean, "clean");
-  const _fari_ms_375 = clean;
-  let _fari_mr_376 = undefined;
-  let _fari_mmatched_377 = false;
-  if (!_fari_mmatched_377) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_375, "krypton")) {
+  const _fari_ms_378 = clean;
+  let _fari_mr_379 = undefined;
+  let _fari_mmatched_380 = false;
+  if (!_fari_mmatched_380) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_378, "krypton")) {
       if (true) {
-        _fari_mmatched_377 = true;
-        _fari_mr_376 = "#34d399";
+        _fari_mmatched_380 = true;
+        _fari_mr_379 = "#34d399";
       }
     }
   }
-  if (!_fari_mmatched_377) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_375, "hydrogen")) {
+  if (!_fari_mmatched_380) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_378, "hydrogen")) {
       if (true) {
-        _fari_mmatched_377 = true;
-        _fari_mr_376 = "#f43f5e";
+        _fari_mmatched_380 = true;
+        _fari_mr_379 = "#f43f5e";
       }
     }
   }
-  if (!_fari_mmatched_377) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_375, "helium")) {
+  if (!_fari_mmatched_380) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_378, "helium")) {
       if (true) {
-        _fari_mmatched_377 = true;
-        _fari_mr_376 = "#fbbf24";
+        _fari_mmatched_380 = true;
+        _fari_mr_379 = "#fbbf24";
       }
     }
   }
-  if (!_fari_mmatched_377) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_375, "neon")) {
+  if (!_fari_mmatched_380) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_378, "neon")) {
       if (true) {
-        _fari_mmatched_377 = true;
-        _fari_mr_376 = "#ff5722";
+        _fari_mmatched_380 = true;
+        _fari_mr_379 = "#ff5722";
       }
     }
   }
-  if (!_fari_mmatched_377) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_375, "titanium")) {
+  if (!_fari_mmatched_380) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_378, "titanium")) {
       if (true) {
-        _fari_mmatched_377 = true;
-        _fari_mr_376 = "#60a5fa";
+        _fari_mmatched_380 = true;
+        _fari_mr_379 = "#60a5fa";
       }
     }
   }
-  if (!_fari_mmatched_377) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_375, "argon")) {
+  if (!_fari_mmatched_380) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_378, "argon")) {
       if (true) {
-        _fari_mmatched_377 = true;
-        _fari_mr_376 = "#a855f7";
+        _fari_mmatched_380 = true;
+        _fari_mr_379 = "#a855f7";
       }
     }
   }
-  if (!_fari_mmatched_377) {
+  if (!_fari_mmatched_380) {
     if (true) {
       if (true) {
-        _fari_mmatched_377 = true;
-        _fari_mr_376 = "";
+        _fari_mmatched_380 = true;
+        _fari_mr_379 = "";
       }
     }
   }
-  if (!_fari_mmatched_377) _fariFail("F5-COVER", "non-exhaustive match at runtime");
-  return _fari_mr_376;
+  if (!_fari_mmatched_380) _fariFail("F5-COVER", "non-exhaustive match at runtime");
+  return _fari_mr_379;
 }
 
 function compute_plasma_dom_vars(pct) {
   pct = _fariValidate(_FARI_SCH_1, pct, "pct");
-  const _fari_op_378 = _fariCastNumeric(pct, "Int32", "Float64", 0, 0, "half_even", "checked", "canonical", "reject");
-  const b = _fariFloatDiv(_fari_op_378, _fariFloatGuard(100, "canonical", "reject"), "canonical", "reject");
-  const _fari_op_379 = b;
-  let _fari_if_380;
-  if (_fariFloatRel("<=", _fari_op_379, _fariFloatGuard(1, "canonical", "reject"), "canonical")) {
-    const _fari_op_381 = _fariFloatGuard(0.45, "canonical", "reject");
-    const _fari_op_382 = _fariFloatGuard(0.55, "canonical", "reject");
-    _fari_if_380 = _fariFloatGuard((_fari_op_381) + (_fariFloatGuard((_fari_op_382) * (b), "canonical", "reject")), "canonical", "reject");
+  const _fari_op_381 = _fariCastNumeric(pct, "Int32", "Float64", 0, 0, "half_even", "checked", "canonical", "reject");
+  const b = _fariFloatDiv(_fari_op_381, _fariFloatGuard(100, "canonical", "reject"), "canonical", "reject");
+  const _fari_op_382 = b;
+  let _fari_if_383;
+  if (_fariFloatRel("<=", _fari_op_382, _fariFloatGuard(1, "canonical", "reject"), "canonical")) {
+    const _fari_op_384 = _fariFloatGuard(0.45, "canonical", "reject");
+    const _fari_op_385 = _fariFloatGuard(0.55, "canonical", "reject");
+    _fari_if_383 = _fariFloatGuard((_fari_op_384) + (_fariFloatGuard((_fari_op_385) * (b), "canonical", "reject")), "canonical", "reject");
   } else {
-    const _fari_op_383 = _fariFloatGuard(1, "canonical", "reject");
-    const _fari_op_384 = b;
-    const _fari_op_385 = _fariFloatGuard((_fari_op_384) - (_fariFloatGuard(1, "canonical", "reject")), "canonical", "reject");
-    _fari_if_380 = _fariFloatGuard((_fari_op_383) + (_fariFloatGuard((_fari_op_385) * (_fariFloatGuard(0.48, "canonical", "reject")), "canonical", "reject")), "canonical", "reject");
+    const _fari_op_386 = _fariFloatGuard(1, "canonical", "reject");
+    const _fari_op_387 = b;
+    const _fari_op_388 = _fariFloatGuard((_fari_op_387) - (_fariFloatGuard(1, "canonical", "reject")), "canonical", "reject");
+    _fari_if_383 = _fariFloatGuard((_fari_op_386) + (_fariFloatGuard((_fari_op_388) * (_fariFloatGuard(0.48, "canonical", "reject")), "canonical", "reject")), "canonical", "reject");
   }
-  const badge_bright = _fari_if_380;
-  const _fari_op_386 = b;
-  let _fari_if_387;
-  if (_fariFloatRel("<=", _fari_op_386, _fariFloatGuard(1, "canonical", "reject"), "canonical")) {
-    const _fari_op_388 = _fariFloatGuard(0.25, "canonical", "reject");
-    const _fari_op_389 = _fariFloatGuard(0.75, "canonical", "reject");
-    _fari_if_387 = _fariFloatGuard((_fari_op_388) + (_fariFloatGuard((_fari_op_389) * (b), "canonical", "reject")), "canonical", "reject");
+  const badge_bright = _fari_if_383;
+  const _fari_op_389 = b;
+  let _fari_if_390;
+  if (_fariFloatRel("<=", _fari_op_389, _fariFloatGuard(1, "canonical", "reject"), "canonical")) {
+    const _fari_op_391 = _fariFloatGuard(0.25, "canonical", "reject");
+    const _fari_op_392 = _fariFloatGuard(0.75, "canonical", "reject");
+    _fari_if_390 = _fariFloatGuard((_fari_op_391) + (_fariFloatGuard((_fari_op_392) * (b), "canonical", "reject")), "canonical", "reject");
   } else {
-    const _fari_op_390 = _fariFloatGuard(1, "canonical", "reject");
-    const _fari_op_391 = b;
-    const _fari_op_392 = _fariFloatGuard((_fari_op_391) - (_fariFloatGuard(1, "canonical", "reject")), "canonical", "reject");
-    _fari_if_387 = _fariFloatGuard((_fari_op_390) + (_fariFloatGuard((_fari_op_392) * (_fariFloatGuard(0.65, "canonical", "reject")), "canonical", "reject")), "canonical", "reject");
+    const _fari_op_393 = _fariFloatGuard(1, "canonical", "reject");
+    const _fari_op_394 = b;
+    const _fari_op_395 = _fariFloatGuard((_fari_op_394) - (_fariFloatGuard(1, "canonical", "reject")), "canonical", "reject");
+    _fari_if_390 = _fariFloatGuard((_fari_op_393) + (_fariFloatGuard((_fari_op_395) * (_fariFloatGuard(0.65, "canonical", "reject")), "canonical", "reject")), "canonical", "reject");
   }
-  const badge_sat = _fari_if_387;
-  const _fari_op_393 = b;
-  const hi_raw = _fariFloatGuard((_fari_op_393) - (_fariFloatGuard(1, "canonical", "reject")), "canonical", "reject");
-  const _fari_op_394 = hi_raw;
-  let _fari_if_395;
-  if (_fariFloatRel(">", _fari_op_394, _fariFloatGuard(0, "canonical", "reject"), "canonical")) {
-    _fari_if_395 = hi_raw;
-  } else {
-    _fari_if_395 = _fariFloatGuard(0, "canonical", "reject");
-  }
-  const hi = _fari_if_395;
-  const _fari_op_396 = hi;
-  const glow_active = _fariFloatRel(">", _fari_op_396, _fariFloatGuard(0.01, "canonical", "reject"), "canonical");
-  const _fari_op_397 = b;
+  const badge_sat = _fari_if_390;
+  const _fari_op_396 = b;
+  const hi_raw = _fariFloatGuard((_fari_op_396) - (_fariFloatGuard(1, "canonical", "reject")), "canonical", "reject");
+  const _fari_op_397 = hi_raw;
   let _fari_if_398;
-  if (_fariFloatRel("<=", _fari_op_397, _fariFloatGuard(1, "canonical", "reject"), "canonical")) {
-    const _fari_op_399 = _fariFloatGuard(0.25, "canonical", "reject");
-    const _fari_op_400 = _fariFloatGuard(0.75, "canonical", "reject");
-    _fari_if_398 = _fariFloatGuard((_fari_op_399) + (_fariFloatGuard((_fari_op_400) * (b), "canonical", "reject")), "canonical", "reject");
+  if (_fariFloatRel(">", _fari_op_397, _fariFloatGuard(0, "canonical", "reject"), "canonical")) {
+    _fari_if_398 = hi_raw;
   } else {
-    const _fari_op_401 = _fariFloatGuard(1, "canonical", "reject");
-    const _fari_op_402 = hi;
-    _fari_if_398 = _fariFloatGuard((_fari_op_401) + (_fariFloatGuard((_fari_op_402) * (_fariFloatGuard(0.65, "canonical", "reject")), "canonical", "reject")), "canonical", "reject");
+    _fari_if_398 = _fariFloatGuard(0, "canonical", "reject");
   }
-  const mist_raw = _fari_if_398;
-  const _fari_op_403 = mist_raw;
-  let _fari_if_404;
-  if (_fariFloatRel(">", _fari_op_403, _fariFloatGuard(0.25, "canonical", "reject"), "canonical")) {
-    _fari_if_404 = mist_raw;
+  const hi = _fari_if_398;
+  const _fari_op_399 = hi;
+  const glow_active = _fariFloatRel(">", _fari_op_399, _fariFloatGuard(0.01, "canonical", "reject"), "canonical");
+  const _fari_op_400 = b;
+  let _fari_if_401;
+  if (_fariFloatRel("<=", _fari_op_400, _fariFloatGuard(1, "canonical", "reject"), "canonical")) {
+    const _fari_op_402 = _fariFloatGuard(0.25, "canonical", "reject");
+    const _fari_op_403 = _fariFloatGuard(0.75, "canonical", "reject");
+    _fari_if_401 = _fariFloatGuard((_fari_op_402) + (_fariFloatGuard((_fari_op_403) * (b), "canonical", "reject")), "canonical", "reject");
   } else {
-    _fari_if_404 = _fariFloatGuard(0.25, "canonical", "reject");
+    const _fari_op_404 = _fariFloatGuard(1, "canonical", "reject");
+    const _fari_op_405 = hi;
+    _fari_if_401 = _fariFloatGuard((_fari_op_404) + (_fariFloatGuard((_fari_op_405) * (_fariFloatGuard(0.65, "canonical", "reject")), "canonical", "reject")), "canonical", "reject");
   }
-  const mist_c0 = _fari_if_404;
-  const _fari_op_405 = mist_c0;
-  let _fari_if_406;
-  if (_fariFloatRel("<", _fari_op_405, _fariFloatGuard(1.65, "canonical", "reject"), "canonical")) {
-    _fari_if_406 = mist_c0;
+  const mist_raw = _fari_if_401;
+  const _fari_op_406 = mist_raw;
+  let _fari_if_407;
+  if (_fariFloatRel(">", _fari_op_406, _fariFloatGuard(0.25, "canonical", "reject"), "canonical")) {
+    _fari_if_407 = mist_raw;
   } else {
-    _fari_if_406 = _fariFloatGuard(1.65, "canonical", "reject");
+    _fari_if_407 = _fariFloatGuard(0.25, "canonical", "reject");
   }
-  const mist_op = _fari_if_406;
-  const _fari_op_407 = b;
-  const _fari_op_408 = badge_bright;
-  const _fari_op_409 = badge_sat;
-  const _fari_op_410 = glow_active;
-  let _fari_if_411;
+  const mist_c0 = _fari_if_407;
+  const _fari_op_408 = mist_c0;
+  let _fari_if_409;
+  if (_fariFloatRel("<", _fari_op_408, _fariFloatGuard(1.65, "canonical", "reject"), "canonical")) {
+    _fari_if_409 = mist_c0;
+  } else {
+    _fari_if_409 = _fariFloatGuard(1.65, "canonical", "reject");
+  }
+  const mist_op = _fari_if_409;
+  const _fari_op_410 = b;
+  const _fari_op_411 = badge_bright;
+  const _fari_op_412 = badge_sat;
+  const _fari_op_413 = glow_active;
+  let _fari_if_414;
   if (glow_active) {
-    const _fari_op_412 = hi;
-    const _fari_op_413 = _fariFloatGuard((_fari_op_412) * (_fariFloatGuard(7.5, "canonical", "reject")), "canonical", "reject");
-    const _fari_call_414 = round_pos_i32(_fariFloatGuard((_fari_op_413) * (_fariFloatGuard(100, "canonical", "reject")), "canonical", "reject"));
-    _fari_if_411 = _fari_call_414;
+    const _fari_op_415 = hi;
+    const _fari_op_416 = _fariFloatGuard((_fari_op_415) * (_fariFloatGuard(7.5, "canonical", "reject")), "canonical", "reject");
+    const _fari_call_417 = round_pos_i32(_fariFloatGuard((_fari_op_416) * (_fariFloatGuard(100, "canonical", "reject")), "canonical", "reject"));
+    _fari_if_414 = _fari_call_417;
   } else {
-    _fari_if_411 = 0;
+    _fari_if_414 = 0;
   }
-  const _fari_op_415 = _fari_if_411;
-  let _fari_if_416;
+  const _fari_op_418 = _fari_if_414;
+  let _fari_if_419;
   if (glow_active) {
-    const _fari_op_417 = hi;
-    const _fari_call_418 = round_pos_i32(_fariFloatGuard((_fari_op_417) * (_fariFloatGuard(58, "canonical", "reject")), "canonical", "reject"));
-    _fari_if_416 = _fari_call_418;
+    const _fari_op_420 = hi;
+    const _fari_call_421 = round_pos_i32(_fariFloatGuard((_fari_op_420) * (_fariFloatGuard(58, "canonical", "reject")), "canonical", "reject"));
+    _fari_if_419 = _fari_call_421;
   } else {
-    _fari_if_416 = 0;
+    _fari_if_419 = 0;
   }
-  const _fari_op_419 = _fari_if_416;
-  const _fari_op_420 = mist_op;
-  const _fari_op_421 = pct;
-  const _fari_rec_422 = _fariBrand("record", { brightness: _fari_op_407, badge_bright: _fari_op_408, badge_sat: _fari_op_409, glow_active: _fari_op_410, glow_blur_x100: _fari_op_415, glow_mix_pct: _fari_op_419, mist_op: _fari_op_420, boost: !_fariEqTyped(_FARI_SCH_1, _fari_op_421, 100) });
-  return _fari_rec_422;
+  const _fari_op_422 = _fari_if_419;
+  const _fari_op_423 = mist_op;
+  const _fari_op_424 = pct;
+  const _fari_rec_425 = _fariBrand("record", { brightness: _fari_op_410, badge_bright: _fari_op_411, badge_sat: _fari_op_412, glow_active: _fari_op_413, glow_blur_x100: _fari_op_418, glow_mix_pct: _fari_op_422, mist_op: _fari_op_423, boost: !_fariEqTyped(_FARI_SCH_1, _fari_op_424, 100) });
+  return _fari_rec_425;
 }
 
 function is_credential_error_text(text) {
   text = _fariValidate(_FARI_SCH_5, text, "text");
-  const _fari_op_423 = text;
-  if (_fariEqTyped(_FARI_SCH_5, _fari_op_423, "")) {
+  const _fari_op_426 = text;
+  if (_fariEqTyped(_FARI_SCH_5, _fari_op_426, "")) {
     return false;
   }
   return _fariRegexMatch("[Aa][Uu][Tt][Hh][\\-_]?[Ee][Rr][Rr]|[Uu][Nn][Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz]|[Cc][Rr][Ee][Dd]|[Tt][Oo][Kk\\u{212a}][Ee][Nn]|[Cc][Ee][Rr][Tt]|[Ee][Xx][Pp][Ii][Rr][Ee][Dd]|[Hh][Ee][Ll][Ll][Oo]_[Uu][Nn][Vv][Ee][Rr][Ii][Ff][Ii][Ee][Dd]|[Pp][Ee][Rr][Mm][Ii][Ss\\u{17f}][Ss\\u{17f}][Ii][Oo][Nn][\\u{9}-\\u{a}\\u{c}-\\u{d} ]*[Dd][Ee][Nn][Ii][Ee][Dd]|\\b401\\b|\\b403\\b", text, 512, 1024);
@@ -4924,12 +4973,12 @@ function is_credential_error_text(text) {
 function is_peer_online(online, state_lower) {
   online = _fariValidate(_FARI_SCH_3, online, "online");
   state_lower = _fariValidate(_FARI_SCH_2, state_lower, "state_lower");
-  let _fari_or_424 = true;
+  let _fari_or_427 = true;
   if (!(online)) {
-    const _fari_op_425 = state_lower;
-    _fari_or_424 = Boolean(_fariEqTyped(_FARI_SCH_2, _fari_op_425, "online"));
+    const _fari_op_428 = state_lower;
+    _fari_or_427 = Boolean(_fariEqTyped(_FARI_SCH_2, _fari_op_428, "online"));
   }
-  return _fari_or_424;
+  return _fari_or_427;
 }
 
 function is_peer_auth_error(online, hello_verified, state, reason, err) {
@@ -4938,25 +4987,25 @@ function is_peer_auth_error(online, hello_verified, state, reason, err) {
   state = _fariValidate(_FARI_SCH_6, state, "state");
   reason = _fariValidate(_FARI_SCH_6, reason, "reason");
   err = _fariValidate(_FARI_SCH_6, err, "err");
-  const _fari_call_426 = is_credential_error_text(state);
-  let _fari_or_427 = true;
-  if (!(_fari_call_426)) {
-    const _fari_call_428 = is_credential_error_text(reason);
-    _fari_or_427 = Boolean(_fari_call_428);
+  const _fari_call_429 = is_credential_error_text(state);
+  let _fari_or_430 = true;
+  if (!(_fari_call_429)) {
+    const _fari_call_431 = is_credential_error_text(reason);
+    _fari_or_430 = Boolean(_fari_call_431);
   }
-  let _fari_or_429 = true;
-  if (!(_fari_or_427)) {
-    const _fari_call_430 = is_credential_error_text(err);
-    _fari_or_429 = Boolean(_fari_call_430);
+  let _fari_or_432 = true;
+  if (!(_fari_or_430)) {
+    const _fari_call_433 = is_credential_error_text(err);
+    _fari_or_432 = Boolean(_fari_call_433);
   }
-  if (_fari_or_429) {
+  if (_fari_or_432) {
     return true;
   }
-  let _fari_and_431 = false;
+  let _fari_and_434 = false;
   if (online) {
-    _fari_and_431 = Boolean((!(hello_verified)));
+    _fari_and_434 = Boolean((!(hello_verified)));
   }
-  return _fari_and_431;
+  return _fari_and_434;
 }
 
 function is_peer_degraded(online, has_auth_err, state_lower, reason_lower) {
@@ -4964,116 +5013,116 @@ function is_peer_degraded(online, has_auth_err, state_lower, reason_lower) {
   has_auth_err = _fariValidate(_FARI_SCH_3, has_auth_err, "has_auth_err");
   state_lower = _fariValidate(_FARI_SCH_2, state_lower, "state_lower");
   reason_lower = _fariValidate(_FARI_SCH_2, reason_lower, "reason_lower");
-  let _fari_or_432 = true;
+  let _fari_or_435 = true;
   if (!((!(online)))) {
-    _fari_or_432 = Boolean(has_auth_err);
+    _fari_or_435 = Boolean(has_auth_err);
   }
-  if (_fari_or_432) {
+  if (_fari_or_435) {
     return true;
   }
-  const _fari_op_433 = state_lower;
-  let _fari_and_434 = false;
-  if (!_fariEqTyped(_FARI_SCH_2, _fari_op_433, "")) {
-    const _fari_op_435 = state_lower;
-    _fari_and_434 = Boolean(!_fariEqTyped(_FARI_SCH_2, _fari_op_435, "online"));
+  const _fari_op_436 = state_lower;
+  let _fari_and_437 = false;
+  if (!_fariEqTyped(_FARI_SCH_2, _fari_op_436, "")) {
+    const _fari_op_438 = state_lower;
+    _fari_and_437 = Boolean(!_fariEqTyped(_FARI_SCH_2, _fari_op_438, "online"));
   }
-  if (_fari_and_434) {
+  if (_fari_and_437) {
     return true;
   }
-  const _fari_op_436 = reason_lower;
-  let _fari_or_437 = true;
-  if (!(_fariEqTyped(_FARI_SCH_2, _fari_op_436, "stale_capacity"))) {
-    const _fari_op_438 = reason_lower;
-    _fari_or_437 = Boolean(_fariEqTyped(_FARI_SCH_2, _fari_op_438, "hello_unverified"));
+  const _fari_op_439 = reason_lower;
+  let _fari_or_440 = true;
+  if (!(_fariEqTyped(_FARI_SCH_2, _fari_op_439, "stale_capacity"))) {
+    const _fari_op_441 = reason_lower;
+    _fari_or_440 = Boolean(_fariEqTyped(_FARI_SCH_2, _fari_op_441, "hello_unverified"));
   }
-  let _fari_or_439 = true;
-  if (!(_fari_or_437)) {
-    const _fari_op_440 = reason_lower;
-    _fari_or_439 = Boolean(_fariEqTyped(_FARI_SCH_2, _fari_op_440, "no_circuit"));
+  let _fari_or_442 = true;
+  if (!(_fari_or_440)) {
+    const _fari_op_443 = reason_lower;
+    _fari_or_442 = Boolean(_fariEqTyped(_FARI_SCH_2, _fari_op_443, "no_circuit"));
   }
-  let _fari_or_441 = true;
-  if (!(_fari_or_439)) {
-    const _fari_op_442 = reason_lower;
-    _fari_or_441 = Boolean(_fariEqTyped(_FARI_SCH_2, _fari_op_442, "inbound_unallowlisted"));
+  let _fari_or_444 = true;
+  if (!(_fari_or_442)) {
+    const _fari_op_445 = reason_lower;
+    _fari_or_444 = Boolean(_fariEqTyped(_FARI_SCH_2, _fari_op_445, "inbound_unallowlisted"));
   }
-  let _fari_or_443 = true;
-  if (!(_fari_or_441)) {
-    const _fari_op_444 = reason_lower;
-    _fari_or_443 = Boolean(_fariEqTyped(_FARI_SCH_2, _fari_op_444, "workspace_only_peer"));
+  let _fari_or_446 = true;
+  if (!(_fari_or_444)) {
+    const _fari_op_447 = reason_lower;
+    _fari_or_446 = Boolean(_fariEqTyped(_FARI_SCH_2, _fari_op_447, "workspace_only_peer"));
   }
-  let _fari_or_445 = true;
-  if (!(_fari_or_443)) {
-    const _fari_op_446 = reason_lower;
-    _fari_or_445 = Boolean(_fariEqTyped(_FARI_SCH_2, _fari_op_446, "peer_rejects_self"));
-  }
-  if (_fari_or_445) {
-    return true;
-  }
-  const _fari_op_447 = reason_lower;
   let _fari_or_448 = true;
-  if (!(_fari_op_447.startsWith("circuit_"))) {
+  if (!(_fari_or_446)) {
     const _fari_op_449 = reason_lower;
-    _fari_or_448 = Boolean(_fari_op_449.startsWith("proto_"));
+    _fari_or_448 = Boolean(_fariEqTyped(_FARI_SCH_2, _fari_op_449, "peer_rejects_self"));
   }
-  return _fari_or_448;
+  if (_fari_or_448) {
+    return true;
+  }
+  const _fari_op_450 = reason_lower;
+  let _fari_or_451 = true;
+  if (!(_fari_op_450.startsWith("circuit_"))) {
+    const _fari_op_452 = reason_lower;
+    _fari_or_451 = Boolean(_fari_op_452.startsWith("proto_"));
+  }
+  return _fari_or_451;
 }
 
 function format_bytes_compact_parts(raw) {
   raw = _fariValidate(_FARI_SCH_0, raw, "raw");
-  const _fari_op_450 = raw;
-  if (_fariFloatRel("<=", _fari_op_450, _fariFloatGuard(0, "canonical", "reject"), "canonical")) {
-    const _fari_rec_451 = _fariBrand("record", { unit: "B", val_tenths: 0, use_tenths: false });
-    return _fari_rec_451;
+  const _fari_op_453 = raw;
+  if (_fariFloatRel("<=", _fari_op_453, _fariFloatGuard(0, "canonical", "reject"), "canonical")) {
+    const _fari_rec_454 = _fariBrand("record", { unit: "B", val_tenths: 0, use_tenths: false });
+    return _fari_rec_454;
   }
   const gib = _fariFloatGuard(1.073741824e+09, "canonical", "reject");
   const mib = _fariFloatGuard(1.048576e+06, "canonical", "reject");
-  const _fari_op_452 = raw;
-  const _fari_op_453 = _fariFloatGuard(10, "canonical", "reject");
-  if (_fariFloatRel(">=", _fari_op_452, _fariFloatGuard((_fari_op_453) * (gib), "canonical", "reject"), "canonical")) {
-    const _fari_op_454 = raw;
-    const _fari_call_455 = round_pos_i32(_fariFloatDiv(_fari_op_454, gib, "canonical", "reject"));
-    const _fari_op_456 = _fari_call_455;
-    const _fari_rec_457 = _fariBrand("record", { unit: "G", val_tenths: _fari_op_456, use_tenths: false });
-    return _fari_rec_457;
+  const _fari_op_455 = raw;
+  const _fari_op_456 = _fariFloatGuard(10, "canonical", "reject");
+  if (_fariFloatRel(">=", _fari_op_455, _fariFloatGuard((_fari_op_456) * (gib), "canonical", "reject"), "canonical")) {
+    const _fari_op_457 = raw;
+    const _fari_call_458 = round_pos_i32(_fariFloatDiv(_fari_op_457, gib, "canonical", "reject"));
+    const _fari_op_459 = _fari_call_458;
+    const _fari_rec_460 = _fariBrand("record", { unit: "G", val_tenths: _fari_op_459, use_tenths: false });
+    return _fari_rec_460;
   }
-  const _fari_op_458 = raw;
-  if (_fariFloatRel(">=", _fari_op_458, gib, "canonical")) {
-    const _fari_op_459 = raw;
-    const _fari_op_460 = _fariFloatGuard((_fari_op_459) * (_fariFloatGuard(10, "canonical", "reject")), "canonical", "reject");
-    const _fari_call_461 = round_pos_i32(_fariFloatDiv(_fari_op_460, gib, "canonical", "reject"));
-    const _fari_op_462 = _fari_call_461;
-    const _fari_rec_463 = _fariBrand("record", { unit: "G", val_tenths: _fari_op_462, use_tenths: true });
-    return _fari_rec_463;
+  const _fari_op_461 = raw;
+  if (_fariFloatRel(">=", _fari_op_461, gib, "canonical")) {
+    const _fari_op_462 = raw;
+    const _fari_op_463 = _fariFloatGuard((_fari_op_462) * (_fariFloatGuard(10, "canonical", "reject")), "canonical", "reject");
+    const _fari_call_464 = round_pos_i32(_fariFloatDiv(_fari_op_463, gib, "canonical", "reject"));
+    const _fari_op_465 = _fari_call_464;
+    const _fari_rec_466 = _fariBrand("record", { unit: "G", val_tenths: _fari_op_465, use_tenths: true });
+    return _fari_rec_466;
   }
-  const _fari_op_464 = raw;
-  if (_fariFloatRel(">=", _fari_op_464, mib, "canonical")) {
-    const _fari_op_465 = raw;
-    const _fari_call_466 = round_pos_i32(_fariFloatDiv(_fari_op_465, mib, "canonical", "reject"));
-    const _fari_op_467 = _fari_call_466;
-    const _fari_rec_468 = _fariBrand("record", { unit: "M", val_tenths: _fari_op_467, use_tenths: false });
-    return _fari_rec_468;
+  const _fari_op_467 = raw;
+  if (_fariFloatRel(">=", _fari_op_467, mib, "canonical")) {
+    const _fari_op_468 = raw;
+    const _fari_call_469 = round_pos_i32(_fariFloatDiv(_fari_op_468, mib, "canonical", "reject"));
+    const _fari_op_470 = _fari_call_469;
+    const _fari_rec_471 = _fariBrand("record", { unit: "M", val_tenths: _fari_op_470, use_tenths: false });
+    return _fari_rec_471;
   }
-  const _fari_op_469 = raw;
-  const _fari_call_470 = round_pos_i32(_fariFloatDiv(_fari_op_469, _fariFloatGuard(1024, "canonical", "reject"), "canonical", "reject"));
-  const _fari_op_471 = _fari_call_470;
-  const _fari_rec_472 = _fariBrand("record", { unit: "K", val_tenths: _fari_op_471, use_tenths: false });
-  return _fari_rec_472;
+  const _fari_op_472 = raw;
+  const _fari_call_473 = round_pos_i32(_fariFloatDiv(_fari_op_472, _fariFloatGuard(1024, "canonical", "reject"), "canonical", "reject"));
+  const _fari_op_474 = _fari_call_473;
+  const _fari_rec_475 = _fariBrand("record", { unit: "K", val_tenths: _fari_op_474, use_tenths: false });
+  return _fari_rec_475;
 }
 
 function is_bridge_lifecycle_state(st) {
   st = _fariValidate(_FARI_SCH_4, st, "st");
-  const _fari_op_473 = st;
-  let _fari_or_474 = true;
-  if (!(_fariEqTyped(_FARI_SCH_4, _fari_op_473, "connecting"))) {
-    const _fari_op_475 = st;
-    _fari_or_474 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_475, "reconnecting"));
+  const _fari_op_476 = st;
+  let _fari_or_477 = true;
+  if (!(_fariEqTyped(_FARI_SCH_4, _fari_op_476, "connecting"))) {
+    const _fari_op_478 = st;
+    _fari_or_477 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_478, "reconnecting"));
   }
-  let _fari_or_476 = true;
-  if (!(_fari_or_474)) {
-    const _fari_op_477 = st;
-    _fari_or_476 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_477, "unavailable"));
+  let _fari_or_479 = true;
+  if (!(_fari_or_477)) {
+    const _fari_op_480 = st;
+    _fari_or_479 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_480, "unavailable"));
   }
-  return _fari_or_476;
+  return _fari_or_479;
 }
 
 function classify_federation_flags(configured, auth_expired, bridge_state, total_count, online_count, eligible_count, degraded_len, has_peer_auth_err, err_text, last_err) {
@@ -5087,103 +5136,103 @@ function classify_federation_flags(configured, auth_expired, bridge_state, total
   has_peer_auth_err = _fariValidate(_FARI_SCH_3, has_peer_auth_err, "has_peer_auth_err");
   err_text = _fariValidate(_FARI_SCH_6, err_text, "err_text");
   last_err = _fariValidate(_FARI_SCH_6, last_err, "last_err");
-  const _fari_op_478 = bridge_state;
-  const is_conn = _fariEqTyped(_FARI_SCH_4, _fari_op_478, "connecting");
-  const _fari_op_479 = bridge_state;
-  const is_reconn = _fariEqTyped(_FARI_SCH_4, _fari_op_479, "reconnecting");
-  const _fari_op_480 = bridge_state;
-  const is_unavail = _fariEqTyped(_FARI_SCH_4, _fari_op_480, "unavailable");
-  const _fari_call_481 = is_credential_error_text(err_text);
-  let _fari_or_482 = true;
-  if (!(_fari_call_481)) {
-    const _fari_call_483 = is_credential_error_text(last_err);
-    _fari_or_482 = Boolean(_fari_call_483);
+  const _fari_op_481 = bridge_state;
+  const is_conn = _fariEqTyped(_FARI_SCH_4, _fari_op_481, "connecting");
+  const _fari_op_482 = bridge_state;
+  const is_reconn = _fariEqTyped(_FARI_SCH_4, _fari_op_482, "reconnecting");
+  const _fari_op_483 = bridge_state;
+  const is_unavail = _fariEqTyped(_FARI_SCH_4, _fari_op_483, "unavailable");
+  const _fari_call_484 = is_credential_error_text(err_text);
+  let _fari_or_485 = true;
+  if (!(_fari_call_484)) {
+    const _fari_call_486 = is_credential_error_text(last_err);
+    _fari_or_485 = Boolean(_fari_call_486);
   }
-  let _fari_or_484 = true;
-  if (!(_fari_or_482)) {
-    _fari_or_484 = Boolean(has_peer_auth_err);
+  let _fari_or_487 = true;
+  if (!(_fari_or_485)) {
+    _fari_or_487 = Boolean(has_peer_auth_err);
   }
-  const has_auth = _fari_or_484;
-  let _fari_and_485 = false;
+  const has_auth = _fari_or_487;
+  let _fari_and_488 = false;
   if (configured) {
-    const _fari_op_486 = online_count;
-    _fari_and_485 = Boolean((_fariCmpTyped(_FARI_SCH_1, _fari_op_486, 0) > 0));
+    const _fari_op_489 = online_count;
+    _fari_and_488 = Boolean((_fariCmpTyped(_FARI_SCH_1, _fari_op_489, 0) > 0));
   }
-  let _fari_and_487 = false;
-  if (_fari_and_485) {
-    const _fari_op_488 = eligible_count;
-    _fari_and_487 = Boolean((_fariCmpTyped(_FARI_SCH_1, _fari_op_488, online_count) < 0));
+  let _fari_and_490 = false;
+  if (_fari_and_488) {
+    const _fari_op_491 = eligible_count;
+    _fari_and_490 = Boolean((_fariCmpTyped(_FARI_SCH_1, _fari_op_491, online_count) < 0));
   }
-  const has_in = _fari_and_487;
-  let _fari_and_489 = false;
+  const has_in = _fari_and_490;
+  let _fari_and_492 = false;
   if (configured) {
-    const _fari_op_490 = total_count;
-    let _fari_and_491 = false;
-    if ((_fariCmpTyped(_FARI_SCH_1, _fari_op_490, 0) > 0)) {
-      const _fari_op_492 = online_count;
-      _fari_and_491 = Boolean((_fariCmpTyped(_FARI_SCH_1, _fari_op_492, total_count) < 0));
+    const _fari_op_493 = total_count;
+    let _fari_and_494 = false;
+    if ((_fariCmpTyped(_FARI_SCH_1, _fari_op_493, 0) > 0)) {
+      const _fari_op_495 = online_count;
+      _fari_and_494 = Boolean((_fariCmpTyped(_FARI_SCH_1, _fari_op_495, total_count) < 0));
     }
-    let _fari_or_493 = true;
-    if (!(_fari_and_491)) {
-      const _fari_op_494 = degraded_len;
-      _fari_or_493 = Boolean((_fariCmpTyped(_FARI_SCH_1, _fari_op_494, 0) > 0));
-    }
-    let _fari_or_495 = true;
-    if (!(_fari_or_493)) {
-      _fari_or_495 = Boolean(has_in);
-    }
-    _fari_and_489 = Boolean(_fari_or_495);
-  }
-  const has_off = _fari_and_489;
-  let _fari_and_496 = false;
-  if (configured) {
-    let _fari_or_497 = true;
-    if (!(has_auth)) {
-      _fari_or_497 = Boolean(has_off);
+    let _fari_or_496 = true;
+    if (!(_fari_and_494)) {
+      const _fari_op_497 = degraded_len;
+      _fari_or_496 = Boolean((_fariCmpTyped(_FARI_SCH_1, _fari_op_497, 0) > 0));
     }
     let _fari_or_498 = true;
-    if (!(_fari_or_497)) {
-      const _fari_op_499 = err_text;
-      _fari_or_498 = Boolean(!_fariEqTyped(_FARI_SCH_6, _fari_op_499, ""));
+    if (!(_fari_or_496)) {
+      _fari_or_498 = Boolean(has_in);
     }
+    _fari_and_492 = Boolean(_fari_or_498);
+  }
+  const has_off = _fari_and_492;
+  let _fari_and_499 = false;
+  if (configured) {
     let _fari_or_500 = true;
-    if (!(_fari_or_498)) {
-      _fari_or_500 = Boolean(is_reconn);
+    if (!(has_auth)) {
+      _fari_or_500 = Boolean(has_off);
     }
     let _fari_or_501 = true;
     if (!(_fari_or_500)) {
-      _fari_or_501 = Boolean(is_unavail);
+      const _fari_op_502 = err_text;
+      _fari_or_501 = Boolean(!_fariEqTyped(_FARI_SCH_6, _fari_op_502, ""));
     }
-    _fari_and_496 = Boolean(_fari_or_501);
+    let _fari_or_503 = true;
+    if (!(_fari_or_501)) {
+      _fari_or_503 = Boolean(is_reconn);
+    }
+    let _fari_or_504 = true;
+    if (!(_fari_or_503)) {
+      _fari_or_504 = Boolean(is_unavail);
+    }
+    _fari_and_499 = Boolean(_fari_or_504);
   }
-  const deg = _fari_and_496;
-  let _fari_or_502 = true;
+  const deg = _fari_and_499;
+  let _fari_or_505 = true;
   if (!(auth_expired)) {
-    let _fari_and_503 = false;
+    let _fari_and_506 = false;
     if (configured) {
-      _fari_and_503 = Boolean(has_auth);
+      _fari_and_506 = Boolean(has_auth);
     }
-    _fari_or_502 = Boolean(_fari_and_503);
+    _fari_or_505 = Boolean(_fari_and_506);
   }
-  let _fari_or_504 = true;
-  if (!(_fari_or_502)) {
-    let _fari_and_505 = false;
+  let _fari_or_507 = true;
+  if (!(_fari_or_505)) {
+    let _fari_and_508 = false;
     if ((!(configured))) {
-      const _fari_call_506 = is_credential_error_text(err_text);
-      _fari_and_505 = Boolean(_fari_call_506);
+      const _fari_call_509 = is_credential_error_text(err_text);
+      _fari_and_508 = Boolean(_fari_call_509);
     }
-    _fari_or_504 = Boolean(_fari_and_505);
+    _fari_or_507 = Boolean(_fari_and_508);
   }
-  const need_cred = _fari_or_504;
-  const _fari_op_507 = is_conn;
-  const _fari_op_508 = is_reconn;
-  const _fari_op_509 = is_unavail;
-  const _fari_op_510 = has_auth;
-  const _fari_op_511 = has_in;
-  const _fari_op_512 = has_off;
-  const _fari_op_513 = deg;
-  const _fari_rec_514 = _fariBrand("record", { is_connecting: _fari_op_507, is_reconnecting: _fari_op_508, is_unavailable: _fari_op_509, has_auth_error: _fari_op_510, has_ineligible_online: _fari_op_511, has_offline_or_degraded: _fari_op_512, degraded: _fari_op_513, needs_cred_refresh: need_cred });
-  return _fari_rec_514;
+  const need_cred = _fari_or_507;
+  const _fari_op_510 = is_conn;
+  const _fari_op_511 = is_reconn;
+  const _fari_op_512 = is_unavail;
+  const _fari_op_513 = has_auth;
+  const _fari_op_514 = has_in;
+  const _fari_op_515 = has_off;
+  const _fari_op_516 = deg;
+  const _fari_rec_517 = _fariBrand("record", { is_connecting: _fari_op_510, is_reconnecting: _fari_op_511, is_unavailable: _fari_op_512, has_auth_error: _fari_op_513, has_ineligible_online: _fari_op_514, has_offline_or_degraded: _fari_op_515, degraded: _fari_op_516, needs_cred_refresh: need_cred });
+  return _fari_rec_517;
 }
 
 globalScope["__nectereFormatPolicy"] = Object.freeze({
@@ -5222,6 +5271,7 @@ globalScope["__nectereFormatPolicy"] = Object.freeze({
   normalize_progress_style,
   normalize_graph_bg_theme,
   normalize_graph_bg_texture,
+  normalize_graph_state_pools,
   normalize_plasma_brightness,
   normalize_ui_scale,
   graph_bg_slider_hue,
@@ -5365,6 +5415,10 @@ globalScope["__nectereFormatPolicy"] = Object.freeze({
     const k = P.canonical_icon_key(clampUtf8(String(raw ?? '').trim().toLowerCase(), 64));
     return k && ELEMENT_MODEL_MAP[k] ? k : '';
   };
+  const isArtworkIconKey = (raw) => {
+    const clean = String(raw ?? '').trim().toLowerCase();
+    return Boolean(clean && canonicalIconKey(clean));
+  };
   let modelIconAliases = Object.create(null);
   function getModelIconAliases() { return Object.assign({}, modelIconAliases); }
   function setModelIconAliases(map) {
@@ -5390,14 +5444,6 @@ globalScope["__nectereFormatPolicy"] = Object.freeze({
   const stemOfLabel = (norm) => norm.replace(/\s*\([^)]*\)\s*/g, ' ')
     .replace(/\b(?:low|medium|med|high|xhigh|max|highest|next|gemini|claude|anthropic|openai|google|model)\b/g, ' ')
     .replace(/\b\d+(?:\.\d+)?\b/g, ' ').replace(/\s+/g, ' ').trim();
-  function deriveModelSymbol(stem) {
-    const parts = String(stem || '').trim().split(/\s+/).filter(Boolean);
-    if (!parts.length) return '3P';
-    if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
-    const w = parts[0];
-    return w.length >= 2 ? w[0].toUpperCase() + w[1].toLowerCase() : w.toUpperCase();
-  }
-  const hashPaletteKey = (stem) => P.hash_palette_key(clampUtf8(String(stem ?? '').toLowerCase(), 256));
   const modelListOf = (models) => (Array.isArray(models) ? models : N.state?.models);
 
   function resolveModelInput(modelDisplay, models) {
@@ -5406,11 +5452,16 @@ globalScope["__nectereFormatPolicy"] = Object.freeze({
       const enumHint = String(modelDisplay.model_enum || '').trim();
       const meta = resolveModelMeta(modelList, enumHint, modelDisplay.model_label || modelDisplay.label, modelDisplay.bucket_id);
       const candidates = [modelDisplay.model_label, modelDisplay.label, meta?.label,
-        modelDisplay.model_requested, modelDisplay.model, modelDisplay.resolved_model];
-      const hit = candidates.map((c) => String(c || '').trim()).find((s) => !isDefaultModelText(s) && !/^model_/i.test(s));
-      const rawEnum = enumHint || candidates.map((c) => String(c || '').trim()).find((s) => /^model_/i.test(s)) || '';
-      const fullLabel = hit || (rawEnum ? (humanizeModelEnum(rawEnum) || rawEnum) : '');
-      return { fullLabel, enumHint, iconHint: String(meta?.icon || modelDisplay.icon || '').trim(), meta };
+        modelDisplay.model_requested, modelDisplay.model, modelDisplay.resolved_model]
+        .map((c) => String(c || '').trim());
+      const hit = candidates.find((s) => !isDefaultModelText(s) && !/^model_/i.test(s) && !isArtworkIconKey(s));
+      const rawEnum = enumHint || candidates.find((s) => /^model_/i.test(s)) || '';
+      const enumLabel = rawEnum ? (humanizeModelEnum(rawEnum) || rawEnum) : '';
+      const usableEnumLabel = (enumLabel && !isDefaultModelText(enumLabel) && !isArtworkIconKey(enumLabel)) ? enumLabel : '';
+      const artworkKey = candidates.find((s) => isArtworkIconKey(s)) || '';
+      const iconHint = String(meta?.icon || modelDisplay.icon || canonicalIconKey(artworkKey) || '').trim();
+      const fullLabel = hit || usableEnumLabel || (artworkKey ? 'Model' : '');
+      return { fullLabel, enumHint, iconHint, meta };
     }
     const raw = String(modelDisplay || '').trim();
     if (isDefaultModelText(raw)) return { fullLabel: '', enumHint: '', iconHint: '', meta: null };
@@ -5418,10 +5469,12 @@ globalScope["__nectereFormatPolicy"] = Object.freeze({
     const meta = resolveModelMeta(modelList, isEnum ? raw : '', isEnum ? '' : raw);
     const enumHint = isEnum ? raw : String(meta?.model_enum || '').trim();
     const fallback = isEnum ? (humanizeModelEnum(raw) || raw) : raw;
+    const metaLabel = (meta?.label && !isDefaultModelText(meta.label) && !isArtworkIconKey(meta.label)) ? meta.label : '';
+    const artworkKey = isArtworkIconKey(raw) ? raw : (isArtworkIconKey(fallback) ? fallback : '');
     return {
-      fullLabel: (meta?.label && !isDefaultModelText(meta.label)) ? meta.label : fallback,
+      fullLabel: metaLabel || (artworkKey ? 'Model' : fallback),
       enumHint,
-      iconHint: String(meta?.icon || '').trim(),
+      iconHint: String(meta?.icon || canonicalIconKey(artworkKey) || '').trim(),
       meta,
     };
   }
@@ -5449,10 +5502,8 @@ globalScope["__nectereFormatPolicy"] = Object.freeze({
     const known = toAdapterEntry(P.match_known_model_entry(clampUtf8(hay, 512)));
     if (known) return known;
     const stem = stemOfLabel(norm);
-    if (!stem) return ELEMENT_MODEL_MAP['pro-next'];
-    if (ELEMENT_MODEL_MAP[stem]?.atomicNum) return ELEMENT_MODEL_MAP[stem];
-    const pKey = hashPaletteKey(stem);
-    return { key: pKey, tone: pKey, symbol: deriveModelSymbol(stem), atomicNum: '' };
+    if (stem && ELEMENT_MODEL_MAP[stem]?.atomicNum) return ELEMENT_MODEL_MAP[stem];
+    return threePill(hay);
   }
   function matchProviderText(raw) {
     const s = normTokens(raw);
@@ -5529,8 +5580,8 @@ globalScope["__nectereFormatPolicy"] = Object.freeze({
     return '';
   }
   function resolveModelBadge(modelDisplay, models, pack) {
-    const rawPack = String(pack || N.ui?.getModelIconPack?.() || 'elements').trim().toLowerCase();
-    const resolvedPack = (rawPack === 'elements' || rawPack === 'physics' || rawPack === 'text') ? rawPack : 'elements';
+    const rawPack = String(pack || N.ui?.getModelIconPack?.() || 'physics').trim().toLowerCase();
+    const resolvedPack = (rawPack === 'elements' || rawPack === 'physics' || rawPack === 'text') ? rawPack : 'physics';
     const modelList = modelListOf(models);
     const { fullLabel, enumHint, iconHint, meta } = resolveModelInput(modelDisplay, modelList);
     const spec = fullLabel ? (matchElementModelEntry(fullLabel, enumHint, iconHint) || threePill(fullLabel)) : { key: '', tone: '', symbol: '', atomicNum: '' };
@@ -5753,7 +5804,7 @@ globalScope["__nectereFormatPolicy"] = Object.freeze({
 
   N.fmt = { _clampUtf8: clampUtf8, qs, trim, esc, sentenceCase, isActionableAttentionKind, isActionableAttention, formatStatusLabel, formatActionLabel, isGhostTaskStatus, formatShortTime, formatDateTime,
     formatDurationMs, elapsedBetween, formatRelativeAge, formatTokens, shortModelLabel, ELEMENT_MODEL_MAP,
-    ELEMENT_PLASMA, compactModelTag, resolveModelBadge, resolveModelProvider, providerLabel, providerChitSvg, hasKnownQuota, resolveGyroKey, setModelIconAliases, getModelIconAliases, shortBucketLabel, formatModelMetaCompact, formatModelOptionLabel,
+    ELEMENT_PLASMA, compactModelTag, isArtworkIconKey, resolveModelBadge, resolveModelProvider, providerLabel, providerChitSvg, hasKnownQuota, resolveGyroKey, setModelIconAliases, getModelIconAliases, shortBucketLabel, formatModelMetaCompact, formatModelOptionLabel,
     formatModelTooltip, findModelInfo, resolveModelMeta, shortWorkspaceName, redactPaths, highlightMentions,
     hasBlockingDissent, taskBucket, accordBucket, glyphIdForBucket, toneForBucket,
     pillClassForBucket, glyphHtml, renderTokenPopover };

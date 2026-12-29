@@ -14,12 +14,14 @@ import (
 )
 
 const (
-	// ModelIconPackElements renders #3 Cut-Gem Bezel + Twin-Streak Bolt icons in #10 shapes (default).
+	// ModelIconPackElements renders #3 Cut-Gem Bezel + Twin-Streak Bolt icons in #10 shapes.
 	ModelIconPackElements = "elements"
-	// ModelIconPackPhysics renders #7 Nerd Physics orbital/atomic diagrams inside #10 shapes.
+	// ModelIconPackPhysics renders #7 Nerd Physics orbital/atomic diagrams inside #10 shapes (default).
 	ModelIconPackPhysics = "physics"
 	// ModelIconPackText renders compact legacy model label pills.
 	ModelIconPackText = "text"
+	// DefaultModelIconPack is the default model icon pack ("physics").
+	DefaultModelIconPack = ModelIconPackPhysics
 
 	// EnvModelIcons specifies the fallback model icon pack when ui_prefs.json is absent.
 	EnvModelIcons = "NECTERE_MODEL_ICONS"
@@ -60,7 +62,7 @@ const (
 	// EnvProgressStyle specifies the fallback progress bar style when ui_prefs.json is absent.
 	EnvProgressStyle = "NECTERE_PROGRESS_STYLE"
 
-	// GraphBgThemeKrypton renders the living ASCII graph background in Krypton emerald-mint plasma (default).
+	// GraphBgThemeKrypton renders the living ASCII graph background in Krypton emerald-mint plasma.
 	GraphBgThemeKrypton = "krypton"
 	// GraphBgThemeHydrogen renders the living ASCII graph background in Hydrogen Balmer rose-crimson plasma.
 	GraphBgThemeHydrogen = "hydrogen"
@@ -68,19 +70,22 @@ const (
 	GraphBgThemeHelium = "helium"
 	// GraphBgThemeNeon renders the living ASCII graph background in Neon electric vermilion-amber plasma.
 	GraphBgThemeNeon = "neon"
-	// GraphBgThemeTitanium renders the living ASCII graph background in Titanium sapphire-cobalt plasma.
+	// GraphBgThemeTitanium renders the living ASCII graph background in Titanium sapphire-cobalt plasma (default).
 	GraphBgThemeTitanium = "titanium"
 	// GraphBgThemeArgon renders the living ASCII graph background in Argon amethyst-indigo plasma.
 	GraphBgThemeArgon = "argon"
 	// GraphBgThemeOff disables the living ASCII flow field and restores the static 20px CSS grid.
 	GraphBgThemeOff = "off"
 
+	// DefaultGraphBgTheme is the default Living Plasma graph background theme ("titanium").
+	DefaultGraphBgTheme = GraphBgThemeTitanium
+
 	// EnvGraphBgTheme specifies the fallback graph background theme when ui_prefs.json is absent.
 	EnvGraphBgTheme = "NECTERE_GRAPH_BG_THEME"
 
-	// GraphBgTextureStrokes renders the living plasma flow strokes texture (default).
+	// GraphBgTextureStrokes renders the living plasma flow strokes texture.
 	GraphBgTextureStrokes = "strokes"
-	// GraphBgTextureASCII renders the living plasma background with ASCII density glyphs.
+	// GraphBgTextureASCII renders the living plasma background with ASCII density glyphs (default).
 	GraphBgTextureASCII = "ascii"
 	// GraphBgTextureBraille renders the living plasma background with Braille dot-matrix glyphs.
 	GraphBgTextureBraille = "braille"
@@ -98,10 +103,15 @@ const (
 	GraphBgTextureRunes = "runes"
 	// GraphBgTextureTopo renders the living plasma background with topographic contour glyphs.
 	GraphBgTextureTopo = "topo"
-	// DefaultGraphBgTexture is the default Living Plasma background texture ("strokes").
-	DefaultGraphBgTexture = GraphBgTextureStrokes
+	// DefaultGraphBgTexture is the default Living Plasma background texture ("ascii").
+	DefaultGraphBgTexture = GraphBgTextureASCII
 	// EnvGraphBgTexture specifies the fallback graph background texture when ui_prefs.json is absent.
 	EnvGraphBgTexture = "NECTERE_GRAPH_BG_TEXTURE"
+
+	// DefaultGraphStatePools enables state-colored radial glow pools behind graph cards by default.
+	DefaultGraphStatePools = true
+	// EnvGraphStatePools specifies the fallback state-colored pools toggle when ui_prefs.json is absent.
+	EnvGraphStatePools = "NECTERE_GRAPH_STATE_POOLS"
 
 	// DefaultPlasmaBrightness is the calibrated 100% elemental plasma brightness level.
 	DefaultPlasmaBrightness = 100
@@ -136,6 +146,7 @@ type UIPrefs struct {
 	ProgressStyle       string `json:"progress_style,omitempty"`
 	GraphBgTheme        string `json:"graph_bg_theme,omitempty"`
 	GraphBgTexture      string `json:"graph_bg_texture,omitempty"`
+	GraphStatePools     bool   `json:"graph_state_pools"`
 	PlasmaBrightness    int    `json:"plasma_brightness,omitempty"`
 	UIScale             string `json:"ui_scale,omitempty"`
 }
@@ -157,20 +168,33 @@ func IsValidModelIconPack(raw string) bool {
 }
 
 // NormalizeModelIconPack normalizes raw into a supported model icon pack,
-// falling back to "elements" when empty or unrecognized.
+// falling back to DefaultModelIconPack ("physics") when empty or unrecognized.
 func NormalizeModelIconPack(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case ModelIconPackElements:
+		return ModelIconPackElements
 	case ModelIconPackPhysics:
 		return ModelIconPackPhysics
 	case ModelIconPackText:
 		return ModelIconPackText
 	default:
-		return ModelIconPackElements
+		return DefaultModelIconPack
+	}
+}
+
+// ParseGraphStatePoolsEnv parses an environment variable string into the state-colored pools boolean,
+// returning DefaultGraphStatePools (true) when empty or unrecognized.
+func ParseGraphStatePoolsEnv(raw string) bool {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "0", "false", "off", "no":
+		return false
+	default:
+		return DefaultGraphStatePools
 	}
 }
 
 // DefaultUIPrefs returns baseline UIPrefs seeded from NECTERE_MODEL_ICONS
-// (falling back to "elements" when unset or invalid) and NECTERE_MESH_PLACEMENT_POLICY.
+// (falling back to "physics" when unset or invalid) and sibling UI env vars.
 func DefaultUIPrefs() UIPrefs {
 	return UIPrefs{
 		ModelIconPack:       NormalizeModelIconPack(os.Getenv(EnvModelIcons)),
@@ -179,6 +203,7 @@ func DefaultUIPrefs() UIPrefs {
 		ProgressStyle:       NormalizeProgressStyle(os.Getenv(EnvProgressStyle)),
 		GraphBgTheme:        NormalizeGraphBgTheme(os.Getenv(EnvGraphBgTheme)),
 		GraphBgTexture:      NormalizeGraphBgTexture(os.Getenv(EnvGraphBgTexture)),
+		GraphStatePools:     ParseGraphStatePoolsEnv(os.Getenv(EnvGraphStatePools)),
 		PlasmaBrightness:    ParsePlasmaBrightnessEnv(os.Getenv(EnvPlasmaBrightness)),
 		UIScale:             NormalizeUIScale(os.Getenv(EnvUIScale)),
 	}
@@ -272,9 +297,11 @@ func IsValidGraphBgTheme(raw string) bool {
 }
 
 // NormalizeGraphBgTheme canonicalizes raw into a supported elemental graph background theme,
-// defaulting to "krypton" when empty or unrecognized.
+// defaulting to DefaultGraphBgTheme ("titanium") when empty or unrecognized.
 func NormalizeGraphBgTheme(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case GraphBgThemeKrypton, "kr":
+		return GraphBgThemeKrypton
 	case GraphBgThemeHydrogen, "h":
 		return GraphBgThemeHydrogen
 	case GraphBgThemeHelium, "he":
@@ -288,7 +315,7 @@ func NormalizeGraphBgTheme(raw string) string {
 	case GraphBgThemeOff, "static", "none":
 		return GraphBgThemeOff
 	default:
-		return GraphBgThemeKrypton
+		return DefaultGraphBgTheme
 	}
 }
 
@@ -313,9 +340,11 @@ func IsValidGraphBgTexture(raw string) bool {
 }
 
 // NormalizeGraphBgTexture canonicalizes raw into one of the 10 supported Living Plasma
-// graph background textures, falling back to DefaultGraphBgTexture ("strokes") when empty or unrecognized.
+// graph background textures, falling back to DefaultGraphBgTexture ("ascii") when empty or unrecognized.
 func NormalizeGraphBgTexture(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case GraphBgTextureStrokes, "default", "flow":
+		return GraphBgTextureStrokes
 	case GraphBgTextureASCII:
 		return GraphBgTextureASCII
 	case GraphBgTextureBraille:
@@ -340,7 +369,7 @@ func NormalizeGraphBgTexture(raw string) string {
 }
 
 // ResolveGraphBgTexture resolves the effective Living Plasma background texture for dataDir
-// from ui_prefs.json or NECTERE_GRAPH_BG_TEXTURE, defaulting to "strokes".
+// from ui_prefs.json or NECTERE_GRAPH_BG_TEXTURE, defaulting to "ascii".
 func ResolveGraphBgTexture(dataDir string) string {
 	return LoadUIPrefs(dataDir).GraphBgTexture
 }
@@ -437,7 +466,7 @@ func UIPrefsPath(dataDir string) string {
 }
 
 // LoadUIPrefs loads UIPrefs from filepath.Join(dataDir, "ui_prefs.json"),
-// falling back to DefaultUIPrefs() (NECTERE_MODEL_ICONS -> "elements", NECTERE_MESH_PLACEMENT_POLICY -> "")
+// falling back to DefaultUIPrefs() (NECTERE_MODEL_ICONS -> "physics", NECTERE_MESH_PLACEMENT_POLICY -> "")
 // when dataDir is empty, the file is missing/unreadable/corrupt, or individual fields are empty/invalid.
 func LoadUIPrefs(dataDir string) UIPrefs {
 	def := DefaultUIPrefs()
@@ -461,6 +490,10 @@ func LoadUIPrefs(dataDir string) UIPrefs {
 	if err := json.Unmarshal(raw, &disk); err != nil {
 		return def
 	}
+	var diskPools struct {
+		GraphStatePools *bool `json:"graph_state_pools"`
+	}
+	_ = json.Unmarshal(raw, &diskPools)
 	pack := def.ModelIconPack
 	if strings.TrimSpace(disk.ModelIconPack) != "" {
 		pack = NormalizeModelIconPack(disk.ModelIconPack)
@@ -493,6 +526,10 @@ func LoadUIPrefs(dataDir string) UIPrefs {
 	if IsValidUIScale(disk.UIScale) {
 		uiScale = NormalizeUIScale(disk.UIScale)
 	}
+	statePools := def.GraphStatePools
+	if diskPools.GraphStatePools != nil {
+		statePools = *diskPools.GraphStatePools
+	}
 	return UIPrefs{
 		ModelIconPack:       pack,
 		MeshPlacementPolicy: policy,
@@ -500,6 +537,7 @@ func LoadUIPrefs(dataDir string) UIPrefs {
 		ProgressStyle:       progStyle,
 		GraphBgTheme:        graphBg,
 		GraphBgTexture:      graphTexture,
+		GraphStatePools:     statePools,
 		PlasmaBrightness:    brightness,
 		UIScale:             uiScale,
 	}
@@ -523,6 +561,7 @@ func SaveUIPrefs(dataDir string, prefs UIPrefs) error {
 		ProgressStyle:       NormalizeProgressStyle(prefs.ProgressStyle),
 		GraphBgTheme:        NormalizeGraphBgTheme(prefs.GraphBgTheme),
 		GraphBgTexture:      NormalizeGraphBgTexture(prefs.GraphBgTexture),
+		GraphStatePools:     prefs.GraphStatePools,
 		PlasmaBrightness:    NormalizePlasmaBrightness(prefs.PlasmaBrightness),
 		UIScale:             NormalizeUIScale(prefs.UIScale),
 	}

@@ -14,6 +14,8 @@
     GRAPH_BG_TEXTURE_KEY, PLASMA_BRIGHTNESS_KEY, UI_SCALE_KEY,
     MIN_PLASMA_BRIGHTNESS, MAX_PLASMA_BRIGHTNESS, DEFAULT_PLASMA_BRIGHTNESS, DEFAULT_UI_SCALE,
   } = U;
+  const GRAPH_STATE_POOLS_KEY = 'nectere.graphStatePools';
+  const DEFAULT_GRAPH_STATE_POOLS = true;
 
   let prefsEpoch = 0;
   let meshPrefEpoch = 0;
@@ -21,6 +23,7 @@
   let meshPrefsInFlight = false;
   let brightnessSaveTimer = null;
   let syncingGraphTexInSet = false;
+  let syncingGraphPoolsInSet = false;
 
   function normalizePlasmaBrightness(val) {
     const has = val !== null && val !== undefined && val !== '';
@@ -141,7 +144,7 @@
       const raw = root.localStorage?.getItem(MODEL_ICON_PACK_KEY);
       return normalizeModelIconPack(raw);
     } catch (_) {
-      return 'elements';
+      return 'physics';
     }
   }
 
@@ -203,13 +206,34 @@
       const raw = root.localStorage?.getItem(GRAPH_BG_TEXTURE_KEY);
       return normalizeGraphBgTexture(raw);
     } catch (_) {
-      return 'strokes';
+      return 'ascii';
     }
   }
 
   function writeLocalGraphBgTexture(tex) {
     try {
       root.localStorage?.setItem(GRAPH_BG_TEXTURE_KEY, normalizeGraphBgTexture(tex));
+    } catch (_) {}
+  }
+
+  function normalizeGraphStatePools(val) {
+    if (typeof val === 'boolean') return val;
+    if (val === 0) return false;
+    return FP.normalize_graph_state_pools(_cu(String(val ?? '').trim().toLowerCase(), 16));
+  }
+
+  function readLocalGraphStatePools() {
+    try {
+      const raw = root.localStorage?.getItem(GRAPH_STATE_POOLS_KEY);
+      return normalizeGraphStatePools(raw);
+    } catch (_) {
+      return DEFAULT_GRAPH_STATE_POOLS;
+    }
+  }
+
+  function writeLocalGraphStatePools(val) {
+    try {
+      root.localStorage?.setItem(GRAPH_STATE_POOLS_KEY, normalizeGraphStatePools(val) ? 'true' : 'false');
     } catch (_) {}
   }
 
@@ -249,6 +273,7 @@
         graphOrientation: readLocalGraphOrientation(),
         progressStyle: readLocalProgressStyle(),
         graphBgTexture: readLocalGraphBgTexture(),
+        graphStatePools: readLocalGraphStatePools(),
         plasmaBrightness: readLocalPlasmaBrightness(),
         uiScale: readLocalUIScale(),
       };
@@ -273,6 +298,11 @@
         N.state.uiPrefs.graphBgTexture = readLocalGraphBgTexture();
       } else {
         N.state.uiPrefs.graphBgTexture = normalizeGraphBgTexture(N.state.uiPrefs.graphBgTexture);
+      }
+      if (N.state.uiPrefs.graphStatePools === undefined) {
+        N.state.uiPrefs.graphStatePools = readLocalGraphStatePools();
+      } else {
+        N.state.uiPrefs.graphStatePools = normalizeGraphStatePools(N.state.uiPrefs.graphStatePools);
       }
       if (N.state.uiPrefs.plasmaBrightness === undefined) {
         N.state.uiPrefs.plasmaBrightness = readLocalPlasmaBrightness();
@@ -302,6 +332,10 @@
 
   function getGraphBgTexture() {
     return normalizeGraphBgTexture(ensureUiPrefs().graphBgTexture);
+  }
+
+  function getGraphStatePools() {
+    return normalizeGraphStatePools(ensureUiPrefs().graphStatePools);
   }
 
   function getPlasmaBrightness() {
@@ -372,6 +406,18 @@
       surface.setAttribute('data-living-texture', activeTex);
     }
     return activeTex;
+  }
+
+  function syncGraphStatePoolsControl(val) {
+    const active = normalizeGraphStatePools(val === undefined ? getGraphStatePools() : val);
+    const input = qs('pref-graph-state-pools');
+    if (input && input.checked !== active) input.checked = active;
+    if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+      document.querySelectorAll('[data-pref-graph-state-pools]').forEach((el) => {
+        if (el !== input && el.checked !== active) el.checked = active;
+      });
+    }
+    return active;
   }
 
   function getMeshPlacementPolicy() {
@@ -557,6 +603,57 @@
     return next;
   }
 
+  function applyGraphStatePoolsEffects(val, opts = {}) {
+    const next = normalizeGraphStatePools(val);
+    writeLocalGraphStatePools(next);
+    syncGraphStatePoolsControl(next);
+    const gridOpts = {
+      persist: false,
+      fromServer: true,
+      broadcast: opts.broadcast !== undefined ? Boolean(opts.broadcast) : !opts.fromServer,
+    };
+    N.livingGrid?.setStatePools?.(next, gridOpts);
+    return next;
+  }
+
+  function setGraphStatePools(val, opts = {}) {
+    const next = normalizeGraphStatePools(val);
+    if (N.store && N.actions?.prefsUpdated) {
+      const prev = normalizeGraphStatePools(N.store.getState().prefs.graphStatePools);
+      syncingGraphPoolsInSet = true;
+      try {
+        N.store.dispatch(N.actions.prefsUpdated(
+          { graphStatePools: next },
+          { fromServer: Boolean(opts.fromServer), expectedEpoch: opts.expectedEpoch }
+        ));
+      } finally {
+        syncingGraphPoolsInSet = false;
+      }
+      const cur = normalizeGraphStatePools(N.store.getState().prefs.graphStatePools);
+      if (cur !== prev || opts.expectedEpoch === undefined) {
+        applyGraphStatePoolsEffects(cur, {
+          fromServer: Boolean(opts.fromServer),
+          broadcast: opts.broadcast !== undefined ? Boolean(opts.broadcast) : !opts.fromServer,
+        });
+      }
+      if (!opts.fromServer && opts.persist !== false && N.api?.savePrefs) {
+        Promise.resolve(N.api.savePrefs({ graph_state_pools: cur })).catch(() => {});
+      }
+      return cur;
+    }
+    const prefs = ensureUiPrefs();
+    if (!opts.fromServer) prefsEpoch += 1;
+    prefs.graphStatePools = next;
+    applyGraphStatePoolsEffects(next, {
+      fromServer: Boolean(opts.fromServer),
+      broadcast: opts.broadcast !== undefined ? Boolean(opts.broadcast) : !opts.fromServer,
+    });
+    if (!opts.fromServer && opts.persist !== false && N.api?.savePrefs) {
+      Promise.resolve(N.api.savePrefs({ graph_state_pools: next })).catch(() => {});
+    }
+    return next;
+  }
+
   function setPlasmaBrightness(val, opts = {}) {
     const next = normalizePlasmaBrightness(val);
     const persistBrightness = () => {
@@ -711,6 +808,10 @@
         if (rawTex) {
           setGraphBgTexture(rawTex, { persist: false, fromServer: true });
         }
+        const rawPools = data.graph_state_pools ?? data.graphStatePools;
+        if (rawPools !== undefined) {
+          setGraphStatePools(rawPools, { persist: false, fromServer: true });
+        }
       })
       .catch(() => {})
       .finally(() => {
@@ -822,6 +923,7 @@
         const policyChanged = nextPrefs.meshPlacementPolicy !== prevPrefs?.meshPlacementPolicy;
         const bgChanged = nextPrefs.graphBgTheme !== prevPrefs?.graphBgTheme;
         const texChanged = nextPrefs.graphBgTexture !== prevPrefs?.graphBgTexture;
+        const poolsChanged = nextPrefs.graphStatePools !== prevPrefs?.graphStatePools;
         const brightnessChanged = nextPrefs.plasmaBrightness !== prevPrefs?.plasmaBrightness;
         const uiScaleChanged = nextPrefs.uiScale !== prevPrefs?.uiScale;
         if (packChanged) {
@@ -845,6 +947,12 @@
         }
         if (texChanged && !syncingGraphTexInSet) {
           applyGraphBgTextureEffects(nextPrefs.graphBgTexture, {
+            fromServer: true,
+            broadcast: false,
+          });
+        }
+        if (poolsChanged && !syncingGraphPoolsInSet) {
+          applyGraphStatePoolsEffects(nextPrefs.graphStatePools, {
             fromServer: true,
             broadcast: false,
           });
@@ -888,6 +996,12 @@
     if (curGridTex !== undefined && normalizeGraphBgTexture(curGridTex) !== initTexture) {
       applyGraphBgTextureEffects(initTexture, { fromServer: true, broadcast: false });
     }
+    const initPools = getGraphStatePools();
+    syncGraphStatePoolsControl(initPools);
+    const curGridPools = N.livingGrid?.getStatePools?.();
+    if (curGridPools !== undefined && normalizeGraphStatePools(curGridPools) !== initPools) {
+      N.livingGrid?.setStatePools?.(initPools, { persist: false, fromServer: true, broadcast: false });
+    }
     syncMeshPlacementPolicyControls(getMeshPlacementPolicy());
     const initBrightness = getPlasmaBrightness();
     applyPlasmaBrightnessDOM(initBrightness);
@@ -917,6 +1031,15 @@
       brightnessReset.addEventListener('click', (e) => {
         e.stopPropagation();
         setPlasmaBrightness(DEFAULT_PLASMA_BRIGHTNESS, { debounce: false, instant: true });
+      });
+    }
+    const poolsInput = qs('pref-graph-state-pools');
+    if (poolsInput && poolsInput.dataset?.prefBound !== '1') {
+      if (poolsInput.dataset) poolsInput.dataset.prefBound = '1';
+      poolsInput.addEventListener('click', (e) => e.stopPropagation());
+      poolsInput.addEventListener('change', (e) => {
+        e.stopPropagation();
+        setGraphStatePools(Boolean(e.target?.checked ?? poolsInput.checked));
       });
     }
     document.querySelectorAll('[data-pref-icon-pack]').forEach((btn) => {
@@ -974,6 +1097,7 @@
   applyPlasmaBrightnessDOM(readLocalPlasmaBrightness());
   applyUIScaleDOM(readLocalUIScale());
   syncGraphBgTextureUI(readLocalGraphBgTexture());
+  syncGraphStatePoolsControl(readLocalGraphStatePools());
 
   N.ui = {
     normalizeModelIconPack,
@@ -981,6 +1105,7 @@
     normalizeGraphOrientation,
     normalizeProgressStyle,
     normalizeGraphBgTexture,
+    normalizeGraphStatePools,
     normalizePlasmaBrightness,
     normalizeUIScale,
     effectiveMeshPlacementPolicy,
@@ -989,6 +1114,7 @@
     readLocalGraphOrientation,
     readLocalProgressStyle,
     readLocalGraphBgTexture,
+    readLocalGraphStatePools,
     readLocalPlasmaBrightness,
     readLocalUIScale,
     getModelIconPack,
@@ -996,6 +1122,7 @@
     getGraphOrientation,
     getProgressStyle,
     getGraphBgTexture,
+    getGraphStatePools,
     getPlasmaBrightness,
     getUIScale,
     setModelIconPack,
@@ -1003,6 +1130,7 @@
     setGraphOrientation,
     setProgressStyle,
     setGraphBgTexture,
+    setGraphStatePools,
     setPlasmaBrightness,
     setUIScale,
     setPlasmaSliderHue,
@@ -1011,6 +1139,7 @@
     syncModelIconPackButtons,
     syncGraphOrientationButtons,
     syncGraphBgTextureUI,
+    syncGraphStatePoolsControl,
     syncMeshPlacementPolicyControls,
     syncPlasmaBrightnessControls,
     syncUIScaleButtons,

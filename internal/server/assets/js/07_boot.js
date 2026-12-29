@@ -87,7 +87,7 @@
           : String(raw).trim().toLowerCase();
       }
     } catch (_) {}
-    const effective = cachedTex || N.ui?.getGraphBgTexture?.() || N.ui?.readLocalGraphBgTexture?.() || 'strokes';
+    const effective = cachedTex || N.ui?.getGraphBgTexture?.() || N.ui?.readLocalGraphBgTexture?.() || 'ascii';
     if (cachedTex && N.store && N.actions?.prefsUpdated && !N.store.getState().prefs.loaded && N.store.getState().prefs.graphBgTexture !== cachedTex) {
       N.store.dispatch(N.actions.prefsUpdated({ graphBgTexture: cachedTex }, { fromCache: true }));
     }
@@ -120,8 +120,9 @@
       selectedSwarmItem: null, attentionDrafts: {}, lastBlockerSig: '',
       memberStateFilter: 'all', expandedMembers: new Set(),
       uiPrefs: {
-        modelIconPack: N.ui?.readLocalModelIconPack?.() || 'elements',
-        graphBgTexture: N.ui?.readLocalGraphBgTexture?.() || 'strokes',
+        modelIconPack: N.ui?.readLocalModelIconPack?.() || 'physics',
+        graphBgTexture: N.ui?.readLocalGraphBgTexture?.() || 'ascii',
+        graphStatePools: N.ui?.readLocalGraphStatePools ? N.ui.readLocalGraphStatePools() : true,
         uiScale: N.ui?.readLocalUIScale?.() || 'auto',
       },
       lastSwarmRenderSig: '', lastMembersRenderSig: '',
@@ -560,6 +561,11 @@
       }
       const rawBright = d?.plasma_brightness ?? d?.plasmaBrightness;
       if (rawBright !== undefined && N.ui.setPlasmaBrightness) N.ui.setPlasmaBrightness(rawBright, { persist: false, fromServer: true });
+      const rawPools = d?.graph_state_pools ?? d?.graphStatePools;
+      if (rawPools !== undefined) {
+        if (N.ui.setGraphStatePools) N.ui.setGraphStatePools(rawPools, { persist: false, fromServer: true });
+        else N.livingGrid?.setStatePools?.(rawPools, { persist: false, fromServer: true, broadcast: false });
+      }
       const rawScale = d?.ui_scale ?? d?.uiScale;
       if (rawScale !== undefined) {
         if (N.ui.setUIScale) N.ui.setUIScale(rawScale, { persist: false, fromServer: true });
@@ -1010,6 +1016,11 @@
             if (N.ui?.setGraphBgTexture) N.ui.setGraphBgTexture(rawTex, { persist: false, fromServer: true });
             else if (N.graph?.setGraphBgTexture) N.graph.setGraphBgTexture(rawTex, { persist: false, fromServer: true, broadcast: false });
             else if (N.livingGrid?.setTexture) N.livingGrid.setTexture(rawTex, { persist: false, fromServer: true, broadcast: false });
+          }
+          const rawPools = payload?.graph_state_pools ?? payload?.graphStatePools;
+          if (rawPools !== undefined) {
+            if (N.ui?.setGraphStatePools) N.ui.setGraphStatePools(rawPools, { persist: false, fromServer: true });
+            else N.livingGrid?.setStatePools?.(rawPools, { persist: false, fromServer: true, broadcast: false });
           }
         }
         return;

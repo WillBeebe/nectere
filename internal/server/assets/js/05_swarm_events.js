@@ -583,7 +583,7 @@
           sws.list, sws.childById, ui.subSwarmExpanded, ui.foldedDoneExpanded,
           selectActiveSwarmReady(st), selectSwarmActiveCount(st),
           st.active?.orphanHints, st.active?.effectiveStats,
-          N.ui?.getModelIconPack?.() || 'elements',
+          N.ui?.getModelIconPack?.() || 'physics',
           st.prefs?.graphOrientation || N.ui?.getGraphOrientation?.() || 'TD',
           st.prefs?.uiScale || N.ui?.getUIScale?.() || 'auto',
           N.ui?.getProgressStyle?.() || 'breakout'
@@ -618,7 +618,7 @@
             sel.selectedItem ? `${sel.selectedItem.kind}:${sel.selectedItem.id}` : '',
             (selectActiveSwarmReady(st) || []).join(','),
             treeKey, originSig, usagePayloadSig(usage), childSig, subExpSig, foldExpSig,
-            N.ui?.getModelIconPack?.() || 'elements',
+            N.ui?.getModelIconPack?.() || 'physics',
             st.prefs?.graphOrientation || N.ui?.getGraphOrientation?.() || 'TD',
             st.prefs?.uiScale || N.ui?.getUIScale?.() || 'auto',
             N.ui?.getProgressStyle?.() || 'breakout',
@@ -672,7 +672,7 @@
           sw.board_seq || 0, sw.updated_at || '', sw.archived ? 1 : 0, sw.attention,
           st.active?.orphanHints, selectActiveUsage(st) || null,
           selectSwarmsSlice(st).childById, selectModels(st),
-          N.ui?.getModelIconPack?.() || 'elements',
+          N.ui?.getModelIconPack?.() || 'physics',
           (rootId && st.treeByRoot?.[rootId]?.key) || ''
         );
       }, (st) => {
@@ -697,7 +697,7 @@
           : [item.phase, accordWinner(item), accordVoterCount(item), (item.vetoes || []).length, (item.released_rationales || []).length].join(':');
         return {
           key: [sw.swarm_id, sw.archived ? 1 : 0, sel.kind, sel.id, extra, usagePayloadSig(usage), modelsContentSig(selectModels(st)),
-            N.ui?.getModelIconPack?.() || 'elements', treeKey].join('|'),
+            N.ui?.getModelIconPack?.() || 'physics', treeKey].join('|'),
         };
       }), () => renderSwarmDetailInspector()),
       subscribeKeyed((st) => {
@@ -710,7 +710,7 @@
         return {
           key: [
             ui.activeSubTab || '', sw.swarm_id, ui.memberStateFilter || 'all', ui.memberFilterText || '',
-            N.ui?.getModelIconPack?.() || 'elements', usagePayloadSig(usage), modelsContentSig(models),
+            N.ui?.getModelIconPack?.() || 'physics', usagePayloadSig(usage), modelsContentSig(models),
             sortedKeys(ui.expandedMembers).join(','), taskAssignSig, memSig,
           ].join('|'),
         };

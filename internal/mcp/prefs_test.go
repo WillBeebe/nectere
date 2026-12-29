@@ -21,17 +21,17 @@ func TestUIPrefs_NormalizeAndEnvFallback(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct{ in, want string }{
-		{"", ModelIconPackElements}, {"   ", ModelIconPackElements}, {"elements", ModelIconPackElements},
+		{"", DefaultModelIconPack}, {"   ", DefaultModelIconPack}, {"elements", ModelIconPackElements},
 		{" ELEMENTS ", ModelIconPackElements}, {"physics", ModelIconPackPhysics}, {"Physics", ModelIconPackPhysics},
-		{"text", ModelIconPackText}, {" TEXT ", ModelIconPackText}, {"unknown", ModelIconPackElements},
+		{"text", ModelIconPackText}, {" TEXT ", ModelIconPackText}, {"unknown", DefaultModelIconPack},
 	} {
 		if got := NormalizeModelIconPack(tc.in); got != tc.want {
 			t.Fatalf("NormalizeModelIconPack(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 	for _, tc := range []struct{ env, want string }{
-		{"", ModelIconPackElements}, {"physics", ModelIconPackPhysics},
-		{" TEXT ", ModelIconPackText}, {"invalid-pack", ModelIconPackElements},
+		{"", DefaultModelIconPack}, {"physics", ModelIconPackPhysics},
+		{" TEXT ", ModelIconPackText}, {"invalid-pack", DefaultModelIconPack},
 	} {
 		t.Setenv(EnvModelIcons, tc.env)
 		if got := LoadUIPrefs("").ModelIconPack; got != tc.want {
@@ -88,8 +88,8 @@ func TestUIPrefs_SaveAndLoadAtomic(t *testing.T) {
 		t.Skipf("symlink unavailable: %v", err)
 	}
 	t.Setenv(EnvModelIcons, "")
-	if got := LoadUIPrefs(symDir).ModelIconPack; got != ModelIconPackElements {
-		t.Fatalf("LoadUIPrefs symlink = %q, want elements fallback", got)
+	if got := LoadUIPrefs(symDir).ModelIconPack; got != DefaultModelIconPack {
+		t.Fatalf("LoadUIPrefs symlink = %q, want %s fallback", got, DefaultModelIconPack)
 	}
 	if err := SaveUIPrefs(symDir, UIPrefs{ModelIconPack: ModelIconPackPhysics}); err == nil {
 		t.Fatalf("expected SaveUIPrefs to refuse symlink overwrite")
@@ -100,8 +100,8 @@ func TestUIPrefs_NexSwarmStatusIncludesPrefs(t *testing.T) {
 	t.Setenv(EnvModelIcons, "")
 	h := newMCPTestHarnessWithLS(t, nil, true)
 	sid := h.init(t, "conv-prefs-coord", "Prefs Swarm", "Verify ui_prefs attachment", nil).SwarmID
-	if prefs, ok := h.sc(t, "conv-prefs-coord", "nex_swarm_status", map[string]any{"swarm_id": sid})["ui_prefs"].(UIPrefs); !ok || prefs.ModelIconPack != ModelIconPackElements {
-		t.Fatalf("nex_swarm_status ui_prefs = %#v, want elements", prefs)
+	if prefs, ok := h.sc(t, "conv-prefs-coord", "nex_swarm_status", map[string]any{"swarm_id": sid})["ui_prefs"].(UIPrefs); !ok || prefs.ModelIconPack != DefaultModelIconPack {
+		t.Fatalf("nex_swarm_status ui_prefs = %#v, want %s", prefs, DefaultModelIconPack)
 	}
 	if err := SaveUIPrefs(h.Dir, UIPrefs{ModelIconPack: ModelIconPackPhysics}); err != nil {
 		t.Fatal(err)
@@ -127,7 +127,7 @@ func TestUIPrefs_GraphBgThemeValidationNormalizeAndPersistence(t *testing.T) {
 		}
 	}
 	for _, tc := range []struct{ in, want string }{
-		{"", GraphBgThemeKrypton}, {"unknown", GraphBgThemeKrypton}, {"kr", GraphBgThemeKrypton},
+		{"", DefaultGraphBgTheme}, {"unknown", DefaultGraphBgTheme}, {"kr", GraphBgThemeKrypton},
 		{"H", GraphBgThemeHydrogen}, {"hydrogen", GraphBgThemeHydrogen},
 		{"He", GraphBgThemeHelium}, {"helium", GraphBgThemeHelium},
 		{"ne", GraphBgThemeNeon}, {"Neon", GraphBgThemeNeon},
@@ -342,12 +342,12 @@ func TestUIPrefs_SetUIPrefsUIScalePatchAndPartialPreservation(t *testing.T) {
 }
 
 func TestUIPrefs_GraphBgTextureValidationNormalizeAndPersistence(t *testing.T) {
-	if DefaultGraphBgTexture != GraphBgTextureStrokes {
-		t.Fatalf("DefaultGraphBgTexture = %q, want %q", DefaultGraphBgTexture, GraphBgTextureStrokes)
+	if DefaultGraphBgTexture != GraphBgTextureASCII {
+		t.Fatalf("DefaultGraphBgTexture = %q, want %q", DefaultGraphBgTexture, GraphBgTextureASCII)
 	}
 	t.Setenv(EnvGraphBgTexture, "")
-	if got := DefaultUIPrefs().GraphBgTexture; got != GraphBgTextureStrokes {
-		t.Fatalf("DefaultUIPrefs().GraphBgTexture = %q, want %q", got, GraphBgTextureStrokes)
+	if got := DefaultUIPrefs().GraphBgTexture; got != GraphBgTextureASCII {
+		t.Fatalf("DefaultUIPrefs().GraphBgTexture = %q, want %q", got, GraphBgTextureASCII)
 	}
 
 	canonicalTextures := []string{
@@ -388,9 +388,9 @@ func TestUIPrefs_GraphBgTextureValidationNormalizeAndPersistence(t *testing.T) {
 	}
 
 	for _, tc := range []struct{ in, want string }{
-		{"", GraphBgTextureStrokes},
-		{"   ", GraphBgTextureStrokes},
-		{"unknown", GraphBgTextureStrokes},
+		{"", DefaultGraphBgTexture},
+		{"   ", DefaultGraphBgTexture},
+		{"unknown", DefaultGraphBgTexture},
 		{"default", GraphBgTextureStrokes},
 		{" FLOW ", GraphBgTextureStrokes},
 		{"dots", GraphBgTextureHalftone},
@@ -422,8 +422,8 @@ func TestUIPrefs_GraphBgTextureValidationNormalizeAndPersistence(t *testing.T) {
 		t.Fatalf("ResolveGraphBgTexture(missing file) = %q, want %q", got, GraphBgTextureKatakana)
 	}
 	t.Setenv(EnvGraphBgTexture, "not-a-texture")
-	if got := ResolveGraphBgTexture(dir); got != GraphBgTextureStrokes {
-		t.Fatalf("ResolveGraphBgTexture(invalid env) = %q, want %q", got, GraphBgTextureStrokes)
+	if got := ResolveGraphBgTexture(dir); got != DefaultGraphBgTexture {
+		t.Fatalf("ResolveGraphBgTexture(invalid env) = %q, want %q", got, DefaultGraphBgTexture)
 	}
 	t.Setenv(EnvGraphBgTexture, "")
 
@@ -482,8 +482,8 @@ func TestUIPrefs_SetUIPrefsGraphBgTexturePatchAndPartialPreservation(t *testing.
 	h := newMCPTestHarnessWithLS(t, nil, true)
 	sid := h.init(t, "conv-texture-coord", "Texture Prefs", "Verify set_ui_prefs.graph_bg_texture", nil).SwarmID
 
-	if prefs, ok := h.sc(t, "conv-texture-coord", "nex_swarm_status", map[string]any{"swarm_id": sid})["ui_prefs"].(UIPrefs); !ok || prefs.GraphBgTexture != GraphBgTextureStrokes {
-		t.Fatalf("initial ui_prefs = %#v, want graph_bg_texture=strokes", prefs)
+	if prefs, ok := h.sc(t, "conv-texture-coord", "nex_swarm_status", map[string]any{"swarm_id": sid})["ui_prefs"].(UIPrefs); !ok || prefs.GraphBgTexture != DefaultGraphBgTexture {
+		t.Fatalf("initial ui_prefs = %#v, want graph_bg_texture=%s", prefs, DefaultGraphBgTexture)
 	}
 
 	sc1 := h.sc(t, "conv-texture-coord", "nex_swarm_status", map[string]any{
@@ -530,5 +530,85 @@ func TestUIPrefs_SetUIPrefsGraphBgTexturePatchAndPartialPreservation(t *testing.
 	}
 	if disk := LoadUIPrefs(h.Dir); disk.GraphBgTexture != GraphBgTextureKatakana || disk.ProgressStyle != ProgressStyleStudio {
 		t.Fatalf("disk prefs mutated after invalid graph_bg_texture patch: %+v", disk)
+	}
+}
+
+func TestUIPrefs_Stage8DefaultsLegacyPreservationAndStatePools(t *testing.T) {
+	t.Setenv(EnvModelIcons, "")
+	t.Setenv(EnvGraphBgTheme, "")
+	t.Setenv(EnvGraphBgTexture, "")
+	t.Setenv(EnvGraphStatePools, "")
+	t.Setenv(EnvGraphOrientation, "")
+	t.Setenv(EnvProgressStyle, "")
+
+	def := DefaultUIPrefs()
+	if def.ModelIconPack != ModelIconPackPhysics || def.GraphBgTheme != GraphBgThemeTitanium ||
+		def.GraphBgTexture != GraphBgTextureASCII || !def.GraphStatePools ||
+		def.GraphOrientation != GraphOrientationTD || def.ProgressStyle != ProgressStyleBreakout {
+		t.Fatalf("unexpected fresh defaults: %+v", def)
+	}
+	for _, off := range []string{"0", "false", "FALSE", "off", "no", " Off "} {
+		if ParseGraphStatePoolsEnv(off) {
+			t.Fatalf("ParseGraphStatePoolsEnv(%q) = true, want false", off)
+		}
+	}
+	for _, on := range []string{"", "1", "true", "on", "yes", "bogus"} {
+		if !ParseGraphStatePoolsEnv(on) {
+			t.Fatalf("ParseGraphStatePoolsEnv(%q) = false, want true", on)
+		}
+	}
+
+	// Legacy ui_prefs.json without graph_state_pools preserves prior saved values and enables pools.
+	dir := t.TempDir()
+	prefsPath := filepath.Join(dir, uiPrefsFileName)
+	mustWriteFile(t, prefsPath, []byte(`{"model_icon_pack":"elements","graph_bg_theme":"krypton","graph_bg_texture":"strokes"}`), 0o600)
+	legacy := LoadUIPrefs(dir)
+	if legacy.ModelIconPack != ModelIconPackElements || legacy.GraphBgTheme != GraphBgThemeKrypton ||
+		legacy.GraphBgTexture != GraphBgTextureStrokes || !legacy.GraphStatePools {
+		t.Fatalf("legacy prefs mismatch: %+v", legacy)
+	}
+
+	// Explicit false persists and reloads as false (not overwritten by default true).
+	savedOff := legacy
+	savedOff.GraphStatePools = false
+	if err := SaveUIPrefs(dir, savedOff); err != nil {
+		t.Fatalf("SaveUIPrefs(false): %v", err)
+	}
+	raw, err := os.ReadFile(prefsPath)
+	if err != nil || !strings.Contains(string(raw), `"graph_state_pools": false`) {
+		t.Fatalf("expected explicit graph_state_pools: false on disk, err=%v body=%s", err, raw)
+	}
+	reloadedOff := LoadUIPrefs(dir)
+	if reloadedOff.GraphStatePools || reloadedOff.ModelIconPack != ModelIconPackElements ||
+		reloadedOff.GraphBgTheme != GraphBgThemeKrypton || reloadedOff.GraphBgTexture != GraphBgTextureStrokes {
+		t.Fatalf("reloaded false prefs mismatch: %+v", reloadedOff)
+	}
+
+	// Explicit true on disk overrides env=false.
+	t.Setenv(EnvGraphStatePools, "false")
+	savedOn := reloadedOff
+	savedOn.GraphStatePools = true
+	if err := SaveUIPrefs(dir, savedOn); err != nil {
+		t.Fatalf("SaveUIPrefs(true): %v", err)
+	}
+	if got := LoadUIPrefs(dir); !got.GraphStatePools {
+		t.Fatalf("explicit true on disk should override env=false, got %+v", got)
+	}
+
+	// Sibling inline set_ui_prefs patch preserves explicit graph_state_pools=false.
+	t.Setenv(EnvGraphStatePools, "")
+	h := newMCPTestHarnessWithLS(t, nil, true)
+	sid := h.init(t, "conv-pools-coord", "Pools Prefs", "Verify partial patch keeps false", nil).SwarmID
+	pOff := DefaultUIPrefs()
+	pOff.GraphStatePools = false
+	if err := SaveUIPrefs(h.Dir, pOff); err != nil {
+		t.Fatalf("seed SaveUIPrefs: %v", err)
+	}
+	h.sc(t, "conv-pools-coord", "nex_swarm_status", map[string]any{
+		"swarm_id":     sid,
+		"set_ui_prefs": map[string]any{"progress_style": "studio"},
+	})
+	if got := LoadUIPrefs(h.Dir); got.GraphStatePools || got.ProgressStyle != ProgressStyleStudio {
+		t.Fatalf("sibling set_ui_prefs clobbered graph_state_pools=false: %+v", got)
 	}
 }

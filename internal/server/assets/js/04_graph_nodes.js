@@ -3,7 +3,7 @@
   const { trim, sentenceCase, formatStatusLabel } = N.fmt;
   const G = N._graphInternals;
   const {
-    addSpecs, addSvg, addTip, clearEl, glyphIdForNode, gyroUnregisterSubtree, isGhostBucket, mkPill,
+    addSpecs, addSvg, addTip, clearEl, glyphIdForNode, gyroUnregisterSubtree, isGhostBucket, resolveNodeVisualState, mkPill,
     populateGlyphHost, populateModelBadge, setAttrs, showEl, svgEl, tx,
     DOCK, DOCK_PROG_COLORS, clampNum, dockProgressSegments, getDockProgressStyle,
     humanizeTaskTitle, lerpNum,
@@ -133,21 +133,6 @@
     if (plasmaHex) return plasmaHex;
     const toneHex = badge.tone && NODE_TONE_HEX[String(badge.tone).toLowerCase()];
     return toneHex || fallbackHex;
-  }
-  function computeWitnessSummary(pips, effectiveBucket, rawStatus) {
-    const list = Array.isArray(pips) ? pips : [];
-    const tot = list.length;
-    let ok = 0;
-    let dissent = 0;
-    for (const p of list) {
-      if (p?.state === 'approve') ok += 1;
-      else if (p?.state === 'dissent') dissent += 1;
-    }
-    const inReview = Boolean(
-      tot > 0 && dissent === 0 && effectiveBucket !== 'ok' && effectiveBucket !== 'pending'
-      && (ok > 0 || effectiveBucket === 'waiting' || rawStatus === 'reported' || rawStatus === 'reviewed')
-    );
-    return { tot, ok, dissent, inReview };
   }
   function nodeCrownSegments(node, effectiveBucket, wit, visualState) {
     if (isGhostBucket(effectiveBucket) || effectiveBucket === 'pending') return ['pending'];
@@ -1472,16 +1457,7 @@
   function patchNodeElement(node, el, skin, allowGyro, gyroMeta, badgeCache, opts) {
     if (!node || !el) return false;
     const refs = el._refs;
-    const rawStatus = String(node.status || '').trim().toLowerCase();
-    const isGhost = node.shape !== 'cluster' && (isGhostBucket(node.bucket) || isGhostBucket(rawStatus));
-    const isHold = node.shape !== 'cluster' && (node.bucket === 'waiting_hold' || rawStatus === 'waiting_hold');
-    const effectiveBucket = isHold ? 'waiting_hold' : node.bucket;
-    const witSummary = computeWitnessSummary(node.witnessPips, effectiveBucket, rawStatus);
-    const isReviewState = !isGhost && (effectiveBucket === 'review' || witSummary.inReview || (effectiveBucket === 'waiting' && (rawStatus === 'reported' || rawStatus === 'reviewed')));
-    const isInputState = !isGhost && (effectiveBucket === 'needs_input' || effectiveBucket === 'input' || Boolean(node.needsInput) || (effectiveBucket === 'blocked' && (node.activityText === 'Needs input' || node.activityText === 'Needs approval' || rawStatus === 'waiting_input')));
-    const isRecoveringState = !isGhost && (effectiveBucket === 'recovering' || effectiveBucket === 'recover' || Boolean(node.isRecovering));
-    const visualState = isRecoveringState ? 'recovering' : isInputState ? 'needs_input' : isReviewState ? 'review' : '';
-    const colorKey = visualState || effectiveBucket;
+    const { rawStatus, isGhost, isHold, effectiveBucket, witSummary, visualState, colorKey } = resolveNodeVisualState(node);
     if (refs.isProxy) {
       const pSig = `P\x1f${effectiveBucket || ''}\x1f${visualState}\x1f${isGhost ? 1 : 0}\x1f${isHold ? 1 : 0}\x1f${node.accordType || ''}\x1f${node.title || ''}\x1f${node.subtitle || ''}\x1f${refs.boxW}`;
       if (refs.stateSig === pSig) return false;

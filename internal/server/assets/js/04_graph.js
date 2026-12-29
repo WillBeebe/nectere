@@ -5607,6 +5607,8 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
   const LA_CHANNEL_NAME = 'nectere-graph-bg-theme';
   const LA_TEX_STORAGE_KEY = 'nectere.graphBgTexture';
   const LA_TEX_CHANNEL_NAME = 'nectere-graph-bg-texture';
+  const LA_POOLS_STORAGE_KEY = 'nectere.graphStatePools';
+  const LA_POOLS_CHANNEL_NAME = 'nectere-graph-state-pools';
   const LA_TEXTURE_ORDER = ['strokes', 'ascii', 'braille', 'hex', 'katakana', 'circuit', 'halftone', 'blocks', 'runes', 'topo'];
   const LA_TEXTURE_ALIASES = {
     strokes: 'strokes', stroke: 'strokes', wind: 'strokes', brush: 'strokes', default: 'strokes', flow: 'strokes',
@@ -5621,7 +5623,7 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
     topo: 'topo', topographic: 'topo', contour: 'topo', contours: 'topo', topographiccontours: 'topo',
   };
   const cachedLivingAtlases = new Map();
-  let initialGraphBgTexture = 'strokes';
+  let initialGraphBgTexture = 'ascii';
   try {
     const savedTexInit = root.localStorage?.getItem(LA_TEX_STORAGE_KEY);
     if (savedTexInit) initialGraphBgTexture = normalizeGraphBgTexture(savedTexInit);
@@ -5629,24 +5631,64 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
 
   function normalizeGraphBgTheme(raw) {
     const clean = String(raw || '').trim().toLowerCase();
-    return LA_THEME_ALIASES[clean] || 'krypton';
+    return LA_THEME_ALIASES[clean] || 'titanium';
   }
 
   function normalizeGraphBgTexture(raw) {
     const clean = String(raw || '').trim().toLowerCase().replace(/[\s_-]+/g, '');
-    return LA_TEXTURE_ALIASES[clean] || 'strokes';
+    return LA_TEXTURE_ALIASES[clean] || 'ascii';
+  }
+
+  function normalizeGraphStatePools(raw) {
+    if (typeof raw === 'boolean') return raw;
+    if (raw === 0) return false;
+    const clean = String(raw ?? '').trim().toLowerCase().slice(0, 16);
+    const fn = root.__nectereFormatPolicy?.normalize_graph_state_pools;
+    if (typeof fn === 'function') return Boolean(fn(clean));
+    return clean !== 'false' && clean !== '0' && clean !== 'off' && clean !== 'no';
   }
 
 
+  function computeWitnessSummary(pips, effectiveBucket, rawStatus) {
+    const list = Array.isArray(pips) ? pips : [];
+    const tot = list.length;
+    let ok = 0;
+    let dissent = 0;
+    for (let i = 0; i < tot; i += 1) {
+      const st = list[i]?.state;
+      if (st === 'approve') ok += 1;
+      else if (st === 'dissent') dissent += 1;
+    }
+    const inReview = Boolean(
+      tot > 0 && dissent === 0 && effectiveBucket !== 'ok' && effectiveBucket !== 'pending'
+      && (ok > 0 || effectiveBucket === 'waiting' || rawStatus === 'reported' || rawStatus === 'reviewed')
+    );
+    return { tot, ok, dissent, inReview };
+  }
+
+  function resolveNodeVisualState(node) {
+    const rawStatus = String(node?.status || '').trim().toLowerCase();
+    const isGhost = node?.shape !== 'cluster' && (isGhostBucket(node?.bucket) || isGhostBucket(rawStatus));
+    const isHold = node?.shape !== 'cluster' && (node?.bucket === 'waiting_hold' || rawStatus === 'waiting_hold');
+    const effectiveBucket = isHold ? 'waiting_hold' : (node?.bucket || '');
+    const witSummary = computeWitnessSummary(node?.witnessPips, effectiveBucket, rawStatus);
+    const isReviewState = !isGhost && (effectiveBucket === 'review' || witSummary.inReview || (effectiveBucket === 'waiting' && (rawStatus === 'reported' || rawStatus === 'reviewed')));
+    const isInputState = !isGhost && (effectiveBucket === 'needs_input' || effectiveBucket === 'input' || Boolean(node?.needsInput) || (effectiveBucket === 'blocked' && (node?.activityText === 'Needs input' || node?.activityText === 'Needs approval' || rawStatus === 'waiting_input')));
+    const isRecoveringState = !isGhost && (effectiveBucket === 'recovering' || effectiveBucket === 'recover' || Boolean(node?.isRecovering));
+    const visualState = isRecoveringState ? 'recovering' : isInputState ? 'needs_input' : isReviewState ? 'review' : '';
+    const colorKey = visualState || effectiveBucket;
+    return { rawStatus, isGhost, isHold, effectiveBucket, witSummary, visualState, colorKey };
+  }
+
   const G = (N._graphInternals = {
-    isGhostBucket, setAttrs, svgEl, RECOVERY_STATUS_RANK, clearEl, addSvg, addTip, addSpecs,
+    isGhostBucket, computeWitnessSummary, resolveNodeVisualState, setAttrs, svgEl, RECOVERY_STATUS_RANK, clearEl, addSvg, addTip, addSpecs,
     showEl, glyphIdForNode, isHotBucket, tx, mkPill, rgbA, getGyroCtxGrad, fillScaledGyroRadial,
     populateGlyphHost, HAS_CANVAS, isLightMode, prefersReducedMotion, isLowPowerMode, setLowPowerMode, getPlasmaBrightnessFactor,
     GYRO_MAX_ACTIVE, gyroPrune, gyroSchedule, gyroUnregisterSubtree, isGyroHidden, isPlanDetailOpen, ensureDetailObserver,
     isUiPaused, visibilityApi, subscribeDetail, populateModelBadge,
     LA_THEME_ALIASES,
-    LA_STORAGE_KEY, LA_CHANNEL_NAME, LA_TEX_STORAGE_KEY, LA_TEX_CHANNEL_NAME, LA_TEXTURE_ORDER,
-    LA_TEXTURE_ALIASES, cachedLivingAtlases, normalizeGraphBgTheme, normalizeGraphBgTexture,
+    LA_STORAGE_KEY, LA_CHANNEL_NAME, LA_TEX_STORAGE_KEY, LA_TEX_CHANNEL_NAME, LA_POOLS_STORAGE_KEY, LA_POOLS_CHANNEL_NAME, LA_TEXTURE_ORDER,
+    LA_TEXTURE_ALIASES, cachedLivingAtlases, normalizeGraphBgTheme, normalizeGraphBgTexture, normalizeGraphStatePools,
     currentGraphBgTexture: initialGraphBgTexture,
   });
 })(window);

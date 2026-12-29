@@ -38,7 +38,7 @@ func TestPrefs_EndpointsAuthValidationAndPersistence(t *testing.T) {
 	if code != http.StatusOK || hdr.Get("Cache-Control") != "no-store" || hdr.Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("GET /api/prefs status=%d hdr=%+v body=%s", code, hdr, raw)
 	}
-	if code := h.recJSON(t, http.MethodGet, "/api/prefs", nil, &got); code != http.StatusOK || got.ModelIconPack != mcp.ModelIconPackElements || got.PlasmaBrightness != mcp.DefaultPlasmaBrightness {
+	if code := h.recJSON(t, http.MethodGet, "/api/prefs", nil, &got); code != http.StatusOK || got.ModelIconPack != mcp.DefaultModelIconPack || got.GraphStatePools != mcp.DefaultGraphStatePools || got.PlasmaBrightness != mcp.DefaultPlasmaBrightness {
 		t.Fatalf("default GET /api/prefs = %+v (code=%d)", got, code)
 	}
 
@@ -593,8 +593,8 @@ func TestPrefs_GraphBgThemeEndpointPersistenceAndValidation(t *testing.T) {
 	ts := mustLiveServer(t, h.Handler)
 
 	var got mcp.UIPrefs
-	if code := h.liveJSON(t, ts.URL, http.MethodGet, "/api/prefs", nil, &got); code != http.StatusOK || got.GraphBgTheme != mcp.GraphBgThemeKrypton {
-		t.Fatalf("default GET /api/prefs = %+v (code=%d), want krypton", got, code)
+	if code := h.liveJSON(t, ts.URL, http.MethodGet, "/api/prefs", nil, &got); code != http.StatusOK || got.GraphBgTheme != mcp.DefaultGraphBgTheme {
+		t.Fatalf("default GET /api/prefs = %+v (code=%d), want %s", got, code, mcp.DefaultGraphBgTheme)
 	}
 	if code, _, body := h.doLive(t, ts.URL, http.MethodPost, "/api/prefs", `{"graph_bg_theme":"plutonium"}`); code != http.StatusBadRequest {
 		t.Fatalf("invalid graph_bg_theme POST status=%d (%s), want 400", code, body)
@@ -901,8 +901,8 @@ func TestPrefs_GraphBgTextureEndpointPersistenceAndValidation(t *testing.T) {
 				t.Fatalf("env fallback graph_bg_texture = %q, want %q", got, mcp.GraphBgTextureRunes)
 			}
 			t.Setenv(mcp.EnvGraphBgTexture, "")
-			if got := getTexture("default"); got != mcp.GraphBgTextureStrokes {
-				t.Fatalf("default graph_bg_texture = %q, want %q", got, mcp.GraphBgTextureStrokes)
+			if got := getTexture("default"); got != mcp.DefaultGraphBgTexture {
+				t.Fatalf("default graph_bg_texture = %q, want %q", got, mcp.DefaultGraphBgTexture)
 			}
 
 			// Invalid non-empty values return HTTP 400 and never persist or broadcast SSE.
@@ -996,4 +996,164 @@ func TestPrefs_GraphBgTextureEndpointPersistenceAndValidation(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPrefs_Stage8StatePoolsAndLegacyDefaults(t *testing.T) {
+	t.Setenv(mcp.EnvModelIcons, "")
+	t.Setenv(mcp.EnvGraphBgTheme, "")
+	t.Setenv(mcp.EnvGraphBgTexture, "")
+	t.Setenv(mcp.EnvGraphStatePools, "")
+
+	for _, mode := range []struct {
+		name     string
+		inMemory bool
+	}{
+		{"disk", false},
+		{"in_memory", true},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			tok := "pools-tok-" + mode.name
+			h := newServerTestHarness(t, false, func(c *Config) {
+				c.Token = tok
+				c.LS = nil
+				if mode.inMemory {
+					c.DataDir = ""
+				}
+			})
+			h.Srv.events.mu.Lock()
+			h.Srv.events.coalesce = 2 * time.Second
+			h.Srv.events.ping = 30 * time.Second
+			h.Srv.events.mu.Unlock()
+			ts := mustLiveServer(t, h.Handler)
+			sub := openSSEStreamQuery(t, ts.Client(), ts.URL, tok, "?swarm_id=sw-pools", 10*time.Second)
+			defer sub.close()
+
+			var def mcp.UIPrefs
+			if code := h.liveJSON(t, ts.URL, http.MethodGet, "/api/prefs", nil, &def); code != http.StatusOK ||
+				def.ModelIconPack != mcp.ModelIconPackPhysics || def.GraphBgTheme != mcp.GraphBgThemeTitanium ||
+				def.GraphBgTexture != mcp.GraphBgTextureASCII || !def.GraphStatePools {
+				t.Fatalf("fresh GET /api/prefs code=%d got=%+v", code, def)
+			}
+
+			// Invalid non-boolean rejected with 400.
+			if code, _, body := h.doLive(t, ts.URL, http.MethodPost, "/api/prefs", `{"graph_state_pools":"yes"}`); code != http.StatusBadRequest {
+				t.Fatalf("invalid graph_state_pools POST status=%d body=%s, want 400", code, body)
+			}
+
+			// Persist explicit false and verify SSE broadcast + JSON field.
+			var echoed mcp.UIPrefs
+			if code := h.liveJSON(t, ts.URL, http.MethodPost, "/api/prefs", `{"graph_state_pools":false,"model_icon_pack":"elements","graph_bg_theme":"krypton","graph_bg_texture":"strokes"}`, &echoed); code != http.StatusOK || echoed.GraphStatePools {
+				t.Fatalf("POST graph_state_pools=false code=%d got=%+v", code, echoed)
+			}
+			ev, data := readSSEEventWithin(t, sub, "pools=false", 2*time.Second)
+			var pushed mcp.UIPrefs
+			if ev != "prefs" || !strings.Contains(data, `"graph_state_pools":false`) || json.Unmarshal([]byte(data), &pushed) != nil || pushed.GraphStatePools {
+				t.Fatalf("SSE pools=false mismatch: ev=%q data=%s", ev, data)
+			}
+
+			// Partial sibling update preserves explicit false and old saved defaults.
+			if code := h.liveJSON(t, ts.URL, http.MethodPost, "/api/prefs", `{"progress_style":"studio"}`, &echoed); code != http.StatusOK ||
+				echoed.GraphStatePools || echoed.ModelIconPack != mcp.ModelIconPackElements ||
+				echoed.GraphBgTheme != mcp.GraphBgThemeKrypton || echoed.GraphBgTexture != mcp.GraphBgTextureStrokes {
+				t.Fatalf("partial POST clobbered saved values: code=%d got=%+v", code, echoed)
+			}
+			ev2, data2 := readSSEEventWithin(t, sub, "sibling", 2*time.Second)
+			if ev2 != "prefs" || json.Unmarshal([]byte(data2), &pushed) != nil || pushed.GraphStatePools {
+				t.Fatalf("SSE sibling mismatch: ev=%q data=%s", ev2, data2)
+			}
+
+			if !mode.inMemory {
+				srv2 := New(Config{DataDir: h.DataDir, Token: tok})
+				defer srv2.Close()
+				req := httptest.NewRequest(http.MethodGet, "/api/prefs", nil)
+				req.Header.Set("Authorization", "Bearer "+tok)
+				rec := httptest.NewRecorder()
+				srv2.Handler().ServeHTTP(rec, req)
+				var reloaded mcp.UIPrefs
+				if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &reloaded) != nil ||
+					reloaded.GraphStatePools || reloaded.ModelIconPack != mcp.ModelIconPackElements {
+					t.Fatalf("reloaded GET /api/prefs code=%d got=%+v body=%s", rec.Code, reloaded, rec.Body.String())
+				}
+			}
+
+			// Toggle back to true.
+			if code := h.liveJSON(t, ts.URL, http.MethodPost, "/api/prefs", `{"graph_state_pools":true}`, &echoed); code != http.StatusOK || !echoed.GraphStatePools {
+				t.Fatalf("POST graph_state_pools=true code=%d got=%+v", code, echoed)
+			}
+			ev3, data3 := readSSEEventWithin(t, sub, "pools=true", 2*time.Second)
+			if ev3 != "prefs" || json.Unmarshal([]byte(data3), &pushed) != nil || !pushed.GraphStatePools {
+				t.Fatalf("SSE pools=true mismatch: ev=%q data=%s", ev3, data3)
+			}
+		})
+	}
+}
+
+func TestPrefs_Stage8UIStoreAndCheckboxSync(t *testing.T) {
+	prelude := jsDOMShim + `
+globalThis.window = globalThis;
+const ls = new Map();
+globalThis.localStorage = {
+  getItem: (k) => (ls.has(k) ? ls.get(k) : null),
+  setItem: (k, v) => ls.set(k, String(v)),
+  removeItem: (k) => ls.delete(k),
+};
+const listeners = new Map();
+const checkbox = {
+  id: 'pref-graph-state-pools', tagName: 'INPUT', type: 'checkbox', checked: false, dataset: {},
+  style: {}, classList: { toggle() {}, add() {}, remove() {}, contains: () => false },
+  setAttribute() {}, getAttribute: () => null,
+  addEventListener(ev, fn) { if (!listeners.has(ev)) listeners.set(ev, []); listeners.get(ev).push(fn); },
+};
+const surface = { id: 'sw-ov-graph-view', attrs: {}, setAttribute(k, v) { this.attrs[k] = String(v); }, getAttribute(k) { return this.attrs[k] || null; } };
+globalThis.document = {
+  hidden: false,
+  documentElement: { style: { setProperty() {}, removeProperty() {} }, setAttribute() {}, removeAttribute() {}, getAttribute: () => null },
+  getElementById: (id) => (id === checkbox.id ? checkbox : id === surface.id ? surface : null),
+  querySelector: () => null,
+  querySelectorAll: (sel) => (sel === '[data-pref-graph-state-pools]' ? [checkbox] : []),
+  addEventListener: () => {},
+  removeEventListener: () => {},
+};
+`
+	body := `
+const N = window.__nectere;
+const saved = [];
+let gridPools = [];
+N.api = { getPrefs: () => Promise.resolve(null), savePrefs: (p) => { saved.push(p); return Promise.resolve(p); } };
+N.livingGrid = { getStatePools: () => true, setStatePools: (v, opts) => { gridPools.push({ v, opts }); return v; }, getTexture: () => 'ascii', setTexture: () => {} };
+
+const p0 = N.store.getState().prefs;
+assert(p0.modelIconPack === 'physics', 'fresh store modelIconPack=physics, got ' + p0.modelIconPack);
+assert(p0.graphBgTheme === 'titanium', 'fresh store graphBgTheme=titanium, got ' + p0.graphBgTheme);
+assert(p0.graphBgTexture === 'ascii', 'fresh store graphBgTexture=ascii, got ' + p0.graphBgTexture);
+assert(p0.graphStatePools === true, 'fresh store graphStatePools=true');
+assert(surface.attrs['data-living-texture'] === 'ascii', 'fresh first paint sets data-living-texture=ascii');
+
+N.ui.bindPrefsControls();
+assert(checkbox.checked === true, 'fresh checkbox checked=true');
+
+// Toggle off via checkbox change event.
+checkbox.checked = false;
+for (const fn of (listeners.get('change') || [])) fn({ target: checkbox, stopPropagation() {} });
+assert(N.store.getState().prefs.graphStatePools === false, 'store updated to false');
+assert(ls.get('nectere.graphStatePools') === 'false', 'localStorage saved false');
+assert(saved.length === 1 && saved[0].graph_state_pools === false, 'savePrefs called with graph_state_pools=false');
+assert(gridPools.length >= 1 && gridPools[gridPools.length - 1].v === false, 'livingGrid notified false');
+
+// Re-creating a store with saved legacy prefs preserves old values and explicit false.
+ls.set('nectere.modelIconPack', 'elements');
+ls.set('nectere.graphBgTheme', 'krypton');
+ls.set('nectere.graphBgTexture', 'strokes');
+ls.set('nectere.graphStatePools', 'false');
+const s2 = N.createStore();
+const p2 = s2.getState().prefs;
+assert(p2.modelIconPack === 'elements' && p2.graphBgTheme === 'krypton' && p2.graphBgTexture === 'strokes' && p2.graphStatePools === false,
+  'saved localStorage prefs preserved: ' + JSON.stringify(p2));
+
+// SSE update back to true updates checkbox & localStorage.
+N.store.dispatch(N.actions.prefsSseEvent({ graph_state_pools: true }));
+assert(N.store.getState().prefs.graphStatePools === true && checkbox.checked === true && ls.get('nectere.graphStatePools') === 'true',
+  'SSE graph_state_pools=true synced checkbox and localStorage');
+`
+	runJSHarness(t, "stage8_ui_store_checkbox_sync", appJSFamilyModules("store", "format", "ui"), false, prelude, body)
 }

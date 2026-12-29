@@ -1114,3 +1114,293 @@ s.cssH = 0;
 assert(m.field(s,{}) === 0, "empty height");
 `)
 }
+
+func TestBackdrop_Stage8StatePoolsRuntime(t *testing.T) {
+	prelude := `
+let fakeNow = 1000;
+let reducedMotion = false;
+let webglEnabled = true;
+const rafQueue = [];
+globalThis.performance = { now: () => fakeNow };
+globalThis.requestAnimationFrame = (fn) => { rafQueue.push(fn); return rafQueue.length; };
+globalThis.cancelAnimationFrame = () => {};
+globalThis.setTimeout = (fn) => 1;
+globalThis.clearTimeout = () => {};
+globalThis.matchMedia = (q) => ({ matches: q.includes('reduced-motion') ? reducedMotion : false });
+const lsData = new Map();
+globalThis.localStorage = {
+  getItem: (k) => (lsData.has(k) ? lsData.get(k) : null),
+  setItem: (k, v) => lsData.set(k, String(v)),
+  removeItem: (k) => lsData.delete(k),
+};
+const glCalls = { zooms: [], draws: 0 };
+function makeMockGL() {
+  return {
+    VERTEX_SHADER: 1, FRAGMENT_SHADER: 2, COMPILE_STATUS: 3, LINK_STATUS: 4,
+    ARRAY_BUFFER: 5, STATIC_DRAW: 6, FLOAT: 7, TEXTURE0: 8, TEXTURE_2D: 10,
+    UNPACK_ALIGNMENT: 11, TEXTURE_MIN_FILTER: 12, TEXTURE_MAG_FILTER: 13,
+    NEAREST: 14, TEXTURE_WRAP_S: 16, TEXTURE_WRAP_T: 17, CLAMP_TO_EDGE: 18,
+    RGBA: 19, UNSIGNED_BYTE: 20, TRIANGLE_STRIP: 21,
+    createShader: () => ({}), shaderSource: () => {}, compileShader: () => {},
+    getShaderParameter: () => true, deleteShader: () => {},
+    createProgram: () => ({}), attachShader: () => {}, linkProgram: () => {},
+    getProgramParameter: () => true, deleteProgram: () => {},
+    createBuffer: () => ({}), bindBuffer: () => {}, bufferData: () => {}, deleteBuffer: () => {},
+    getAttribLocation: () => 0, enableVertexAttribArray: () => {}, vertexAttribPointer: () => {},
+    createTexture: () => ({}), activeTexture: () => {}, bindTexture: () => {}, pixelStorei: () => {},
+    texParameteri: () => {}, texImage2D: () => {}, deleteTexture: () => {},
+    getUniformLocation: (_, name) => name, viewport: () => {}, useProgram: () => {},
+    uniform1i: () => {},
+    uniform1f: (loc, v) => { if (loc === 'uZoom') glCalls.zooms.push(v); },
+    uniform2f: () => {}, uniform3f: () => {}, uniform4f: () => {}, uniform4fv: () => {},
+    drawArrays: () => { glCalls.draws++; },
+    getParameter: () => 'ANGLE (Test GPU)',
+    getExtension: (n) => (n === 'WEBGL_lose_context' ? { loseContext() {} } : null),
+  };
+}
+let gradCreates = 0;
+const draws2d = [];
+let ctx2dNullAfterGl = 0;
+function makeMockEl(tag) {
+  const attrs = {};
+  const classes = new Set();
+  const el = {
+    tagName: String(tag).toUpperCase(), style: {}, dataset: {}, className: '',
+    isConnected: true, width: 0, height: 0, clientWidth: 1200, clientHeight: 800,
+    scrollLeft: 0, scrollTop: 0, children: [], parentNode: null, parentElement: null, firstChild: null,
+    _rect: null,
+    classList: { contains: (c) => classes.has(c), add: (c) => classes.add(c), remove: (c) => classes.delete(c), toggle: () => {} },
+    setAttribute: (k, v) => { attrs[k] = String(v); },
+    removeAttribute: (k) => { delete attrs[k]; },
+    getAttribute: (k) => (k in attrs ? attrs[k] : null),
+    addEventListener: () => {}, removeEventListener: () => {},
+    appendChild(c) { c.parentNode = el; c.parentElement = el; el.children.push(c); el.firstChild = el.children[0] || null; return c; },
+    removeChild(c) { el.children = el.children.filter((x) => x !== c); c.parentNode = null; el.firstChild = el.children[0] || null; },
+    insertBefore(c) { c.parentNode = el; c.parentElement = el; el.children.unshift(c); el.firstChild = el.children[0] || null; return c; },
+    remove() { el.isConnected = false; if (el.parentNode) el.parentNode.removeChild(el); },
+    closest: () => null, querySelectorAll: () => [],
+    getBoundingClientRect() { return el._rect || { left: 0, top: 0, width: el.clientWidth, height: el.clientHeight }; },
+    getContext(kind) {
+      if (this._ctxMode && this._ctxMode !== kind) { if (kind === '2d') ctx2dNullAfterGl++; return null; }
+      if (kind === 'webgl') { if (!webglEnabled) return null; this._ctxMode = 'webgl'; return makeMockGL(); }
+      if (kind === '2d') {
+        this._ctxMode = '2d';
+        let curTx = [1, 0, 0, 1, 0, 0];
+        const ctx = {
+          canvas: el, globalCompositeOperation: 'source-over', globalAlpha: 1, fillStyle: '',
+          save() {}, restore() {}, clearRect() {},
+          setTransform(a, b, c, d, e, f) { curTx = [a, b, c, d, e, f]; },
+          fillRect(x, y, w, h) {
+            if (ctx.globalCompositeOperation === 'screen') {
+              draws2d.push({ cls: el.className, alpha: ctx.globalAlpha, stop0: ctx.fillStyle?.stop0 || '', tx: curTx.slice(), bw: el.width, bh: el.height });
+            }
+          },
+          beginPath() {}, moveTo() {}, lineTo() {}, stroke() {},
+          createRadialGradient() {
+            gradCreates++;
+            const g = { stop0: '', addColorStop(off, col) { if (off === 0) g.stop0 = col; } };
+            return g;
+          },
+        };
+        return ctx;
+      }
+      return null;
+    },
+  };
+  return el;
+}
+globalThis.document = {
+  hidden: false, documentElement: makeMockEl('html'),
+  createElement: (tag) => makeMockEl(tag), createElementNS: (_, tag) => makeMockEl(tag),
+  getElementById: () => null, querySelectorAll: () => [], addEventListener: () => {}, removeEventListener: () => {},
+};
+`
+	body := `
+const N = window.__nectere;
+const G = N._graphInternals;
+const flushRaf = (dt = 100) => { fakeNow += dt; while (rafQueue.length) rafQueue.shift()(fakeNow); };
+
+const surface = makeMockEl('div');
+const viewport = makeMockEl('div'); viewport.parentElement = surface;
+const svg = makeMockEl('svg'); svg._rect = { left: 20, top: 40, width: 1000, height: 600 };
+const lg = G.createLivingAsciiGrid(viewport, svg);
+assert(lg.getTheme() === 'titanium' && lg.getTexture() === 'ascii' && lg.getStatePools() === true, 'fresh backdrop defaults');
+assert(surface.children.length === 1, 'empty scene does not lazily allocate pool canvas');
+
+const nodes = [
+  { key: 't:run', bucket: 'running' },
+  { key: 't:ok', bucket: 'ok' },
+  { key: 't:wait', bucket: 'waiting' },
+  { key: 't:ghost', bucket: 'skipped' },
+];
+const pos = new Map([
+  ['t:run', { x: 100, y: 100, w: 220, h: 114 }],
+  ['t:ok', { x: 400, y: 100, w: 220, h: 114 }],
+  ['t:wait', { x: 700, y: 100, w: 220, h: 114 }],
+  ['t:ghost', { x: 900, y: 100, w: 220, h: 114 }],
+]);
+
+// Reduced motion -> static strengths (0.49, 0.29, 0.115), ghost omitted.
+reducedMotion = true;
+draws2d.length = 0;
+lg.syncGraph({ orientation: 'TD', zoom: 1, nodes, pos });
+assert(ctx2dNullAfterGl === 0, 'never calls getContext(2d) on WebGL canvas');
+assert(surface.children.length === 2 && surface.children[0].className === 'living-grid-canvas' && surface.children[1].className === 'living-grid-pools-canvas',
+  'pool canvas mounted lazily after main WebGL canvas');
+const st1 = lg.getPerfStats();
+assert(st1.poolCount === 3 && st1.poolBackingW * st1.poolBackingH > 0 && st1.poolBackingW * st1.poolBackingH <= 65536,
+  '3 pools drawn within 64k px cap: ' + JSON.stringify(st1));
+assert(draws2d.length === 3, 'expected 3 screen-blended pool draws, got ' + draws2d.length);
+assert(Math.abs(draws2d[0].alpha - 0.49) < 0.005, 'running strength ~0.49, got ' + draws2d[0].alpha);
+assert(Math.abs(draws2d[1].alpha - 0.29) < 0.005, 'ok strength ~0.29, got ' + draws2d[1].alpha);
+assert(Math.abs(draws2d[2].alpha - 0.115) < 0.005, 'waiting strength ~0.115, got ' + draws2d[2].alpha);
+
+// Brightness scales strength and caches gradients across redraws.
+const gradsAfterFirst = gradCreates;
+draws2d.length = 0;
+lg.setBrightness(200, { instant: true });
+assert(draws2d.length === 3 && Math.abs(draws2d[0].alpha - 0.9) < 0.005 && Math.abs(draws2d[1].alpha - 0.58) < 0.005,
+  'brightness 200% scales and clamps pool strength: ' + JSON.stringify(draws2d.map((d) => d.alpha)));
+assert(gradCreates === gradsAfterFirst, 'radial gradients reused from cache');
+
+// Zoom below 0.65 clamps WebGL uZoom to 0.65 while pool center follows true zoom 0.4 + pan.
+glCalls.zooms.length = 0;
+draws2d.length = 0;
+viewport.scrollLeft = 50;
+viewport.scrollTop = 25;
+svg._rect = { left: 20 - 50, top: 40 - 25, width: 400, height: 240 };
+lg.syncViewport(0.4);
+assert(glCalls.zooms[glCalls.zooms.length - 1] === 0.65, 'WebGL uZoom stays clamped to 0.65');
+const d0 = draws2d[0];
+const wantCx = (20 - 50) + (100 + 110) * 0.4;
+const wantCy = (40 - 25) + (100 + 57) * 0.4;
+const gotCx = d0.tx[4] * (1200 / d0.bw);
+const gotCy = d0.tx[5] * (800 / d0.bh);
+assert(Math.abs(gotCx - wantCx) < 1 && Math.abs(gotCy - wantCy) < 1,
+  'pool center must follow true zoom+pan: got (' + gotCx + ',' + gotCy + ') want (' + wantCx + ',' + wantCy + ')');
+
+// Toggle off releases pool canvas; toggle on restores.
+lg.setStatePools(false, { persist: false });
+assert(lg.getPerfStats().poolBackingW === 0 && lg.getPerfStats().poolCount === 0, 'setStatePools(false) releases pool canvas');
+lg.setStatePools(true, { persist: false });
+assert(lg.getPerfStats().poolBackingW > 0 && lg.getPerfStats().poolCount === 3, 'setStatePools(true) restores pool canvas');
+
+// Theme off releases pool canvas; restore recovers.
+lg.setTheme('off', { persist: false });
+assert(lg.getPerfStats().poolBackingW === 0 && lg.getPerfStats().statePools === false, 'theme=off disables and releases pools');
+lg.setTheme('titanium', { persist: false, instant: true });
+assert(lg.getPerfStats().poolBackingW > 0 && lg.getPerfStats().poolCount === 3, 'restoring theme restores pools');
+
+// 100-node scene caps rendered pools at <= BACKDROP_MAX_POOL_NODES (36).
+const manyNodes = Array.from({ length: 100 }, (_, i) => ({ key: 'n:' + i, bucket: i % 3 === 0 ? 'running' : i % 3 === 1 ? 'ok' : 'waiting' }));
+const manyPos = new Map(manyNodes.map((n, i) => [n.key, { x: (i % 10) * 80, y: Math.floor(i / 10) * 60, w: 60, h: 40 }]));
+viewport.scrollLeft = 0; viewport.scrollTop = 0; svg._rect = { left: 0, top: 0, width: 1000, height: 800 };
+lg.syncGraph({ orientation: 'TD', zoom: 1, nodes: manyNodes, pos: manyPos });
+assert(lg.getPerfStats().poolCount === G.BACKDROP_MAX_POOL_NODES, '100-node scene caps pools at ' + G.BACKDROP_MAX_POOL_NODES + ', got ' + lg.getPerfStats().poolCount);
+
+// Empty scene releases pool canvas.
+lg.syncGraph({ orientation: 'TD', zoom: 1, nodes: [], pos: null });
+assert(lg.getPerfStats().poolBackingW === 0 && lg.getPerfStats().poolCount === 0, 'empty scene releases pool canvas');
+
+// Derived visualState parity with production 05_swarm_overview.js / 04_graph_nodes.js:
+// precedence recovering > needs_input > review (status or witnessPips) > bucket, excluding ghosts.
+lg.setBrightness(100, { instant: true });
+const derivedNodes = [
+  { key: 'd:rec', bucket: 'running', isRecovering: true },
+  { key: 'd:inp', bucket: 'blocked', needsInput: true },
+  { key: 'd:rev_st', bucket: 'waiting', status: 'reported' },
+  { key: 'd:rev_wit', bucket: 'waiting', status: 'waiting_deps', witnessPips: [{ state: 'approve' }] },
+  { key: 'd:prec', bucket: 'blocked', status: 'reported', needsInput: true, isRecovering: true },
+  { key: 'd:prec_ir', bucket: 'waiting', status: 'reported', needsInput: true },
+  { key: 'd:ghost_flag', bucket: 'running', isGhost: true, isRecovering: true },
+  { key: 'd:ghost_st', bucket: 'waiting', status: 'superseded', needsInput: true },
+];
+const derivedPos = new Map(derivedNodes.map((n, i) => [n.key, { x: i * 100, y: 100, w: 80, h: 60 }]));
+draws2d.length = 0;
+lg.syncGraph({ orientation: 'TD', zoom: 1, nodes: derivedNodes, pos: derivedPos });
+assert(draws2d.length === 6, 'derived scene draws 6 non-ghost pools (2 ghosts excluded), got ' + draws2d.length);
+const stopByCx = (idx) => {
+  const wantX = idx * 100 + 40;
+  return draws2d.find((d) => Math.abs(d.tx[4] * (1200 / d.bw) - wantX) < 1);
+};
+assert(stopByCx(0)?.stop0 === 'rgba(39,232,192,1)' && Math.abs(stopByCx(0).alpha - 0.49) < 0.005, 'running+isRecovering -> heal teal');
+assert(stopByCx(1)?.stop0 === 'rgba(255,119,112,1)' && Math.abs(stopByCx(1).alpha - 0.49) < 0.005, 'blocked+needsInput -> need coral');
+assert(stopByCx(2)?.stop0 === 'rgba(252,182,49,1)' && Math.abs(stopByCx(2).alpha - 0.49) < 0.005, 'waiting+reported -> review amber');
+assert(stopByCx(3)?.stop0 === 'rgba(252,182,49,1)' && Math.abs(stopByCx(3).alpha - 0.49) < 0.005, 'waiting+witnessPips approve -> review amber');
+assert(stopByCx(4)?.stop0 === 'rgba(39,232,192,1)', 'precedence recovering > needs_input > review');
+assert(stopByCx(5)?.stop0 === 'rgba(255,119,112,1)', 'precedence needs_input > review');
+
+// Bucket-stable state change under reduced motion invalidates cached static pool signature and updates hue/strength.
+const singlePos = new Map([['s:1', { x: 200, y: 200, w: 220, h: 114 }]]);
+draws2d.length = 0;
+lg.syncGraph({ orientation: 'TD', zoom: 1, nodes: [{ key: 's:1', bucket: 'waiting', status: 'waiting_deps' }], pos: singlePos });
+assert(draws2d.length === 1 && draws2d[0].stop0 === 'rgba(86,154,212,1)' && Math.abs(draws2d[0].alpha - 0.115) < 0.005, 'initial waiting_deps -> queued');
+draws2d.length = 0;
+lg.syncGraph({ orientation: 'TD', zoom: 1, nodes: [{ key: 's:1', bucket: 'waiting', status: 'reported' }], pos: singlePos });
+assert(draws2d.length === 1 && draws2d[0].stop0 === 'rgba(252,182,49,1)' && Math.abs(draws2d[0].alpha - 0.49) < 0.005, 'bucket-stable waiting_deps->reported updates to review');
+
+// >128 node sampling prioritizes derived visual states ahead of plain waiting nodes and excludes ghosts.
+const bigNodes = Array.from({ length: 150 }, (_, i) => ({ key: 'w:' + i, bucket: 'waiting', status: 'waiting_deps' }));
+bigNodes.push(
+  { key: 'hot:rec', bucket: 'running', isRecovering: true },
+  { key: 'hot:inp', bucket: 'blocked', needsInput: true },
+  { key: 'hot:rev', bucket: 'waiting', status: 'reported' },
+  { key: 'hot:ghost', bucket: 'superseded', isGhost: true, isRecovering: true },
+);
+const bigPos = new Map(bigNodes.map((n, i) => [n.key, { x: (i % 15) * 60, y: Math.floor(i / 15) * 50, w: 40, h: 30 }]));
+const { sampled } = G.sampleBackdropNodes(bigNodes, bigPos);
+const sampledKeys = new Set(sampled.map((n) => n.key));
+assert(sampled.length === G.BACKDROP_MAX_SYNC_NODES, '>128 sampling caps at ' + G.BACKDROP_MAX_SYNC_NODES);
+assert(sampledKeys.has('hot:rec') && sampledKeys.has('hot:inp') && sampledKeys.has('hot:rev'), '>128 sampling retains derived hot states');
+assert(!sampledKeys.has('hot:ghost'), '>128 sampling excludes ghost');
+draws2d.length = 0;
+lg.syncGraph({ orientation: 'TD', zoom: 1, nodes: bigNodes, pos: bigPos });
+const bigStops = new Set(draws2d.map((d) => d.stop0));
+assert(draws2d.length === G.BACKDROP_MAX_POOL_NODES && bigStops.has('rgba(39,232,192,1)') && bigStops.has('rgba(255,119,112,1)') && bigStops.has('rgba(252,182,49,1)'),
+  '>128 end-to-end pool draw keeps derived hot hues within cap');
+
+// Low-power mode suppresses pools.
+lg.syncGraph({ orientation: 'TD', zoom: 1, nodes, pos });
+G.setLowPowerMode(true);
+lg.resize();
+assert(lg.getPerfStats().poolBackingW === 0 && lg.getPerfStats().statePools === false, 'low-power suppresses pools');
+G.setLowPowerMode(false);
+lg.destroy();
+
+// Canvas2D renderer draws pools directly on main canvas with 0 sibling pool canvas.
+webglEnabled = false;
+reducedMotion = false;
+draws2d.length = 0;
+const s2 = makeMockEl('div');
+const v2 = makeMockEl('div'); v2.parentElement = s2;
+const lg2 = G.createLivingAsciiGrid(v2, svg);
+lg2.syncGraph({ orientation: 'TD', zoom: 1, nodes, pos });
+flushRaf(120);
+assert(lg2.getPerfStats().webgl === false && lg2.getPerfStats().poolCount === 3, 'Canvas2D draws 3 pools');
+assert(s2.children.length === 1 && s2.children[0].className === 'living-grid-canvas', 'Canvas2D creates no sibling pool canvas');
+assert(draws2d.some((d) => d.cls === 'living-grid-canvas'), 'Canvas2D pools rendered onto main canvas');
+// Non-reduced motion pulses active strength slightly around 0.49 across frames.
+const a1 = draws2d[0].alpha;
+draws2d.length = 0;
+flushRaf(600);
+if (draws2d.length > 0) {
+  assert(draws2d[0].alpha !== a1 && draws2d[0].alpha >= 0.43 && draws2d[0].alpha <= 0.55,
+    'active pool should pulse gently around 0.49: ' + a1 + ' -> ' + draws2d[0].alpha);
+}
+// Occlusion/hidden releases pool canvas & pauses draws.
+const drawsBeforeHide = draws2d.length;
+document.hidden = true;
+lg2.releaseNow();
+assert(lg2.getPerfStats().poolCount === 0 && lg2.getPerfStats().poolBackingW === 0, 'releaseNow zeroes pools on Canvas2D');
+document.hidden = false;
+lg2.destroy();
+`
+	assets := []string{
+		"assets/js/01_format.js",
+		"assets/js/04_graph.js",
+		"assets/js/04_graph_motion_gen.js",
+		"assets/js/04_graph_atlas.js",
+		"assets/js/04_graph_backdrop.js",
+	}
+	runJSHarness(t, "backdrop_stage8_state_pools", assets, true, prelude, body)
+}

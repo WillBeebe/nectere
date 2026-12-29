@@ -1132,16 +1132,19 @@
     if (!raw && G.LA_STORAGE_KEY) {
       try { raw = root.localStorage?.getItem?.(G.LA_STORAGE_KEY) || ''; } catch (_) {}
     }
-    return typeof G.normalizeGraphBgTheme === 'function' ? G.normalizeGraphBgTheme(raw) : (raw || 'krypton');
+    return typeof G.normalizeGraphBgTheme === 'function' ? G.normalizeGraphBgTheme(raw) : (raw || 'titanium');
   }
 
   function makeNoopLivingGrid() {
-    const normTex = (v) => (typeof G.normalizeGraphBgTexture === 'function' ? G.normalizeGraphBgTexture(v) : (v || 'strokes'));
+    const normTex = (v) => (typeof G.normalizeGraphBgTexture === 'function' ? G.normalizeGraphBgTexture(v) : (v || 'ascii'));
+    const normPools = (v) => (typeof G.normalizeGraphStatePools === 'function' ? G.normalizeGraphStatePools(v) : v !== false);
     return {
       syncViewport: NOOP, syncGraph: NOOP, onPointerMove: NOOP, onPointerLeave: NOOP,
       emitPulse: NOOP, injectSlosh: NOOP, resize: NOOP, releaseNow: NOOP,
       setTheme: NOOP, getTheme: readInitialBgTheme, setTexture: NOOP,
-      getTexture: () => normTex(G.currentGraphBgTexture), destroy: NOOP,
+      getTexture: () => normTex(G.currentGraphBgTexture),
+      setStatePools: NOOP, getStatePools: () => normPools(N.store?.getState?.()?.prefs?.graphStatePools),
+      destroy: NOOP,
     };
   }
 

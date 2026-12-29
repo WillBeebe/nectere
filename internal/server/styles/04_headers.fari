@@ -843,6 +843,23 @@ rule ".menu-prefs-head"
   gap = "var(--sp-2)"
 end
 
+rule ".menu-prefs-toggle"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "var(--sp-2)"
+  cursor = "pointer"
+end
+
+rule ".prefs-checkbox"
+  width = "calc(16px * var(--ui-scale))"
+  height = "calc(16px * var(--ui-scale))"
+  margin = "0"
+  accent_color = "var(--plasma-slider-hue)"
+  cursor = "pointer"
+  flex_shrink = "0"
+end
+
 rule ".prefs-slider-value"
   min_height = "calc(22px * var(--ui-scale))"
   padding = "0 calc(6px * var(--ui-scale))"

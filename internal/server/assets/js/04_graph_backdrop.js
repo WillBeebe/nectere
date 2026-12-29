@@ -10,6 +10,7 @@
     syncTextureButtons, syncBackdropSettingsButtons, bindBackdropPrefControls,
     startBackdropTiltSensor, sampleBackdropNodes, BACKDROP_NODE_PRIO, BACKDROP_MAX_SYNC_NODES,
     createGlProgram, drawBackdropCanvas2D, resetStrokeBins,
+    createNoopLivingAsciiGrid, createBackdropPoolController,
   } = G;
 
   const { motion } = G;
@@ -28,28 +29,13 @@
   const perfNow = () => (typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now());
 
   function createLivingAsciiGrid(viewport, svg, createOpts = {}) {
-    const noop = {
-      syncGraph() {}, syncViewport() {}, onPointerMove() {}, onPointerLeave() {},
-      emitPulse() {}, injectSlosh() {}, setGravityTarget() {}, recalibrateTilt() {},
-      resize() {}, releaseNow() {}, setTheme() {}, getTheme: () => 'off',
-      setTexture(tex) {
-        const next = normalizeGraphBgTexture(tex);
-        G.currentGraphBgTexture = next;
-        try { root.localStorage?.setItem(LA_TEX_STORAGE_KEY, next); } catch (_) {}
-        return next;
-      },
-      getTexture: () => G.currentGraphBgTexture,
-      setBrightness() {}, getBrightness: () => 100,
-      getPerfStats: () => ({ draws: 0, backingW: 0, backingH: 0, renderScale: 0, targetFps: 0, sloshSpeed: 0, sloshSplash: 0, sensorMode: 'none', webgl: false, sampledNodes: 0 }),
-      destroy() {},
-    };
-    if (!HAS_CANVAS || typeof document === 'undefined' || !viewport || !viewport.parentElement) return noop;
+    if (!HAS_CANVAS || typeof document === 'undefined' || !viewport || !viewport.parentElement) return createNoopLivingAsciiGrid();
     const surface = viewport.parentElement;
-    if (typeof surface.insertBefore !== 'function' || typeof surface.getBoundingClientRect !== 'function') return noop;
+    if (typeof surface.insertBefore !== 'function' || typeof surface.getBoundingClientRect !== 'function') return createNoopLivingAsciiGrid();
 
     // Seed fast zero-flash paint hint from localStorage; authoritative ui_prefs.json loads via /api/prefs
-    let theme = 'krypton';
-    let texture = G.currentGraphBgTexture || 'strokes';
+    let theme = 'titanium';
+    let texture = G.currentGraphBgTexture || 'ascii';
     let userSetEpoch = 0;
     let texSetEpoch = 0;
     try {
@@ -111,6 +97,16 @@
 
     canvas = createCanvasEl();
     surface.insertBefore(canvas, surface.firstChild || null);
+    const poolCtrl = createBackdropPoolController(surface, () => canvas, (on) => {
+      poolCtrl.syncAttr(theme);
+      if (on) nodesDirty = true;
+      drawDirty = true;
+      markActivity();
+      if (theme !== 'off' && hasRenderer && isSurfaceVisible()) {
+        if (prefersReducedMotion() || typeof root.requestAnimationFrame !== 'function') drawFrame();
+        else schedule();
+      }
+    });
 
     let activeAtlas = null;
     let uploadedTexture = '';
@@ -172,7 +168,7 @@
     );
 
     // Smoothly cross-fading elemental plasma spectrum uniforms
-    const initSpec = resolveElementSpectrum(theme === 'off' ? 'krypton' : theme);
+    const initSpec = resolveElementSpectrum(theme === 'off' ? 'titanium' : theme);
     const curPri = [...initSpec[0]];
     const curSec = [...initSpec[1]];
     const curCore = [...initSpec[2]];
@@ -186,6 +182,7 @@
     let originX = 0;
     let originY = 52;
     let zoom = 1;
+    let poolZoom = 1;
     frame.targetWindAng = 0.62;
     frame.curWindAng = 0.62;
     frame.calmTarget = 0.35;
@@ -336,6 +333,7 @@
         if (isSoftwareGl) {
           softwareGlDetected = true;
           setLowPowerMode?.(true);
+      poolCtrl.release();
           releasingGl = true;
           try { ctx.getExtension?.('WEBGL_lose_context')?.loseContext?.(); } catch (_) {}
           releasingGl = false;
@@ -501,6 +499,7 @@
       hiddenReleaseTimer = 0;
       imgCache = null;
       clearStrokeBins();
+      poolCtrl.release();
       if (gl && glState?.twoPass && glState.cellTex) {
         try {
           gl.activeTexture(gl.TEXTURE1 || gl.TEXTURE0);
@@ -529,6 +528,7 @@
       hiddenReleaseTimer = 0;
       const hadCtx = Boolean(gl || ctx2d || hasRenderer);
       if (canvas) canvas.style.display = 'none';
+      poolCtrl.release();
       releaseGlResources();
       ctx2d = null;
       hasRenderer = false;
@@ -596,6 +596,7 @@
       nodesDirty = false;
       nodeUniform.fill(0);
       const { nodes, pos } = activeGraphData;
+      poolCtrl.collect(nodes, pos, originX, originY, poolZoom, cssW || 1200, cssH || 900);
       if (!nodes || !nodes.length || !pos) return;
       let count = 0;
       const limX = (cssW || 1200) + 220;
@@ -831,6 +832,7 @@
         gl.uniform4fv(glState.uNodes, nodeUniform);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       }
+      poolCtrl.render(true, null, cssW, cssH, canvas.width, canvas.height, frame.simTime, frame.curBright, prefersReducedMotion(), theme === 'off' || softwareGlDetected || isLowPowerMode?.() || isOffscreenPaused());
       drawCount += 1;
       drawDirty = false;
     }
@@ -846,6 +848,7 @@
         originX, originY, texture, activeAtlas: ensureAtlas(),
       };
       drawBackdropCanvas2D(ctx2d, stateArg);
+      poolCtrl.render(false, ctx2d, cssW, cssH, canvas.width, canvas.height, frame.simTime, frame.curBright, prefersReducedMotion(), theme === 'off' || softwareGlDetected || isLowPowerMode?.() || isOffscreenPaused());
       imgCache = stateArg.imgCache || imgCache;
       drawCount += 1;
       drawDirty = false;
@@ -865,6 +868,7 @@
       pixelCapScale = frame.cap;
       governorPaused = governorTier === 2;
       setLowPowerMode?.(true);
+      poolCtrl.release();
       if (governorPaused) stopLoop();
       resize();
     }
@@ -1013,6 +1017,7 @@
     function applyThemeVisuals(instant = false) {
       surface.setAttribute('data-living-grid', theme);
       surface.setAttribute('data-living-texture', texture);
+      poolCtrl.syncAttr(theme);
       if (canvas) canvas.style.display = theme === 'off' || !hasRenderer ? 'none' : '';
       syncSettingsButtons(theme);
       syncTextureButtons(texture);
@@ -1140,6 +1145,7 @@
       if (!N.api?.getPrefs) return;
       const epochAtReq = userSetEpoch;
       const texEpochAtReq = texSetEpoch;
+      const poolsEpochAtReq = poolCtrl.epoch();
       Promise.resolve(N.api.getPrefs())
         .then((d) => {
           if (destroyed || !d || typeof d !== 'object') return;
@@ -1155,6 +1161,7 @@
               setTexture(rawTex, { persist: false, fromServer: true, broadcast: false });
             }
           }
+          poolCtrl.hydrate(d, poolsEpochAtReq);
         })
         .catch(() => {});
     }
@@ -1170,6 +1177,7 @@
       glState = null;
       uploadedTexture = '';
       clearStrokeBins();
+      poolCtrl.release();
       swapCanvas();
       hasRenderer = initCanvas2D();
       if (hasRenderer && !isUiPaused() && theme !== 'off') {
@@ -1303,7 +1311,9 @@
 
     const api = {
       syncGraph({ orientation: orient, zoom: z, nodes, pos }) {
-        zoom = Math.max(0.65, Math.min(2.0, Number(z) || 1));
+        const rawZ = Number(z);
+        poolZoom = Number.isFinite(rawZ) && rawZ > 0 ? Math.max(0.05, Math.min(4.0, rawZ)) : 1;
+        zoom = Math.max(0.65, Math.min(2.0, poolZoom));
         const { sampled, hasRunning, allDone } = sampleBackdropNodes(nodes, pos);
         activeGraphData = { nodes: sampled, pos: pos || null };
         frame.horizontal = Number(orient === 'LR');
@@ -1328,9 +1338,11 @@
       },
       syncViewport(nextZoom) {
         if (typeof nextZoom === 'number' && Number.isFinite(nextZoom) && nextZoom > 0) {
+          const nextPoolZ = Math.max(0.05, Math.min(4.0, nextZoom));
           const clamped = Math.max(0.65, Math.min(2.0, nextZoom));
-          if (clamped !== zoom) {
+          if (clamped !== zoom || nextPoolZ !== poolZoom) {
             zoom = clamped;
+            poolZoom = nextPoolZ;
             hasSvgBase = false;
             cachedSvgBaseDirty = true;
           }
@@ -1410,6 +1422,8 @@
       getTheme: () => theme,
       setTexture,
       getTexture: () => texture,
+      setStatePools: poolCtrl.set,
+      getStatePools: poolCtrl.get,
       setBrightness,
       getBrightness: () => Math.round(frame.tgtBright * 100),
       getPerfStats: () => ({
@@ -1430,6 +1444,8 @@
         drawMsEma: Number(drawMsEma.toFixed(2)),
         sampledNodes: activeGraphData.nodes.length,
         paused: isUiPaused(),
+        statePools: Boolean(poolCtrl.get() && theme !== 'off' && !softwareGlDetected && !isLowPowerMode?.()),
+        ...poolCtrl.stats(),
       }),
       hydrateFromServerPrefs,
       destroy() {
@@ -1457,6 +1473,7 @@
         rankedScratch.length = 0;
         imgCache = null;
         clearStrokeBins();
+        poolCtrl.destroy();
         if (surface._laProbe) { surface._laProbe.remove?.(); delete surface._laProbe; }
         unmountCanvas(canvas);
         canvas = null;

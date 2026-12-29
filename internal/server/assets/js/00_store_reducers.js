@@ -8,12 +8,12 @@
     BOARD_MAX_ENTRIES, BOARD_MAX_ENTRIES_HARD, BLACKBOARD_MAX_ENTRIES,
     WS_EVENTS_MAX, MAX_REENTRANT_PASSES,
     VALID_SUBTABS, VALID_BOARD_KINDS, VALID_BB_KINDS, VALID_SWITCHER_FILTERS,
-    GRAPH_BG_TEXTURE_STORAGE_KEY,
+    GRAPH_BG_TEXTURE_STORAGE_KEY, GRAPH_STATE_POOLS_STORAGE_KEY,
     EMPTY_ARR, EMPTY_BOARD, EMPTY_BLACKBOARD, EMPTY_PROOFS,
     hasOwn, safeStorageSet, normalizeGraphScope, normalizeWsGraphLayout,
     normalizeModelIconPack, normalizeMeshPlacementPolicy, normalizeGraphOrientation,
     normalizeProgressStyle, normalizeGraphBgTheme, normalizeGraphBgTexture,
-    normalizePlasmaBrightness, normalizeUIScale,
+    normalizeGraphStatePools, normalizePlasmaBrightness, normalizeUIScale,
     shallowEqual, TYPES, actions, createInitialState,
     estimateSwarmBytes, estimateChildEntryBytes,
     estimateUsageEntryBytes, estimateTreeEntryBytes,
@@ -1113,6 +1113,7 @@
     const rawProg = payload.progressStyle ?? payload.progress_style;
     const rawBg = payload.graphBgTheme ?? payload.graph_bg_theme;
     const rawTexture = payload.graphBgTexture ?? payload.graph_bg_texture;
+    const rawPools = payload.graphStatePools ?? payload.graph_state_pools;
     const rawBrightness = payload.plasmaBrightness ?? payload.plasma_brightness;
     const rawUiScale = payload.uiScale ?? payload.ui_scale;
 
@@ -1130,6 +1131,7 @@
     const nextProg = rawProg !== undefined ? normalizeProgressStyle(rawProg) : state.progressStyle;
     const nextBg = rawBg !== undefined ? normalizeGraphBgTheme(rawBg) : state.graphBgTheme;
     const nextTexture = rawTexture !== undefined ? normalizeGraphBgTexture(rawTexture) : state.graphBgTexture;
+    const nextPools = rawPools !== undefined ? normalizeGraphStatePools(rawPools) : state.graphStatePools;
     const nextBrightness = rawBrightness !== undefined ? normalizePlasmaBrightness(rawBrightness) : state.plasmaBrightness;
     const nextUiScale = rawUiScale !== undefined ? normalizeUIScale(rawUiScale) : state.uiScale;
 
@@ -1137,10 +1139,13 @@
     if (rawTexture !== undefined && !isSeed && payload.persist !== false && (nextTexture !== state.graphBgTexture || !fromServer)) {
       safeStorageSet(GRAPH_BG_TEXTURE_STORAGE_KEY, nextTexture);
     }
+    if (rawPools !== undefined && !isSeed && payload.persist !== false && (nextPools !== state.graphStatePools || !fromServer)) {
+      safeStorageSet(GRAPH_STATE_POOLS_STORAGE_KEY, nextPools ? 'true' : 'false');
+    }
     const nextEpoch = (!fromServer && !isSeed) ? state.epoch + 1 : state.epoch;
     const nextMeshEpoch = (!fromServer && !isSeed && rawPolicy !== undefined) ? state.meshEpoch + 1 : state.meshEpoch;
     const nextBrightnessEpoch = (!fromServer && !isSeed && rawBrightness !== undefined) ? state.brightnessEpoch + 1 : state.brightnessEpoch;
-    const nextBgEpoch = (!fromServer && !isSeed && (rawBg !== undefined || rawTexture !== undefined)) ? state.bgEpoch + 1 : state.bgEpoch;
+    const nextBgEpoch = (!fromServer && !isSeed && (rawBg !== undefined || rawTexture !== undefined || rawPools !== undefined)) ? state.bgEpoch + 1 : state.bgEpoch;
     const nextLoaded = fromServer ? true : state.loaded;
 
     if (
@@ -1150,6 +1155,7 @@
       nextProg === state.progressStyle &&
       nextBg === state.graphBgTheme &&
       nextTexture === state.graphBgTexture &&
+      nextPools === state.graphStatePools &&
       nextBrightness === state.plasmaBrightness &&
       nextUiScale === state.uiScale &&
       nextEpoch === state.epoch &&
@@ -1167,6 +1173,7 @@
       progressStyle: nextProg,
       graphBgTheme: nextBg,
       graphBgTexture: nextTexture,
+      graphStatePools: nextPools,
       plasmaBrightness: nextBrightness,
       uiScale: nextUiScale,
       epoch: nextEpoch,

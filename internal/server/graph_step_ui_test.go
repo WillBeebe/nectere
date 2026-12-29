@@ -765,3 +765,73 @@ assert(keyFocusCount === beforeOtherClick && document.activeElement === otherInp
 `
 	runJSHarness(t, "graph_step_hover_link_and_key", appJSFamilyModules("store", "format", "api", "ui", "graph", "swarm"), false, graphDOMShim, body)
 }
+
+func TestModelLabels_Stage8ArtworkKeysAndNeutralFallback(t *testing.T) {
+	body := `
+const N = window.__nectere;
+const fmt = N.fmt;
+
+// Artwork-only keys resolve to neutral 'Model' label while keeping their icon key.
+for (const [raw, wantKey] of [
+  ['octagram', 'octagram'],
+  ['star-rose', 'octagram'],
+  ['STAR-ROSE', 'octagram'],
+  ['rose', 'opus'],
+  ['trefoil', 'sonnet'],
+  ['oculus', 'haiku'],
+  ['lancet', 'lancet'],
+  ['h', 'h'],
+  ['pro-next', 'pro-next'],
+]) {
+  const bStr = fmt.resolveModelBadge(raw, [], 'physics');
+  assert(bStr.fullLabel === 'Model' && bStr.key === wantKey, raw + ' (str) -> Model + ' + wantKey + ', got ' + JSON.stringify(bStr));
+  const bObj = fmt.resolveModelBadge({ model_label: raw }, [], 'physics');
+  assert(bObj.fullLabel === 'Model' && bObj.key === wantKey, raw + ' (obj) -> Model + ' + wantKey + ', got ' + JSON.stringify(bObj));
+}
+
+// Artwork-only label must NOT hide a supplied meaningful model or version label.
+const bRich = fmt.resolveModelBadge({ model_label: 'star-rose', model_requested: 'Custom Synth 5.2', model_version: '5.2' }, [], 'physics');
+assert(bRich.fullLabel === 'Custom Synth 5.2' && bRich.version === '5.2' && bRich.key === 'octagram',
+  'artwork key must not hide model_requested/version: ' + JSON.stringify(bRich));
+const bEnum = fmt.resolveModelBadge({ model_label: 'octagram', model_enum: 'MODEL_CUSTOM_ENGINE_HIGH' }, [], 'physics');
+assert(bEnum.fullLabel === 'Custom Engine (High)' && bEnum.key === 'octagram',
+  'artwork key must not hide humanized model_enum: ' + JSON.stringify(bEnum));
+const bMeta = fmt.resolveModelBadge({ model_label: 'lancet', model_enum: 'MODEL_X' }, [{ model_enum: 'MODEL_X', label: 'Meta Synth 3', icon: 'lancet' }], 'physics');
+assert(bMeta.fullLabel === 'Meta Synth 3' && bMeta.key === 'lancet',
+  'artwork key must not hide meta.label: ' + JSON.stringify(bMeta));
+
+// Empty and arbitrary unknown nonempty stems return neutral '3p' pill while retaining host label.
+for (const raw of ['Gemini (High)', 'Model', 'Google 2.5', 'Zorblax 42', 'Nebula Engine (XHigh)']) {
+  for (const pack of ['physics', 'elements', 'text']) {
+    const bUnk = fmt.resolveModelBadge(raw, [], pack);
+    const wantKind = pack === 'text' ? 'pill' : '3p';
+    assert(bUnk.kind === wantKind && bUnk.key === '3p' && bUnk.tone === '3p' && bUnk.symbol === '3P' && bUnk.fullLabel === raw,
+      raw + ' (' + pack + ') must return neutral 3p pill retaining label, got ' + JSON.stringify(bUnk));
+  }
+}
+
+// Known host alias still resolves to its mapped icon and retains the host label.
+fmt.setModelIconAliases({ zorblax: 'octagram' });
+try {
+  const bAliased = fmt.resolveModelBadge('Zorblax 42', [], 'physics');
+  assert(bAliased.kind === 'cathedral' && bAliased.key === 'octagram' && bAliased.tone === 'octagram' && bAliased.fullLabel === 'Zorblax 42',
+    'host alias overrides unknown fallback while retaining label: ' + JSON.stringify(bAliased));
+} finally {
+  fmt.setModelIconAliases({});
+}
+const bAfterClear = fmt.resolveModelBadge('Zorblax 42', [], 'physics');
+assert(bAfterClear.kind === '3p' && bAfterClear.key === '3p' && bAfterClear.tone === '3p' && bAfterClear.fullLabel === 'Zorblax 42',
+  'clearing host alias restores neutral 3p fallback: ' + JSON.stringify(bAfterClear));
+
+// Non-canvas member badge prefers badge.text over 'Oc'/'La' two-letter artwork symbols.
+N.state = { models: [] };
+const htmlOc = N._swarmInternals.memberModelBadgeHtml({ model_label: 'octagram' }, { allowCanvas: false });
+const htmlLa = N._swarmInternals.memberModelBadgeHtml({ model_label: 'lancet', model_requested: 'Custom Synth 5' }, { allowCanvas: false });
+assert(htmlOc.includes('>Model<') && !htmlOc.includes('>Oc<'), 'non-canvas octagram badge prefers badge.text over Oc: ' + htmlOc);
+assert(!htmlLa.includes('>La<'), 'non-canvas lancet badge prefers badge.text over La: ' + htmlLa);
+
+// Default pack when omitted is physics.
+assert(fmt.resolveModelBadge('Gemini Pro Max', []).pack === 'physics', 'default resolveModelBadge pack is physics');
+`
+	runJSHarness(t, "model_labels_stage8", appJSFamilyModules("store", "format", "api", "ui", "graph", "swarm"), false, graphDOMShim, body)
+}

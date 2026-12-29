@@ -5,7 +5,7 @@
   const isActionableAttn = (a) => (N.fmt?.isActionableAttention ? N.fmt.isActionableAttention(a)
     : Boolean(a && a.pending && (a.kind === 'pending_permission'
       || (String(a.kind || '').includes('question') && a.kind !== 'question_answered'))));
-  const { qs, trim, esc, formatStatusLabel, elapsedBetween, formatTokens, shortModelLabel, resolveModelMeta, resolveModelBadge, providerChitSvg, hasKnownQuota, shortWorkspaceName, hasBlockingDissent, accordBucket, glyphIdForBucket, toneForBucket, pillClassForBucket, glyphHtml, compactModelTag: fmtCompactModelTag, redactPaths } = N.fmt;
+  const { qs, trim, esc, formatStatusLabel, elapsedBetween, formatTokens, shortModelLabel, resolveModelMeta, isArtworkIconKey, resolveModelBadge, providerChitSvg, hasKnownQuota, shortWorkspaceName, hasBlockingDissent, accordBucket, glyphIdForBucket, toneForBucket, pillClassForBucket, glyphHtml, compactModelTag: fmtCompactModelTag, redactPaths } = N.fmt;
   const { tag, pill, hide, emptyHint, flatRow, syncElapsed, bindActivatedRows } = N.dom || {};
   const C = N._swarmInternals;
   const { isRemoteSwarm, swarmHostLabel, WS_GRAPH_DEBOUNCE_MS, childFetchInFlight, renderedBranchExpanded, isGhostStatus, isGhostOrRecoveredTask, collectActionableAttention, hasStore, storeState, dispatch, isStoreSubscribed, hasFlag, getEntry, sameDomKey, domKeyCache, usagePayloadSig, ensureUiState, view, toggleSet, handoff, isSubTabVisible, accordVoterCount, accordWinner, isSealedAccordPrivacy, normalizeWsKey, computeSwarmLineage, taskUpstreamDeps, selectSwarm, ensureGraph, effectiveTaskBucket, describeTaskLineage, computeEffectiveProgress, taskGlyphHtml, taskPillClass, pendingMembersSet, findTreeNode, resolveRootOrigin, syncGoalCaption } = C;
@@ -64,7 +64,7 @@
     if (!member || typeof member !== 'object') return { modelDisplay: '', modelBadge: null, modelTag: '', quotaText: '' };
     const mArr = Array.isArray(models) ? models : null;
     const mLen = mArr ? mArr.length : 0;
-    const pack = N.ui?.getModelIconPack?.() || 'elements';
+    const pack = N.ui?.getModelIconPack?.() || 'physics';
     if (modelTelCache.modelsRef !== mArr || modelTelCache.len !== mLen || modelTelCache.pack !== pack) {
       modelTelCache = { modelsRef: mArr, len: mLen, pack, map: new Map() };
     }
@@ -211,7 +211,7 @@
     if (!badge || (!badge.fullLabel && !badge.text)) {
       return '<span class="el-badge is-text" data-model-tone="3p" aria-hidden="true">?</span>';
     }
-    const pack = badge.pack || 'elements';
+    const pack = badge.pack || 'physics';
     const tone = badge.tone || '3p';
     const tip = badge.fullLabel ? `Model: ${badge.fullLabel}` : String(badge.text || '');
     const rowIndex = Number.isFinite(opts?.index) ? opts.index : -1;
@@ -225,8 +225,9 @@
       return `<span class="el-badge is-gyro" data-model-tone="${esc(tone)}"${badge.provider ? ` data-provider="${esc(badge.provider)}"` : ''} title="${esc(tip)}" aria-hidden="true">`
         + `<canvas class="gyro-atom-canvas" data-gyro-el="${esc(gyroKey)}" data-gyro-size="24"${seed ? ` data-gyro-seed="${esc(seed)}"` : ''} width="0" height="0"></canvas>${chitHtml}</span>`;
     }
-    const sym = (pack === 'text' || !badge.symbol)
-      ? trim(badge.text || shortModelLabel(badge.fullLabel) || '3P', 4)
+    const isArtworkSym = badge.symbol === 'Oc' || badge.symbol === 'La';
+    const sym = (pack === 'text' || !badge.symbol || isArtworkSym)
+      ? trim(badge.text || shortModelLabel(badge.fullLabel) || '3P', isArtworkSym ? 7 : 4)
       : badge.symbol;
     const cls = (pack === 'text' || sym.length > 2) ? 'el-badge is-text' : 'el-badge';
     return `<span class="${cls}" data-model-tone="${esc(tone)}"${badge.provider ? ` data-provider="${esc(badge.provider)}"` : ''} title="${esc(tip)}" aria-hidden="true">${esc(sym)}${chitHtml}</span>`;
@@ -1509,7 +1510,7 @@
     const meta = resolveModelMeta(view().models, member.model_enum, member.model_label, member.bucket_id);
     for (const c of [member.model_label, meta?.label, member.model_requested, member.model, member.resolved_model]) {
       const [s, lo] = [String(c || '').trim(), String(c || '').trim().toLowerCase()];
-      if (s && !['default', 'default model', 'agent default', 'unknown'].includes(lo) && !lo.startsWith('model_')) return s;
+      if (s && !['default', 'default model', 'agent default', 'unknown'].includes(lo) && !lo.startsWith('model_') && !isArtworkIconKey?.(lo)) return s;
     }
     const badge = resolveModelBadge(member, view().models);
     if (badge?.fullLabel) return badge.fullLabel;
@@ -1851,7 +1852,7 @@
     const v = view(), graphId = `swarm:${sw.swarm_id}`;
     const selKey = v.selectedSwarmItem ? `${v.selectedSwarmItem.kind}:${v.selectedSwarmItem.id}` : null;
     const [progressStyle, scope] = [N.ui?.getProgressStyle?.() || 'breakout', v.graphScope === 'workspace' ? 'workspace' : 'swarm'];
-    const [orientation, iconPack, uiScale] = [ensureGraph()?.getOrientation?.() || N.ui?.getGraphOrientation?.() || 'TD', N.ui?.getModelIconPack?.() || 'elements', N.ui?.getUIScale?.() || 'auto'];
+    const [orientation, iconPack, uiScale] = [ensureGraph()?.getOrientation?.() || N.ui?.getGraphOrientation?.() || 'TD', N.ui?.getModelIconPack?.() || 'physics', N.ui?.getUIScale?.() || 'auto'];
     const [remoteRun, awaitingTasks] = [isRemoteSwarm(sw), (sw.status || '') === 'active' && !tasks.length && !Object.keys(sw.tasks || {}).length];
     const localPlan = awaitingTasks && !remoteRun && sw.planner === 'cogitamus';
     const proposal = localPlan && Array.isArray(sw.plan_preview) ? sw.plan_preview : [];

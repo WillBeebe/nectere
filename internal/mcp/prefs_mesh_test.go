@@ -126,8 +126,8 @@ func TestUIPrefsMeshPlacement_SaveLoadJSONAndFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	gotPartial := LoadUIPrefs(dir)
-	if gotPartial.ModelIconPack != ModelIconPackElements || gotPartial.MeshPlacementPolicy != MeshPlacementLocalOnly {
-		t.Fatalf("LoadUIPrefs partial = %+v, want pack=elements policy=local_only", gotPartial)
+	if gotPartial.ModelIconPack != DefaultModelIconPack || gotPartial.MeshPlacementPolicy != MeshPlacementLocalOnly {
+		t.Fatalf("LoadUIPrefs partial = %+v, want pack=%s policy=local_only", gotPartial, DefaultModelIconPack)
 	}
 
 	// Unrecognized disk policy falls back cleanly to env.

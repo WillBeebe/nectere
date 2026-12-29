@@ -2,8 +2,8 @@
   const N = (root.__nectere = root.__nectere || {});
   const G = N._graphInternals;
   const {
-    LA_TEX_STORAGE_KEY, cachedLivingAtlases, isGhostBucket,
-    normalizeGraphBgTexture, normalizeGraphBgTheme, rgbA,
+    LA_TEX_STORAGE_KEY, LA_POOLS_STORAGE_KEY, LA_POOLS_CHANNEL_NAME, cachedLivingAtlases, isGhostBucket,
+    normalizeGraphBgTexture, normalizeGraphBgTheme, normalizeGraphStatePools, rgbA,
   } = G;
 
   const LA_CELL_W = 5;
@@ -372,7 +372,7 @@
   }
 
   function resolveElementSpectrum(themeId) {
-    const entry = LA_THEMES[normalizeGraphBgTheme(themeId)] || LA_THEMES.krypton;
+    const entry = LA_THEMES[normalizeGraphBgTheme(themeId)] || LA_THEMES.titanium;
     if (!entry.colors) return null;
     const live = entry.elKey && N.fmt?.ELEMENT_PLASMA?.[entry.elKey]?.colors;
     const cols = Array.isArray(live) && live.length >= 3 ? live : entry.colors;
@@ -449,7 +449,7 @@
   }
 
   const LA_ATLAS_MAX = 4;
-  function getLivingAsciiAtlas(texture = 'strokes') {
+  function getLivingAsciiAtlas(texture = 'ascii') {
     const normTex = normalizeGraphBgTexture(texture);
     if (cachedLivingAtlases.has(normTex)) {
       const hit = cachedLivingAtlases.get(normTex);
@@ -1001,7 +1001,7 @@
         const n = list[i];
         if (n.bucket === 'running') hasRunning = true;
         if (allDone && n.bucket !== 'ok' && !isGhostBucket(n.bucket)) allDone = false;
-        if ((BACKDROP_NODE_PRIO[n.bucket] || 0) >= 3 && (!pos || pos.has(n.key))) hot.push(n);
+        if ((resolveBackdropPoolMeta(n)?.prio || 0) >= 3 && (!pos || pos.has(n.key))) hot.push(n);
       }
       if (hot.length >= BACKDROP_MAX_SYNC_NODES) {
         sampled = new Array(BACKDROP_MAX_SYNC_NODES);
@@ -1010,7 +1010,7 @@
         sampled = hot;
         for (let i = 0; i < BACKDROP_MAX_SYNC_NODES && sampled.length < BACKDROP_MAX_SYNC_NODES; i++) {
           const cand = list[Math.floor((i * list.length) / BACKDROP_MAX_SYNC_NODES)];
-          const p = BACKDROP_NODE_PRIO[cand.bucket] || 0;
+          const p = resolveBackdropPoolMeta(cand)?.prio || 0;
           if (p > 0 && p < 3 && (!pos || pos.has(cand.key))) sampled.push(cand);
         }
       }
@@ -1024,12 +1024,268 @@
     return { sampled, hasRunning, allDone };
   }
 
+  const BACKDROP_MAX_POOL_NODES = 36;
+  const POOL_INNER_RATIO = 12 / 183;
+  const POOL_ELLIPSE_Y = 0.62;
+  const POOL_MAX_PIXELS = 65536;
+  const POOL_RGB = Object.freeze({
+    ok: '69,220,157', active: '152,122,255', review: '252,182,49', heal: '39,232,192',
+    need: '255,119,112', blocked: '255,156,66', fail: '253,67,104', sealed: '204,132,255', wait: '86,154,212',
+  });
+  const POOL_BUCKET_META = Object.freeze({
+    running:      { key: 'active',  prio: 5, base: 0.49,  pulse: true },
+    recovering:   { key: 'heal',    prio: 4, base: 0.49,  pulse: true },
+    recover:      { key: 'heal',    prio: 4, base: 0.49,  pulse: true },
+    failed:       { key: 'fail',    prio: 4, base: 0.49,  pulse: true },
+    needs_input:  { key: 'need',    prio: 4, base: 0.49,  pulse: true },
+    input:        { key: 'need',    prio: 4, base: 0.49,  pulse: true },
+    blocked:      { key: 'blocked', prio: 3, base: 0.49,  pulse: true },
+    review:       { key: 'review',  prio: 3, base: 0.49,  pulse: true },
+    sealed:       { key: 'sealed',  prio: 3, base: 0.49,  pulse: true },
+    ok:           { key: 'ok',      prio: 2, base: 0.29,  pulse: false },
+    waiting:      { key: 'wait',    prio: 1, base: 0.115, pulse: false },
+    waiting_hold: { key: 'wait',    prio: 1, base: 0.115, pulse: false },
+    pending:      { key: 'wait',    prio: 1, base: 0.115, pulse: false },
+  });
+  const poolGradCache = typeof WeakMap === 'function' ? new WeakMap() : null;
+
+  function resolveBackdropPoolMeta(n) {
+    if (!n || n.isGhost) return null;
+    const vs = typeof G.resolveNodeVisualState === 'function' ? G.resolveNodeVisualState(n) : null;
+    if (vs) return vs.isGhost ? null : (POOL_BUCKET_META[vs.colorKey] || null);
+    if (isGhostBucket(n.bucket) || isGhostBucket(String(n.status || '').trim().toLowerCase())) return null;
+    return POOL_BUCKET_META[n.bucket] || null;
+  }
+
+  function getPoolGradient(ctx, key) {
+    const rgb = POOL_RGB[key];
+    if (!rgb || typeof ctx?.createRadialGradient !== 'function') return null;
+    let byKey = poolGradCache ? poolGradCache.get(ctx) : null;
+    if (byKey && byKey.has(key)) return byKey.get(key);
+    const g = ctx.createRadialGradient(0, 0, POOL_INNER_RATIO, 0, 0, 1);
+    g.addColorStop(0, `rgba(${rgb},1)`);
+    g.addColorStop(0.51, `rgba(${rgb},0.71)`);
+    g.addColorStop(1, `rgba(${rgb},0)`);
+    if (poolGradCache) {
+      if (!byKey) { byKey = new Map(); poolGradCache.set(ctx, byKey); }
+      byKey.set(key, g);
+    }
+    return g;
+  }
+
+  function drawBackdropStatePools(ctx, pools, count, cssW, cssH, backingW, backingH, simTime, power, reducedMotion) {
+    if (!ctx || count <= 0 || cssW <= 0 || cssH <= 0 || backingW <= 0 || backingH <= 0) return 0;
+    const sx = backingW / cssW;
+    const sy = backingH / cssH;
+    const pwr = Number.isFinite(power) && power > 0 ? power : 1;
+    const prevComp = ctx.globalCompositeOperation;
+    const prevAlpha = ctx.globalAlpha;
+    ctx.save?.();
+    ctx.globalCompositeOperation = 'screen';
+    let drawn = 0;
+    for (let i = 0; i < count; i++) {
+      const p = pools[i];
+      const grad = getPoolGradient(ctx, p.key);
+      if (!grad) continue;
+      const base = (p.pulse && !reducedMotion) ? (p.base + 0.05 * Math.sin(simTime * 1.65 + p.idx)) : p.base;
+      const strength = Math.max(0, Math.min(0.9, base * pwr));
+      if (strength <= 0.002) continue;
+      ctx.globalAlpha = strength;
+      ctx.setTransform(sx * p.rad, 0, 0, sy * p.rad * POOL_ELLIPSE_Y, sx * p.cx, sy * p.cy);
+      ctx.fillStyle = grad;
+      ctx.fillRect(-1.01, -1.01, 2.02, 2.02);
+      drawn += 1;
+    }
+    ctx.restore?.();
+    if (prevComp !== undefined) ctx.globalCompositeOperation = prevComp;
+    if (prevAlpha !== undefined) ctx.globalAlpha = prevAlpha;
+    return drawn;
+  }
+
+  function readInitialStatePools() {
+    let enabled = true;
+    try {
+      const saved = root.localStorage?.getItem(LA_POOLS_STORAGE_KEY);
+      if (saved !== null && saved !== undefined && saved !== '') enabled = normalizeGraphStatePools(saved);
+    } catch (_) {}
+    const storeVal = N.store?.getState?.()?.prefs?.graphStatePools;
+    if (storeVal !== undefined) enabled = normalizeGraphStatePools(storeVal);
+    return enabled;
+  }
+
+  function createNoopLivingAsciiGrid() {
+    return {
+      syncGraph() {}, syncViewport() {}, onPointerMove() {}, onPointerLeave() {},
+      emitPulse() {}, injectSlosh() {}, setGravityTarget() {}, recalibrateTilt() {},
+      resize() {}, releaseNow() {}, setTheme() {}, getTheme: () => 'off',
+      setTexture(tex) {
+        const next = normalizeGraphBgTexture(tex);
+        G.currentGraphBgTexture = next;
+        try { root.localStorage?.setItem(LA_TEX_STORAGE_KEY, next); } catch (_) {}
+        return next;
+      },
+      getTexture: () => G.currentGraphBgTexture,
+      setStatePools(val) {
+        const next = normalizeGraphStatePools(val);
+        G.currentGraphStatePools = next;
+        try { root.localStorage?.setItem(LA_POOLS_STORAGE_KEY, next ? 'true' : 'false'); } catch (_) {}
+        return next;
+      },
+      getStatePools: () => (G.currentGraphStatePools !== undefined ? G.currentGraphStatePools : readInitialStatePools()),
+      setBrightness() {}, getBrightness: () => 100,
+      getPerfStats: () => ({ draws: 0, backingW: 0, backingH: 0, renderScale: 0, targetFps: 0, sloshSpeed: 0, sloshSplash: 0, sensorMode: 'none', webgl: false, sampledNodes: 0, statePools: false, poolCount: 0, poolBackingW: 0, poolBackingH: 0 }),
+      destroy() {},
+    };
+  }
+
+  function createBackdropPoolController(surface, getMainCanvas, onChange) {
+    let enabled = readInitialStatePools();
+    let setEpoch = 0;
+    let el = null;
+    let ctx = null;
+    let lastSig = '';
+    let count = 0;
+    let hasPulsing = false;
+    let collectEpoch = 0;
+    let drawn = 0;
+    const scratch = [];
+    G.currentGraphStatePools = enabled;
+    let bc = null;
+    try {
+      if (typeof root.BroadcastChannel === 'function') {
+        bc = new root.BroadcastChannel(LA_POOLS_CHANNEL_NAME);
+        bc.onmessage = (ev) => {
+          if (ev?.data?.graph_state_pools !== undefined) {
+            set(ev.data.graph_state_pools, { persist: false, fromServer: true, broadcast: false });
+          }
+        };
+      }
+    } catch (_) {}
+    const release = () => {
+      lastSig = '';
+      drawn = 0;
+      if (!el) return;
+      try { if (el.width !== 0) el.width = 0; if (el.height !== 0) el.height = 0; } catch (_) {}
+      if (el.style) el.style.display = 'none';
+    };
+    const syncAttr = (theme) => surface.setAttribute?.('data-state-pools', (theme !== 'off' && enabled) ? 'on' : 'off');
+    const set = (nextVal, opts = {}) => {
+      const next = normalizeGraphStatePools(nextVal);
+      if (!opts.fromServer) setEpoch += 1;
+      enabled = next;
+      G.currentGraphStatePools = next;
+      try { root.localStorage?.setItem(LA_POOLS_STORAGE_KEY, next ? 'true' : 'false'); } catch (_) {}
+      if (!next) { scratch.length = 0; count = 0; hasPulsing = false; collectEpoch += 1; release(); }
+      N.ui?.syncGraphStatePoolsControl?.(next);
+      if (typeof onChange === 'function') onChange(next);
+      if (!opts.fromServer && N.store && N.actions?.prefsUpdated) {
+        N.store.dispatch(N.actions.prefsUpdated({ graphStatePools: next }, { fromServer: false }));
+      }
+      if (!opts.fromServer && opts.persist !== false && N.api?.savePrefs) {
+        Promise.resolve(N.api.savePrefs({ graph_state_pools: next })).catch(() => {});
+      }
+      if (opts.broadcast !== false && bc) {
+        try { bc.postMessage({ graph_state_pools: next }); } catch (_) {}
+      }
+      return next;
+    };
+    const collect = (nodes, pos, originX, originY, cardZoom, cssW, cssH) => {
+      collectEpoch += 1;
+      if (!enabled || !nodes || !nodes.length || !pos || cssW < 8 || cssH < 8) {
+        scratch.length = 0; count = 0; hasPulsing = false;
+        return 0;
+      }
+      const z = Number.isFinite(cardZoom) && cardZoom > 0 ? cardZoom : 1;
+      const rad = Math.max(48, Math.min(360, 183 * z));
+      const radY = rad * POOL_ELLIPSE_Y;
+      let nOut = 0;
+      const limit = Math.min(nodes.length, BACKDROP_MAX_SYNC_NODES);
+      for (let i = 0; i < limit; i++) {
+        const n = nodes[i];
+        const meta = resolveBackdropPoolMeta(n);
+        if (!meta) continue;
+        const b = pos.get(n.key);
+        if (!b) continue;
+        const cx = originX + (b.x + b.w * 0.5) * z;
+        const cy = originY + (b.y + b.h * 0.5) * z;
+        if (cx + rad < 0 || cy + radY < 0 || cx - rad > cssW || cy - radY > cssH) continue;
+        let slot = scratch[nOut];
+        if (!slot) { slot = { prio: 0, key: '', base: 0, pulse: false, cx: 0, cy: 0, rad: 0, idx: 0 }; scratch[nOut] = slot; }
+        slot.prio = meta.prio; slot.key = meta.key; slot.base = meta.base; slot.pulse = meta.pulse;
+        slot.cx = cx; slot.cy = cy; slot.rad = rad; slot.idx = i;
+        nOut += 1;
+      }
+      scratch.length = nOut;
+      if (nOut > 1) scratch.sort((a, b) => (b.prio - a.prio) || (a.idx - b.idx));
+      if (nOut > BACKDROP_MAX_POOL_NODES) { nOut = BACKDROP_MAX_POOL_NODES; scratch.length = nOut; }
+      count = nOut;
+      hasPulsing = false;
+      for (let i = 0; i < count; i++) { if (scratch[i].pulse) { hasPulsing = true; break; } }
+      return count;
+    };
+    const render = (isWebGL, ctx2d, cssW, cssH, backingW, backingH, simTime, power, reduced, suppressed) => {
+      if (suppressed || !enabled || count <= 0 || cssW < 8 || cssH < 8) { release(); return 0; }
+      if (!isWebGL) {
+        release();
+        drawn = drawBackdropStatePools(ctx2d, scratch, count, cssW, cssH, backingW, backingH, simTime, power, reduced);
+        return drawn;
+      }
+      if (!el) {
+        el = document.createElement('canvas');
+        el.className = 'living-grid-pools-canvas';
+        el.setAttribute?.('aria-hidden', 'true');
+        if (el.style) el.style.mixBlendMode = 'screen';
+        const main = getMainCanvas?.();
+        if (main && main.parentNode === surface && main.nextSibling && typeof surface.insertBefore === 'function') {
+          surface.insertBefore(el, main.nextSibling);
+        } else {
+          surface.appendChild?.(el);
+        }
+        try { ctx = el.getContext('2d', { alpha: true }); } catch (_) { ctx = null; }
+      }
+      if (!ctx) return 0;
+      const scale = Math.min(0.25, Math.sqrt(POOL_MAX_PIXELS / Math.max(1, cssW * cssH)));
+      const pw = Math.max(1, Math.min(Math.round(cssW), Math.round(cssW * scale)));
+      const ph = Math.max(1, Math.min(Math.round(cssH), Math.round(cssH * scale)));
+      if (el.width !== pw || el.height !== ph) { el.width = pw; el.height = ph; lastSig = ''; }
+      if (el.style && el.style.display === 'none') el.style.display = '';
+      const staticFrame = !hasPulsing || Boolean(reduced);
+      const sig = staticFrame ? `${collectEpoch}|${pw}x${ph}|${power.toFixed(3)}` : '';
+      if (staticFrame && sig === lastSig) return drawn;
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.clearRect(0, 0, pw, ph);
+      drawn = drawBackdropStatePools(ctx, scratch, count, cssW, cssH, pw, ph, simTime, power, reduced);
+      lastSig = staticFrame ? sig : '';
+      return drawn;
+    };
+    return {
+      get: () => enabled,
+      epoch: () => setEpoch,
+      set, syncAttr, collect, render, release,
+      hydrate: (d, atEpoch) => {
+        if (atEpoch !== setEpoch) return;
+        const raw = d?.graph_state_pools ?? d?.graphStatePools;
+        if (raw !== undefined) set(raw, { persist: false, fromServer: true, broadcast: false });
+      },
+      stats: () => ({ poolCount: drawn, poolBackingW: el?.width || 0, poolBackingH: el?.height || 0 }),
+      destroy: () => {
+        release();
+        scratch.length = 0; count = 0;
+        try { bc?.close(); } catch (_) {}
+        bc = null;
+        if (el) { if (typeof el.remove === 'function') el.remove(); else el.parentNode?.removeChild?.(el); }
+        el = null; ctx = null;
+      },
+    };
+  }
+
   Object.assign(G, {
     LA_CELL_W, LA_CELL_H, LA_BINS, LA_RAMP, LA_FONT5X7, LA_WEIGHTS, LA_THEMES,
-    BACKDROP_NODE_PRIO, BACKDROP_MAX_SYNC_NODES,
+    BACKDROP_NODE_PRIO, BACKDROP_MAX_SYNC_NODES, BACKDROP_MAX_POOL_NODES,
     getLivingAsciiAtlas, resolveElementSpectrum, resolveThemeRgb,
     getGraphBgTexture, setGraphBgTexture, syncTextureButtons,
     syncBackdropSettingsButtons, bindBackdropPrefControls, startBackdropTiltSensor, sampleBackdropNodes,
-    createGlProgram, drawBackdropCanvas2D, resetStrokeBins, drawGyroCore,
+    createGlProgram, drawBackdropCanvas2D, drawBackdropStatePools, resetStrokeBins, drawGyroCore,
+    createNoopLivingAsciiGrid, createBackdropPoolController,
   });
 })(window);

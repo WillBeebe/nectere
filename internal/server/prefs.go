@@ -56,6 +56,7 @@ func (s *Server) currentUIPrefs() mcp.UIPrefs {
 			ProgressStyle:       progStyle,
 			GraphBgTheme:        graphBg,
 			GraphBgTexture:      graphTexture,
+			GraphStatePools:     mem.GraphStatePools,
 			PlasmaBrightness:    brightness,
 			UIScale:             uiScale,
 		}
@@ -74,6 +75,7 @@ type uiPrefsUpdateRequest struct {
 	ProgressStyle       *string `json:"progress_style"`
 	GraphBgTheme        *string `json:"graph_bg_theme"`
 	GraphBgTexture      *string `json:"graph_bg_texture"`
+	GraphStatePools     *bool   `json:"graph_state_pools"`
 	PlasmaBrightness    *int    `json:"plasma_brightness"`
 	UIScale             *string `json:"ui_scale"`
 }
@@ -180,6 +182,9 @@ func (s *Server) handleSavePrefs(w http.ResponseWriter, r *http.Request) {
 	}
 	if rawGraphTexture != "" {
 		prefs.GraphBgTexture = mcp.NormalizeGraphBgTexture(rawGraphTexture)
+	}
+	if req.GraphStatePools != nil {
+		prefs.GraphStatePools = *req.GraphStatePools
 	}
 	if req.PlasmaBrightness != nil {
 		prefs.PlasmaBrightness = mcp.NormalizePlasmaBrightness(*req.PlasmaBrightness)

@@ -1,5 +1,5 @@
 /* BEGIN faric app -experimental-app -profile js -global __nectereStorePolicy 00_store_policy.fari */
-// Source SHA256: ae1bf95e4a596a162ad8cd093d555ac95b419658d5f3bc3388fe8e9a0ababb76
+// Source SHA256: 604570662cbd3ad8605a11baa1a9334c17b95e2ab5326e7b031ee918d3c5e3d6
 (function (globalScope) {
 'use strict';
 
@@ -738,32 +738,40 @@ function _fariSeqGet(seq, idx, mode, errVal) {
   if (!ok) _fariFail("F5-BOUND", "seq_get index out of bounds: " + i);
   return seq[i];
 }
-function _fariSeqSlice(seq, sIdx, eIdx, outMax, mode, errVal) {
-  const s = _fariIdx(sIdx, "seq_slice");
-  const e = _fariIdx(eIdx, "seq_slice");
-  const valid = s >= 0 && e >= s && e <= seq.length && (outMax <= 0 || (e - s) <= outMax);
-  if (!valid) {
-    if (mode === "result") return _fariErr(errVal);
-    _fariFail("F5-BOUND", "seq_slice out of bounds [" + s + ":" + e + "] on len " + seq.length);
+// A broken bound is Err for a Result output and an F5-BOUND trap for a plain one.
+function _fariOutOfBounds(mode, errVal, msg) {
+  if (mode === "result") return _fariErr(errVal);
+  _fariFail("F5-BOUND", msg);
+}
+function _fariBounded(out, len, outMin, outMax, mode, errVal, op) {
+  if (len < outMin || (outMax > 0 && len > outMax)) {
+    return _fariOutOfBounds(mode, errVal, op + " length " + len + " outside " + outMin + ".." + outMax);
   }
-  const out = seq.slice(s, e);
   return mode === "result" ? _fariOk(out) : out;
 }
-function _fariSeqAppend(seq, elem, outMax, mode, errVal) {
-  if (outMax > 0 && seq.length + 1 > outMax) {
-    if (mode === "result") return _fariErr(errVal);
-    _fariFail("F5-BOUND", "seq_append exceeds max capacity " + outMax);
-  }
-  const out = seq.concat([elem]);
-  return mode === "result" ? _fariOk(out) : out;
+// Clamps slice indices to len; null means the range is inverted.
+function _fariRange(sIdx, eIdx, len, op) {
+  // _fariIdx reports a UInt64 above 2^53 as -1, but for a slice it only means "past the end".
+  const clamp = (idx) => {
+    const i = _fariIdx(idx, op);
+    return idx > len ? len : i;
+  };
+  const lo = clamp(sIdx), hi = clamp(eIdx);
+  return lo < 0 || hi < 0 || sIdx > eIdx ? null : [lo, hi];
 }
-function _fariSeqConcat(a, b, outMax, mode, errVal) {
-  if (outMax > 0 && a.length + b.length > outMax) {
-    if (mode === "result") return _fariErr(errVal);
-    _fariFail("F5-BOUND", "seq_concat exceeds max capacity " + outMax);
-  }
-  const out = a.concat(b);
-  return mode === "result" ? _fariOk(out) : out;
+function _fariInverted(sIdx, eIdx, mode, errVal, op) {
+  return _fariOutOfBounds(mode, errVal, op + " inverted range [" + sIdx + ":" + eIdx + "]");
+}
+function _fariSeqSlice(seq, sIdx, eIdx, outMin, outMax, mode, errVal) {
+  const r = _fariRange(sIdx, eIdx, seq.length, "seq_slice");
+  if (r === null) return _fariInverted(sIdx, eIdx, mode, errVal, "seq_slice");
+  return _fariBounded(seq.slice(r[0], r[1]), r[1] - r[0], outMin, outMax, mode, errVal, "seq_slice");
+}
+function _fariSeqAppend(seq, elem, outMin, outMax, mode, errVal) {
+  return _fariBounded(seq.concat([elem]), seq.length + 1, outMin, outMax, mode, errVal, "seq_append");
+}
+function _fariSeqConcat(a, b, outMin, outMax, mode, errVal) {
+  return _fariBounded(a.concat(b), a.length + b.length, outMin, outMax, mode, errVal, "seq_concat");
 }
 function _fariSeqReverse(seq) { return seq.slice().reverse(); }
 function _fariSeqDistinct(seq, elemSchema) {
@@ -919,7 +927,7 @@ function _fariSetUnion(a, b, outMax, mode, errVal, elemSchema) {
   const res = _fariAttachSchema(_fariBrand("set", { kind: "set", max: cap, items: next }), es);
   return mode === "result" ? _fariOk(res) : res;
 }
-function _fariSetIntersect(a, b, outMax, elemSchema) {
+function _fariSetIntersect(a, b, outMax, mode, errVal, elemSchema) {
   const cap = outMax > 0 ? outMax : Math.min(a.max, b.max);
   const es = elemSchema || a[_FARI_SCHEMA] || b[_FARI_SCHEMA];
   const next = [];
@@ -930,9 +938,10 @@ function _fariSetIntersect(a, b, outMax, elemSchema) {
     else if (c > 0) j++;
     else { next.push(a.items[i++]); j++; }
   }
-  return _fariAttachSchema(_fariBrand("set", { kind: "set", max: cap, items: next }), es);
+  const res = _fariAttachSchema(_fariBrand("set", { kind: "set", max: cap, items: next }), es);
+  return _fariBounded(res, next.length, 0, cap, mode, errVal, "set_intersect");
 }
-function _fariSetDiff(a, b, outMax, elemSchema) {
+function _fariSetDiff(a, b, outMax, mode, errVal, elemSchema) {
   const cap = outMax > 0 ? outMax : a.max;
   const es = elemSchema || a[_FARI_SCHEMA] || b[_FARI_SCHEMA];
   const next = [];
@@ -944,7 +953,8 @@ function _fariSetDiff(a, b, outMax, elemSchema) {
     else if (c > 0) j++;
     else { i++; j++; }
   }
-  return _fariAttachSchema(_fariBrand("set", { kind: "set", max: cap, items: next }), es);
+  const res = _fariAttachSchema(_fariBrand("set", { kind: "set", max: cap, items: next }), es);
+  return _fariBounded(res, next.length, 0, cap, mode, errVal, "set_diff");
 }
 function _fariSetItems(s) { return s.items.slice(); }
 function _fariSetLen(s) { return BigInt(s.items.length); }
@@ -1066,41 +1076,23 @@ function _fariStrScalarAt(s, idx, mode, errVal) {
   if (!ok) _fariFail("F5-BOUND", "scalar_at out of bounds: " + i);
   return sc[i];
 }
-function _fariStrByteSlice(s, sIdx, eIdx, outMax, mode, errVal) {
+function _fariStrByteSlice(s, sIdx, eIdx, outMin, outMax, mode, errVal) {
   const b = _fariUtf8Encode(s);
-  let lo = _fariIdx(sIdx, "byte_slice"), hi = _fariIdx(eIdx, "byte_slice");
-  if (lo < 0 || hi < lo) {
-    if (mode === "result") return _fariErr(errVal);
-    _fariFail("F5-BOUND", "byte_slice inverted range [" + lo + ":" + hi + "]");
-  }
-  if (lo > b.length) lo = b.length;
-  if (hi > b.length) hi = b.length;
-  if (outMax > 0 && hi - lo > outMax) {
-    if (mode === "result") return _fariErr(errVal);
-    _fariFail("F5-BOUND", "byte_slice exceeds max bytes " + outMax);
-  }
-  const dec = _fariUtf8DecodeStrict(b.slice(lo, hi));
+  const r = _fariRange(sIdx, eIdx, b.length, "byte_slice");
+  if (r === null) return _fariInverted(sIdx, eIdx, mode, errVal, "byte_slice");
+  const dec = _fariUtf8DecodeStrict(b.slice(r[0], r[1]));
   if (dec === null) {
     if (mode === "result") return _fariErr(errVal);
     _fariFail("F5-UTF8", "byte_slice does not fall on valid UTF-8 boundary");
   }
-  return mode === "result" ? _fariOk(dec) : dec;
+  return _fariBounded(dec, r[1] - r[0], outMin, outMax, mode, errVal, "byte_slice");
 }
-function _fariStrScalarSlice(s, sIdx, eIdx, outMax, mode, errVal) {
+function _fariStrScalarSlice(s, sIdx, eIdx, outMin, outMax, mode, errVal) {
   const sc = _fariScalars(s);
-  let lo = _fariIdx(sIdx, "scalar_slice"), hi = _fariIdx(eIdx, "scalar_slice");
-  if (lo < 0 || hi < lo) {
-    if (mode === "result") return _fariErr(errVal);
-    _fariFail("F5-BOUND", "scalar_slice inverted range [" + lo + ":" + hi + "]");
-  }
-  if (lo > sc.length) lo = sc.length;
-  if (hi > sc.length) hi = sc.length;
-  const sub = String.fromCodePoint(...sc.slice(lo, hi));
-  if (outMax > 0 && _fariUtf8Encode(sub).length > outMax) {
-    if (mode === "result") return _fariErr(errVal);
-    _fariFail("F5-BOUND", "scalar_slice exceeds max UTF-8 bytes " + outMax);
-  }
-  return mode === "result" ? _fariOk(sub) : sub;
+  const r = _fariRange(sIdx, eIdx, sc.length, "scalar_slice");
+  if (r === null) return _fariInverted(sIdx, eIdx, mode, errVal, "scalar_slice");
+  const sub = String.fromCodePoint(...sc.slice(r[0], r[1]));
+  return _fariBounded(sub, _fariUtf8Encode(sub).length, outMin, outMax, mode, errVal, "scalar_slice");
 }
 function _fariIsTrimSpace(c) {
   return (c >= 0x09 && c <= 0x0d) || c === 0x20 || c === 0x85 || c === 0xa0 ||
@@ -1135,27 +1127,18 @@ function _fariStrSplit(s, sep, maxSeq, maxElemBytes, mode, errVal) {
   }
   return mode === "result" ? _fariOk(parts) : parts;
 }
-function _fariStrJoin(seq, sep, outMax, mode, errVal) {
+function _fariStrJoin(seq, sep, outMin, outMax, mode, errVal) {
   const joined = seq.join(sep);
-  if (outMax > 0 && _fariUtf8Encode(joined).length > outMax) {
-    if (mode === "result") return _fariErr(errVal);
-    _fariFail("F5-BOUND", "str_join exceeds max bytes " + outMax);
-  }
-  return mode === "result" ? _fariOk(joined) : joined;
+  return _fariBounded(joined, _fariUtf8Encode(joined).length, outMin, outMax, mode, errVal, "str_join");
 }
-function _fariStrConcat(a, b, outMax, mode, errVal) {
+function _fariStrConcat(a, b, outMin, outMax, mode, errVal) {
   const cat = a + b;
-  if (outMax > 0 && _fariUtf8Encode(cat).length > outMax) {
-    if (mode === "result") return _fariErr(errVal);
-    _fariFail("F5-BOUND", "str_concat exceeds max bytes " + outMax);
-  }
-  return mode === "result" ? _fariOk(cat) : cat;
+  return _fariBounded(cat, _fariUtf8Encode(cat).length, outMin, outMax, mode, errVal, "str_concat");
 }
-function _fariStrFromBytes(bytes, outMax, errVal) {
+function _fariStrFromBytes(bytes, outMin, outMax, errVal) {
   const s = _fariUtf8DecodeStrict(bytes);
   if (s === null) return _fariErr(errVal);
-  if (outMax > 0 && bytes.length > outMax) return _fariErr(errVal);
-  return _fariOk(s);
+  return _fariBounded(s, bytes.length, outMin, outMax, "result", errVal, "str_from_bytes");
 }
 function _fariBytesAt(b, idx, mode, errVal) {
   const i = _fariIdx(idx, "bytes_at");
@@ -1165,41 +1148,23 @@ function _fariBytesAt(b, idx, mode, errVal) {
   if (!ok) _fariFail("F5-BOUND", "bytes_at out of bounds: " + i);
   return b[i];
 }
-function _fariBytesSlice(b, sIdx, eIdx, outMax, mode, errVal) {
-  let lo = _fariIdx(sIdx, "bytes_slice"), hi = _fariIdx(eIdx, "bytes_slice");
-  if (lo < 0 || hi < lo) {
-    if (mode === "result") return _fariErr(errVal);
-    _fariFail("F5-BOUND", "bytes_slice inverted range");
-  }
-  if (lo > b.length) lo = b.length;
-  if (hi > b.length) hi = b.length;
-  if (outMax > 0 && hi - lo > outMax) {
-    if (mode === "result") return _fariErr(errVal);
-    _fariFail("F5-BOUND", "bytes_slice exceeds max bytes " + outMax);
-  }
-  const out = b.slice(lo, hi);
-  return mode === "result" ? _fariOk(out) : out;
+function _fariBytesSlice(b, sIdx, eIdx, outMin, outMax, mode, errVal) {
+  const r = _fariRange(sIdx, eIdx, b.length, "bytes_slice");
+  if (r === null) return _fariInverted(sIdx, eIdx, mode, errVal, "bytes_slice");
+  return _fariBounded(b.slice(r[0], r[1]), r[1] - r[0], outMin, outMax, mode, errVal, "bytes_slice");
 }
-function _fariBytesConcat(a, b, outMax, mode, errVal) {
-  if (outMax > 0 && a.length + b.length > outMax) {
-    if (mode === "result") return _fariErr(errVal);
-    _fariFail("F5-BOUND", "bytes_concat exceeds max bytes");
-  }
+function _fariBytesConcat(a, b, outMin, outMax, mode, errVal) {
   const out = new Uint8Array(a.length + b.length);
   out.set(a, 0);
   out.set(b, a.length);
-  return mode === "result" ? _fariOk(out) : out;
+  return _fariBounded(out, out.length, outMin, outMax, mode, errVal, "bytes_concat");
 }
-function _fariBytesHexEncode(b, outMax, mode, errVal) {
+function _fariBytesHexEncode(b, outMin, outMax, mode, errVal) {
   let hex = "";
   for (let i = 0; i < b.length; i++) hex += b[i].toString(16).padStart(2, "0");
-  if (outMax > 0 && hex.length > outMax) {
-    if (mode === "result") return _fariErr(errVal);
-    _fariFail("F5-BOUND", "bytes_hex_encode exceeds max bytes");
-  }
-  return mode === "result" ? _fariOk(hex) : hex;
+  return _fariBounded(hex, hex.length, outMin, outMax, mode, errVal, "bytes_hex_encode");
 }
-function _fariBytesHexDecode(s, outMax, errVal) {
+function _fariBytesHexDecode(s, outMin, outMax, errVal) {
   if (typeof s !== "string" || s.length % 2 !== 0) return _fariErr(errVal);
   const out = new Uint8Array(s.length / 2);
   for (let i = 0; i < out.length; i++) {
@@ -1207,8 +1172,7 @@ function _fariBytesHexDecode(s, outMax, errVal) {
     if (!/^[0-9a-fA-F]{2}$/.test(chunk)) return _fariErr(errVal);
     out[i] = parseInt(chunk, 16);
   }
-  if (outMax > 0 && out.length > outMax) return _fariErr(errVal);
-  return _fariOk(out);
+  return _fariBounded(out, out.length, outMin, outMax, "result", errVal, "bytes_hex_decode");
 }
 
 // --- Bounded Regex helpers ---
@@ -1725,7 +1689,7 @@ function _fariToJsonPlain(val, schema) {
     case "Timestamp": case "Duration":
       return _fariJsonRawToken(val.value.toString());
     case "Bytes":
-      return _fariBytesHexEncode(val, 0, "plain", null);
+      return _fariBytesHexEncode(val, 0, 0, "plain", null);
     case "Seq":
       return val.map((x) => _fariToJsonPlain(x, s.elem));
     case "Set": case "Queue":
@@ -1845,9 +1809,8 @@ function _fariDecodeJsonAst(ast, schema) {
     }
     case "Bytes": {
       if (ast.kind !== "string") throw "expected JSON hex string for Bytes";
-      const res = _fariBytesHexDecode(ast.value, s.max, "hex");
+      const res = _fariBytesHexDecode(ast.value, s.min, s.max, "hex");
       if (!res.ok) throw "invalid hex bytes";
-      if (res.value.length < s.min) throw "bytes shorter than min";
       return res.value;
     }
     case "Fixed": {
@@ -2257,11 +2220,11 @@ function _fariValidate(schema, val, path) {
 const _FARI_MAX_LOOP_STEPS = 65536n;
 const _FARI_MAX_ALLOC_BYTES = 8388608n;
 
-const _FARI_SCH_0 = {"kind":"Int32"};
-const _FARI_SCH_1 = {"kind":"Float64","nan":"canonical","inf":"reject","rounding":"half_even"};
-const _FARI_SCH_2 = {"kind":"Utf8","min":0,"max":32};
-const _FARI_SCH_3 = {"kind":"Utf8","min":0,"max":16};
-const _FARI_SCH_4 = {"kind":"Bool"};
+const _FARI_SCH_0 = {"kind":"Utf8","min":0,"max":32};
+const _FARI_SCH_1 = {"kind":"Utf8","min":0,"max":16};
+const _FARI_SCH_2 = {"kind":"Bool"};
+const _FARI_SCH_3 = {"kind":"Float64","nan":"canonical","inf":"reject","rounding":"half_even"};
+const _FARI_SCH_4 = {"kind":"Int32"};
 
 const _FARI_TYPES = Object.create(null);
 
@@ -2297,12 +2260,12 @@ function round_pos_i32(x) {
 }
 
 function normalize_subtab(clean) {
-  clean = _fariValidate(_FARI_SCH_2, clean, "clean");
+  clean = _fariValidate(_FARI_SCH_0, clean, "clean");
   const _fari_ms_8 = clean;
   let _fari_mr_9 = undefined;
   let _fari_mmatched_10 = false;
   if (!_fari_mmatched_10) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_8, "overview")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_8, "overview")) {
       if (true) {
         _fari_mmatched_10 = true;
         _fari_mr_9 = "overview";
@@ -2310,7 +2273,7 @@ function normalize_subtab(clean) {
     }
   }
   if (!_fari_mmatched_10) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_8, "board")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_8, "board")) {
       if (true) {
         _fari_mmatched_10 = true;
         _fari_mr_9 = "board";
@@ -2318,7 +2281,7 @@ function normalize_subtab(clean) {
     }
   }
   if (!_fari_mmatched_10) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_8, "members")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_8, "members")) {
       if (true) {
         _fari_mmatched_10 = true;
         _fari_mr_9 = "members";
@@ -2326,7 +2289,7 @@ function normalize_subtab(clean) {
     }
   }
   if (!_fari_mmatched_10) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_8, "proofs")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_8, "proofs")) {
       if (true) {
         _fari_mmatched_10 = true;
         _fari_mr_9 = "proofs";
@@ -2334,7 +2297,7 @@ function normalize_subtab(clean) {
     }
   }
   if (!_fari_mmatched_10) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_8, "blackboard")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_8, "blackboard")) {
       if (true) {
         _fari_mmatched_10 = true;
         _fari_mr_9 = "blackboard";
@@ -2354,12 +2317,12 @@ function normalize_subtab(clean) {
 }
 
 function normalize_board_kind(clean) {
-  clean = _fariValidate(_FARI_SCH_2, clean, "clean");
+  clean = _fariValidate(_FARI_SCH_0, clean, "clean");
   const _fari_ms_11 = clean;
   let _fari_mr_12 = undefined;
   let _fari_mmatched_13 = false;
   if (!_fari_mmatched_13) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_11, "all")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_11, "all")) {
       if (true) {
         _fari_mmatched_13 = true;
         _fari_mr_12 = "all";
@@ -2367,7 +2330,7 @@ function normalize_board_kind(clean) {
     }
   }
   if (!_fari_mmatched_13) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_11, "commitment")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_11, "commitment")) {
       if (true) {
         _fari_mmatched_13 = true;
         _fari_mr_12 = "commitment";
@@ -2375,7 +2338,7 @@ function normalize_board_kind(clean) {
     }
   }
   if (!_fari_mmatched_13) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_11, "chat")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_11, "chat")) {
       if (true) {
         _fari_mmatched_13 = true;
         _fari_mr_12 = "chat";
@@ -2395,12 +2358,12 @@ function normalize_board_kind(clean) {
 }
 
 function normalize_bb_kind(clean) {
-  clean = _fariValidate(_FARI_SCH_2, clean, "clean");
+  clean = _fariValidate(_FARI_SCH_0, clean, "clean");
   const _fari_ms_14 = clean;
   let _fari_mr_15 = undefined;
   let _fari_mmatched_16 = false;
   if (!_fari_mmatched_16) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_14, "contract")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_14, "contract")) {
       if (true) {
         _fari_mmatched_16 = true;
         _fari_mr_15 = "contract";
@@ -2408,7 +2371,7 @@ function normalize_bb_kind(clean) {
     }
   }
   if (!_fari_mmatched_16) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_14, "hazard")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_14, "hazard")) {
       if (true) {
         _fari_mmatched_16 = true;
         _fari_mr_15 = "hazard";
@@ -2416,7 +2379,7 @@ function normalize_bb_kind(clean) {
     }
   }
   if (!_fari_mmatched_16) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_14, "finding")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_14, "finding")) {
       if (true) {
         _fari_mmatched_16 = true;
         _fari_mr_15 = "finding";
@@ -2424,7 +2387,7 @@ function normalize_bb_kind(clean) {
     }
   }
   if (!_fari_mmatched_16) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_14, "interface_reservation")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_14, "interface_reservation")) {
       if (true) {
         _fari_mmatched_16 = true;
         _fari_mr_15 = "interface_reservation";
@@ -2444,12 +2407,12 @@ function normalize_bb_kind(clean) {
 }
 
 function normalize_switcher_filter(clean) {
-  clean = _fariValidate(_FARI_SCH_2, clean, "clean");
+  clean = _fariValidate(_FARI_SCH_0, clean, "clean");
   const _fari_ms_17 = clean;
   let _fari_mr_18 = undefined;
   let _fari_mmatched_19 = false;
   if (!_fari_mmatched_19) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_17, "all")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_17, "all")) {
       if (true) {
         _fari_mmatched_19 = true;
         _fari_mr_18 = "all";
@@ -2457,7 +2420,7 @@ function normalize_switcher_filter(clean) {
     }
   }
   if (!_fari_mmatched_19) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_17, "local")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_17, "local")) {
       if (true) {
         _fari_mmatched_19 = true;
         _fari_mr_18 = "local";
@@ -2465,7 +2428,7 @@ function normalize_switcher_filter(clean) {
     }
   }
   if (!_fari_mmatched_19) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_17, "issues")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_17, "issues")) {
       if (true) {
         _fari_mmatched_19 = true;
         _fari_mr_18 = "issues";
@@ -2473,7 +2436,7 @@ function normalize_switcher_filter(clean) {
     }
   }
   if (!_fari_mmatched_19) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_17, "done")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_17, "done")) {
       if (true) {
         _fari_mmatched_19 = true;
         _fari_mr_18 = "done";
@@ -2481,7 +2444,7 @@ function normalize_switcher_filter(clean) {
     }
   }
   if (!_fari_mmatched_19) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_17, "archived")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_17, "archived")) {
       if (true) {
         _fari_mmatched_19 = true;
         _fari_mr_18 = "archived";
@@ -2501,10 +2464,10 @@ function normalize_switcher_filter(clean) {
 }
 
 function normalize_graph_scope(clean) {
-  clean = _fariValidate(_FARI_SCH_2, clean, "clean");
+  clean = _fariValidate(_FARI_SCH_0, clean, "clean");
   const _fari_op_20 = clean;
   let _fari_if_21;
-  if (_fariEqTyped(_FARI_SCH_2, _fari_op_20, "workspace")) {
+  if (_fariEqTyped(_FARI_SCH_0, _fari_op_20, "workspace")) {
     _fari_if_21 = "workspace";
   } else {
     _fari_if_21 = "swarm";
@@ -2513,10 +2476,10 @@ function normalize_graph_scope(clean) {
 }
 
 function normalize_ws_graph_layout(clean) {
-  clean = _fariValidate(_FARI_SCH_2, clean, "clean");
+  clean = _fariValidate(_FARI_SCH_0, clean, "clean");
   const _fari_op_22 = clean;
   let _fari_if_23;
-  if (_fariEqTyped(_FARI_SCH_2, _fari_op_22, "metro")) {
+  if (_fariEqTyped(_FARI_SCH_0, _fari_op_22, "metro")) {
     _fari_if_23 = "metro";
   } else {
     _fari_if_23 = "portals";
@@ -2525,12 +2488,12 @@ function normalize_ws_graph_layout(clean) {
 }
 
 function normalize_model_icon_pack(clean) {
-  clean = _fariValidate(_FARI_SCH_2, clean, "clean");
+  clean = _fariValidate(_FARI_SCH_0, clean, "clean");
   const _fari_ms_24 = clean;
   let _fari_mr_25 = undefined;
   let _fari_mmatched_26 = false;
   if (!_fari_mmatched_26) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_24, "elements")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_24, "elements")) {
       if (true) {
         _fari_mmatched_26 = true;
         _fari_mr_25 = "elements";
@@ -2538,7 +2501,7 @@ function normalize_model_icon_pack(clean) {
     }
   }
   if (!_fari_mmatched_26) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_24, "physics")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_24, "physics")) {
       if (true) {
         _fari_mmatched_26 = true;
         _fari_mr_25 = "physics";
@@ -2546,7 +2509,7 @@ function normalize_model_icon_pack(clean) {
     }
   }
   if (!_fari_mmatched_26) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_24, "text")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_24, "text")) {
       if (true) {
         _fari_mmatched_26 = true;
         _fari_mr_25 = "text";
@@ -2557,7 +2520,7 @@ function normalize_model_icon_pack(clean) {
     if (true) {
       if (true) {
         _fari_mmatched_26 = true;
-        _fari_mr_25 = "elements";
+        _fari_mr_25 = "physics";
       }
     }
   }
@@ -2566,12 +2529,12 @@ function normalize_model_icon_pack(clean) {
 }
 
 function normalize_mesh_placement_policy(clean) {
-  clean = _fariValidate(_FARI_SCH_2, clean, "clean");
+  clean = _fariValidate(_FARI_SCH_0, clean, "clean");
   const _fari_ms_27 = clean;
   let _fari_mr_28 = undefined;
   let _fari_mmatched_29 = false;
   if (!_fari_mmatched_29) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_27, "auto_resource")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_27, "auto_resource")) {
       if (true) {
         _fari_mmatched_29 = true;
         _fari_mr_28 = "auto_resource";
@@ -2579,7 +2542,7 @@ function normalize_mesh_placement_policy(clean) {
     }
   }
   if (!_fari_mmatched_29) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_27, "prefer_mesh")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_27, "prefer_mesh")) {
       if (true) {
         _fari_mmatched_29 = true;
         _fari_mr_28 = "prefer_mesh";
@@ -2587,7 +2550,7 @@ function normalize_mesh_placement_policy(clean) {
     }
   }
   if (!_fari_mmatched_29) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_27, "local_only")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_27, "local_only")) {
       if (true) {
         _fari_mmatched_29 = true;
         _fari_mr_28 = "local_only";
@@ -2595,7 +2558,7 @@ function normalize_mesh_placement_policy(clean) {
     }
   }
   if (!_fari_mmatched_29) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_27, "mesh_only")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_27, "mesh_only")) {
       if (true) {
         _fari_mmatched_29 = true;
         _fari_mr_28 = "mesh_only";
@@ -2615,12 +2578,12 @@ function normalize_mesh_placement_policy(clean) {
 }
 
 function effective_mesh_placement_policy(clean) {
-  clean = _fariValidate(_FARI_SCH_2, clean, "clean");
+  clean = _fariValidate(_FARI_SCH_0, clean, "clean");
   const _fari_call_30 = normalize_mesh_placement_policy(clean);
   const norm = _fari_call_30;
   const _fari_op_31 = norm;
   let _fari_if_32;
-  if (_fariEqTyped(_FARI_SCH_3, _fari_op_31, "")) {
+  if (_fariEqTyped(_FARI_SCH_1, _fari_op_31, "")) {
     _fari_if_32 = "auto_resource";
   } else {
     _fari_if_32 = norm;
@@ -2629,10 +2592,10 @@ function effective_mesh_placement_policy(clean) {
 }
 
 function normalize_graph_orientation(upper) {
-  upper = _fariValidate(_FARI_SCH_3, upper, "upper");
+  upper = _fariValidate(_FARI_SCH_1, upper, "upper");
   const _fari_op_33 = upper;
   let _fari_if_34;
-  if (_fariEqTyped(_FARI_SCH_3, _fari_op_33, "LR")) {
+  if (_fariEqTyped(_FARI_SCH_1, _fari_op_33, "LR")) {
     _fari_if_34 = "LR";
   } else {
     _fari_if_34 = "TD";
@@ -2641,12 +2604,12 @@ function normalize_graph_orientation(upper) {
 }
 
 function normalize_progress_style(clean) {
-  clean = _fariValidate(_FARI_SCH_2, clean, "clean");
+  clean = _fariValidate(_FARI_SCH_0, clean, "clean");
   const _fari_ms_35 = clean;
   let _fari_mr_36 = undefined;
   let _fari_mmatched_37 = false;
   if (!_fari_mmatched_37) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_35, "studio")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_35, "studio")) {
       if (true) {
         _fari_mmatched_37 = true;
         _fari_mr_36 = "studio";
@@ -2654,7 +2617,7 @@ function normalize_progress_style(clean) {
     }
   }
   if (!_fari_mmatched_37) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_35, "breakout")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_35, "breakout")) {
       if (true) {
         _fari_mmatched_37 = true;
         _fari_mr_36 = "breakout";
@@ -2662,7 +2625,7 @@ function normalize_progress_style(clean) {
     }
   }
   if (!_fari_mmatched_37) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_35, "pulse")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_35, "pulse")) {
       if (true) {
         _fari_mmatched_37 = true;
         _fari_mr_36 = "pulse";
@@ -2670,7 +2633,7 @@ function normalize_progress_style(clean) {
     }
   }
   if (!_fari_mmatched_37) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_35, "equalizer")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_35, "equalizer")) {
       if (true) {
         _fari_mmatched_37 = true;
         _fari_mr_36 = "equalizer";
@@ -2678,7 +2641,7 @@ function normalize_progress_style(clean) {
     }
   }
   if (!_fari_mmatched_37) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_35, "hatch")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_35, "hatch")) {
       if (true) {
         _fari_mmatched_37 = true;
         _fari_mr_36 = "hatch";
@@ -2686,7 +2649,7 @@ function normalize_progress_style(clean) {
     }
   }
   if (!_fari_mmatched_37) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_35, "charge")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_35, "charge")) {
       if (true) {
         _fari_mmatched_37 = true;
         _fari_mr_36 = "charge";
@@ -2706,12 +2669,12 @@ function normalize_progress_style(clean) {
 }
 
 function normalize_graph_bg_theme(clean) {
-  clean = _fariValidate(_FARI_SCH_2, clean, "clean");
+  clean = _fariValidate(_FARI_SCH_0, clean, "clean");
   const _fari_ms_38 = clean;
   let _fari_mr_39 = undefined;
   let _fari_mmatched_40 = false;
   if (!_fari_mmatched_40) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_38, "kr")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_38, "kr")) {
       if (true) {
         _fari_mmatched_40 = true;
         _fari_mr_39 = "krypton";
@@ -2719,7 +2682,7 @@ function normalize_graph_bg_theme(clean) {
     }
   }
   if (!_fari_mmatched_40) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_38, "krypton")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_38, "krypton")) {
       if (true) {
         _fari_mmatched_40 = true;
         _fari_mr_39 = "krypton";
@@ -2727,7 +2690,7 @@ function normalize_graph_bg_theme(clean) {
     }
   }
   if (!_fari_mmatched_40) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_38, "h")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_38, "h")) {
       if (true) {
         _fari_mmatched_40 = true;
         _fari_mr_39 = "hydrogen";
@@ -2735,7 +2698,7 @@ function normalize_graph_bg_theme(clean) {
     }
   }
   if (!_fari_mmatched_40) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_38, "hydrogen")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_38, "hydrogen")) {
       if (true) {
         _fari_mmatched_40 = true;
         _fari_mr_39 = "hydrogen";
@@ -2743,7 +2706,7 @@ function normalize_graph_bg_theme(clean) {
     }
   }
   if (!_fari_mmatched_40) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_38, "he")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_38, "he")) {
       if (true) {
         _fari_mmatched_40 = true;
         _fari_mr_39 = "helium";
@@ -2751,7 +2714,7 @@ function normalize_graph_bg_theme(clean) {
     }
   }
   if (!_fari_mmatched_40) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_38, "helium")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_38, "helium")) {
       if (true) {
         _fari_mmatched_40 = true;
         _fari_mr_39 = "helium";
@@ -2759,7 +2722,7 @@ function normalize_graph_bg_theme(clean) {
     }
   }
   if (!_fari_mmatched_40) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_38, "ne")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_38, "ne")) {
       if (true) {
         _fari_mmatched_40 = true;
         _fari_mr_39 = "neon";
@@ -2767,7 +2730,7 @@ function normalize_graph_bg_theme(clean) {
     }
   }
   if (!_fari_mmatched_40) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_38, "neon")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_38, "neon")) {
       if (true) {
         _fari_mmatched_40 = true;
         _fari_mr_39 = "neon";
@@ -2775,7 +2738,7 @@ function normalize_graph_bg_theme(clean) {
     }
   }
   if (!_fari_mmatched_40) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_38, "ti")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_38, "ti")) {
       if (true) {
         _fari_mmatched_40 = true;
         _fari_mr_39 = "titanium";
@@ -2783,7 +2746,7 @@ function normalize_graph_bg_theme(clean) {
     }
   }
   if (!_fari_mmatched_40) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_38, "titanium")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_38, "titanium")) {
       if (true) {
         _fari_mmatched_40 = true;
         _fari_mr_39 = "titanium";
@@ -2791,7 +2754,7 @@ function normalize_graph_bg_theme(clean) {
     }
   }
   if (!_fari_mmatched_40) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_38, "ar")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_38, "ar")) {
       if (true) {
         _fari_mmatched_40 = true;
         _fari_mr_39 = "argon";
@@ -2799,7 +2762,7 @@ function normalize_graph_bg_theme(clean) {
     }
   }
   if (!_fari_mmatched_40) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_38, "argon")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_38, "argon")) {
       if (true) {
         _fari_mmatched_40 = true;
         _fari_mr_39 = "argon";
@@ -2807,7 +2770,7 @@ function normalize_graph_bg_theme(clean) {
     }
   }
   if (!_fari_mmatched_40) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_38, "off")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_38, "off")) {
       if (true) {
         _fari_mmatched_40 = true;
         _fari_mr_39 = "off";
@@ -2815,7 +2778,7 @@ function normalize_graph_bg_theme(clean) {
     }
   }
   if (!_fari_mmatched_40) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_38, "static")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_38, "static")) {
       if (true) {
         _fari_mmatched_40 = true;
         _fari_mr_39 = "off";
@@ -2823,7 +2786,7 @@ function normalize_graph_bg_theme(clean) {
     }
   }
   if (!_fari_mmatched_40) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_38, "none")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_38, "none")) {
       if (true) {
         _fari_mmatched_40 = true;
         _fari_mr_39 = "off";
@@ -2834,7 +2797,7 @@ function normalize_graph_bg_theme(clean) {
     if (true) {
       if (true) {
         _fari_mmatched_40 = true;
-        _fari_mr_39 = "krypton";
+        _fari_mr_39 = "titanium";
       }
     }
   }
@@ -2843,12 +2806,12 @@ function normalize_graph_bg_theme(clean) {
 }
 
 function normalize_graph_bg_texture(clean) {
-  clean = _fariValidate(_FARI_SCH_2, clean, "clean");
+  clean = _fariValidate(_FARI_SCH_0, clean, "clean");
   const _fari_ms_41 = clean;
   let _fari_mr_42 = undefined;
   let _fari_mmatched_43 = false;
   if (!_fari_mmatched_43) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_41, "strokes")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_41, "strokes")) {
       if (true) {
         _fari_mmatched_43 = true;
         _fari_mr_42 = "strokes";
@@ -2856,7 +2819,7 @@ function normalize_graph_bg_texture(clean) {
     }
   }
   if (!_fari_mmatched_43) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_41, "default")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_41, "default")) {
       if (true) {
         _fari_mmatched_43 = true;
         _fari_mr_42 = "strokes";
@@ -2864,7 +2827,7 @@ function normalize_graph_bg_texture(clean) {
     }
   }
   if (!_fari_mmatched_43) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_41, "flow")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_41, "flow")) {
       if (true) {
         _fari_mmatched_43 = true;
         _fari_mr_42 = "strokes";
@@ -2872,7 +2835,7 @@ function normalize_graph_bg_texture(clean) {
     }
   }
   if (!_fari_mmatched_43) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_41, "ascii")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_41, "ascii")) {
       if (true) {
         _fari_mmatched_43 = true;
         _fari_mr_42 = "ascii";
@@ -2880,7 +2843,7 @@ function normalize_graph_bg_texture(clean) {
     }
   }
   if (!_fari_mmatched_43) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_41, "braille")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_41, "braille")) {
       if (true) {
         _fari_mmatched_43 = true;
         _fari_mr_42 = "braille";
@@ -2888,7 +2851,7 @@ function normalize_graph_bg_texture(clean) {
     }
   }
   if (!_fari_mmatched_43) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_41, "hex")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_41, "hex")) {
       if (true) {
         _fari_mmatched_43 = true;
         _fari_mr_42 = "hex";
@@ -2896,7 +2859,7 @@ function normalize_graph_bg_texture(clean) {
     }
   }
   if (!_fari_mmatched_43) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_41, "binary")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_41, "binary")) {
       if (true) {
         _fari_mmatched_43 = true;
         _fari_mr_42 = "hex";
@@ -2904,7 +2867,7 @@ function normalize_graph_bg_texture(clean) {
     }
   }
   if (!_fari_mmatched_43) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_41, "katakana")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_41, "katakana")) {
       if (true) {
         _fari_mmatched_43 = true;
         _fari_mr_42 = "katakana";
@@ -2912,7 +2875,7 @@ function normalize_graph_bg_texture(clean) {
     }
   }
   if (!_fari_mmatched_43) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_41, "matrix")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_41, "matrix")) {
       if (true) {
         _fari_mmatched_43 = true;
         _fari_mr_42 = "katakana";
@@ -2920,7 +2883,7 @@ function normalize_graph_bg_texture(clean) {
     }
   }
   if (!_fari_mmatched_43) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_41, "circuit")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_41, "circuit")) {
       if (true) {
         _fari_mmatched_43 = true;
         _fari_mr_42 = "circuit";
@@ -2928,7 +2891,7 @@ function normalize_graph_bg_texture(clean) {
     }
   }
   if (!_fari_mmatched_43) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_41, "halftone")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_41, "halftone")) {
       if (true) {
         _fari_mmatched_43 = true;
         _fari_mr_42 = "halftone";
@@ -2936,7 +2899,7 @@ function normalize_graph_bg_texture(clean) {
     }
   }
   if (!_fari_mmatched_43) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_41, "dots")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_41, "dots")) {
       if (true) {
         _fari_mmatched_43 = true;
         _fari_mr_42 = "halftone";
@@ -2944,7 +2907,7 @@ function normalize_graph_bg_texture(clean) {
     }
   }
   if (!_fari_mmatched_43) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_41, "blocks")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_41, "blocks")) {
       if (true) {
         _fari_mmatched_43 = true;
         _fari_mr_42 = "blocks";
@@ -2952,7 +2915,7 @@ function normalize_graph_bg_texture(clean) {
     }
   }
   if (!_fari_mmatched_43) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_41, "runes")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_41, "runes")) {
       if (true) {
         _fari_mmatched_43 = true;
         _fari_mr_42 = "runes";
@@ -2960,7 +2923,7 @@ function normalize_graph_bg_texture(clean) {
     }
   }
   if (!_fari_mmatched_43) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_41, "topo")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_41, "topo")) {
       if (true) {
         _fari_mmatched_43 = true;
         _fari_mr_42 = "topo";
@@ -2968,7 +2931,7 @@ function normalize_graph_bg_texture(clean) {
     }
   }
   if (!_fari_mmatched_43) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_41, "contour")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_41, "contour")) {
       if (true) {
         _fari_mmatched_43 = true;
         _fari_mr_42 = "topo";
@@ -2976,7 +2939,7 @@ function normalize_graph_bg_texture(clean) {
     }
   }
   if (!_fari_mmatched_43) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_41, "contours")) {
+    if (_fariEqTyped(_FARI_SCH_0, _fari_ms_41, "contours")) {
       if (true) {
         _fari_mmatched_43 = true;
         _fari_mr_42 = "topo";
@@ -2987,7 +2950,7 @@ function normalize_graph_bg_texture(clean) {
     if (true) {
       if (true) {
         _fari_mmatched_43 = true;
-        _fari_mr_42 = "strokes";
+        _fari_mr_42 = "ascii";
       }
     }
   }
@@ -2995,51 +2958,100 @@ function normalize_graph_bg_texture(clean) {
   return _fari_mr_42;
 }
 
+function normalize_graph_state_pools(clean) {
+  clean = _fariValidate(_FARI_SCH_1, clean, "clean");
+  const _fari_ms_44 = clean;
+  let _fari_mr_45 = undefined;
+  let _fari_mmatched_46 = false;
+  if (!_fari_mmatched_46) {
+    if (_fariEqTyped(_FARI_SCH_1, _fari_ms_44, "false")) {
+      if (true) {
+        _fari_mmatched_46 = true;
+        _fari_mr_45 = false;
+      }
+    }
+  }
+  if (!_fari_mmatched_46) {
+    if (_fariEqTyped(_FARI_SCH_1, _fari_ms_44, "0")) {
+      if (true) {
+        _fari_mmatched_46 = true;
+        _fari_mr_45 = false;
+      }
+    }
+  }
+  if (!_fari_mmatched_46) {
+    if (_fariEqTyped(_FARI_SCH_1, _fari_ms_44, "off")) {
+      if (true) {
+        _fari_mmatched_46 = true;
+        _fari_mr_45 = false;
+      }
+    }
+  }
+  if (!_fari_mmatched_46) {
+    if (_fariEqTyped(_FARI_SCH_1, _fari_ms_44, "no")) {
+      if (true) {
+        _fari_mmatched_46 = true;
+        _fari_mr_45 = false;
+      }
+    }
+  }
+  if (!_fari_mmatched_46) {
+    if (true) {
+      if (true) {
+        _fari_mmatched_46 = true;
+        _fari_mr_45 = true;
+      }
+    }
+  }
+  if (!_fari_mmatched_46) _fariFail("F5-COVER", "non-exhaustive match at runtime");
+  return _fari_mr_45;
+}
+
 function normalize_plasma_brightness(has_val, n, finite) {
-  has_val = _fariValidate(_FARI_SCH_4, has_val, "has_val");
-  n = _fariValidate(_FARI_SCH_1, n, "n");
-  finite = _fariValidate(_FARI_SCH_4, finite, "finite");
-  let _fari_or_44 = true;
+  has_val = _fariValidate(_FARI_SCH_2, has_val, "has_val");
+  n = _fariValidate(_FARI_SCH_3, n, "n");
+  finite = _fariValidate(_FARI_SCH_2, finite, "finite");
+  let _fari_or_47 = true;
   if (!((!(has_val)))) {
-    _fari_or_44 = Boolean((!(finite)));
+    _fari_or_47 = Boolean((!(finite)));
   }
-  let _fari_or_45 = true;
-  if (!(_fari_or_44)) {
-    const _fari_op_46 = n;
-    _fari_or_45 = Boolean(_fariFloatRel("<=", _fari_op_46, _fariFloatGuard(0, "canonical", "reject"), "canonical"));
+  let _fari_or_48 = true;
+  if (!(_fari_or_47)) {
+    const _fari_op_49 = n;
+    _fari_or_48 = Boolean(_fariFloatRel("<=", _fari_op_49, _fariFloatGuard(0, "canonical", "reject"), "canonical"));
   }
-  if (_fari_or_45) {
+  if (_fari_or_48) {
     return 100;
   }
-  const _fari_call_47 = round_pos_i32(n);
-  const r = _fari_call_47;
-  const _fari_op_48 = r;
-  if ((_fariCmpTyped(_FARI_SCH_0, _fari_op_48, 20) < 0)) {
+  const _fari_call_50 = round_pos_i32(n);
+  const r = _fari_call_50;
+  const _fari_op_51 = r;
+  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_51, 20) < 0)) {
     return 20;
   }
-  const _fari_op_49 = r;
-  if ((_fariCmpTyped(_FARI_SCH_0, _fari_op_49, 200) > 0)) {
+  const _fari_op_52 = r;
+  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_52, 200) > 0)) {
     return 200;
   }
   return r;
 }
 
 function normalize_ui_scale(clean) {
-  clean = _fariValidate(_FARI_SCH_2, clean, "clean");
-  const _fari_op_50 = clean;
-  let _fari_or_51 = true;
-  if (!(_fariEqTyped(_FARI_SCH_2, _fari_op_50, "100"))) {
-    const _fari_op_52 = clean;
-    _fari_or_51 = Boolean(_fariEqTyped(_FARI_SCH_2, _fari_op_52, "125"));
-  }
-  let _fari_or_53 = true;
-  if (!(_fari_or_51)) {
-    const _fari_op_54 = clean;
-    _fari_or_53 = Boolean(_fariEqTyped(_FARI_SCH_2, _fari_op_54, "150"));
-  }
-  if (_fari_or_53) {
+  clean = _fariValidate(_FARI_SCH_0, clean, "clean");
+  const _fari_op_53 = clean;
+  let _fari_or_54 = true;
+  if (!(_fariEqTyped(_FARI_SCH_0, _fari_op_53, "100"))) {
     const _fari_op_55 = clean;
-    return _fariStrByteSlice(_fari_op_55, 0n, 16n, 16, "plain", null);
+    _fari_or_54 = Boolean(_fariEqTyped(_FARI_SCH_0, _fari_op_55, "125"));
+  }
+  let _fari_or_56 = true;
+  if (!(_fari_or_54)) {
+    const _fari_op_57 = clean;
+    _fari_or_56 = Boolean(_fariEqTyped(_FARI_SCH_0, _fari_op_57, "150"));
+  }
+  if (_fari_or_56) {
+    const _fari_op_58 = clean;
+    return _fariStrByteSlice(_fari_op_58, 0n, 16n, 0, 16, "plain", null);
   }
   return "auto";
 }
@@ -3059,6 +3071,7 @@ globalScope["__nectereStorePolicy"] = Object.freeze({
   normalize_progress_style,
   normalize_graph_bg_theme,
   normalize_graph_bg_texture,
+  normalize_graph_state_pools,
   normalize_plasma_brightness,
   normalize_ui_scale,
 });
@@ -3092,6 +3105,7 @@ globalScope["__nectereStorePolicy"] = Object.freeze({
   const MAX_REENTRANT_PASSES = 64;
 
   const GRAPH_BG_TEXTURE_STORAGE_KEY = 'nectere.graphBgTexture';
+  const GRAPH_STATE_POOLS_STORAGE_KEY = 'nectere.graphStatePools';
   const MIN_PLASMA_BRIGHTNESS = 20;
   const MAX_PLASMA_BRIGHTNESS = 200;
   const DEFAULT_PLASMA_BRIGHTNESS = 100;
@@ -3192,6 +3206,11 @@ globalScope["__nectereStorePolicy"] = Object.freeze({
   const normalizeProgressStyle = (style) => P.normalize_progress_style(_lo32(style));
   const normalizeGraphBgTheme = (theme) => P.normalize_graph_bg_theme(_lo32(theme));
   const normalizeGraphBgTexture = (texture) => P.normalize_graph_bg_texture(_lo32(texture));
+  function normalizeGraphStatePools(val) {
+    if (typeof val === 'boolean') return val;
+    if (val === 0) return false;
+    return P.normalize_graph_state_pools(_clampUtf8(String(val ?? '').trim().toLowerCase(), 16));
+  }
   function normalizePlasmaBrightness(val) {
     const has = val !== null && val !== undefined && val !== '';
     const n = Number(typeof val === 'string' ? val.trim().replace(/%$/, '') : val);
@@ -3571,6 +3590,7 @@ globalScope["__nectereStorePolicy"] = Object.freeze({
         progressStyle: normalizeProgressStyle(safeStorageGet('nectere.progressStyle')),
         graphBgTheme: normalizeGraphBgTheme(safeStorageGet('nectere.graphBgTheme')),
         graphBgTexture: normalizeGraphBgTexture(safeStorageGet(GRAPH_BG_TEXTURE_STORAGE_KEY)),
+        graphStatePools: normalizeGraphStatePools(safeStorageGet(GRAPH_STATE_POOLS_STORAGE_KEY)),
         plasmaBrightness: normalizePlasmaBrightness(safeStorageGet('nectere.plasmaBrightness')),
         uiScale: normalizeUIScale(safeStorageGet('nectere.uiScale')),
         epoch: 0,
@@ -4139,12 +4159,12 @@ globalScope["__nectereStorePolicy"] = Object.freeze({
     BOARD_MAX_ENTRIES, BOARD_MAX_ENTRIES_HARD, BLACKBOARD_MAX_ENTRIES,
     WS_EVENTS_MAX, MAX_REENTRANT_PASSES,
     VALID_SUBTABS, VALID_BOARD_KINDS, VALID_BB_KINDS, VALID_SWITCHER_FILTERS,
-    GRAPH_BG_TEXTURE_STORAGE_KEY,
+    GRAPH_BG_TEXTURE_STORAGE_KEY, GRAPH_STATE_POOLS_STORAGE_KEY,
     EMPTY_ARR, EMPTY_BOARD, EMPTY_BLACKBOARD, EMPTY_PROOFS, ZERO_SUBTAB_COUNTS,
     hasOwn, safeStorageSet, normalizeGraphScope, normalizeWsGraphLayout,
     normalizeModelIconPack, normalizeMeshPlacementPolicy, normalizeGraphOrientation,
     normalizeProgressStyle, normalizeGraphBgTheme, normalizeGraphBgTexture,
-    normalizePlasmaBrightness, normalizeUIScale,
+    normalizeGraphStatePools, normalizePlasmaBrightness, normalizeUIScale,
     shallowEqual, createSelector, swarmVersionKey, TYPES, actions, createInitialState,
     setApproxBytes, getApproxBytes, estimateObjectBytes, estimateCachedBytes,
     estimateSwarmBytes, estimateChildEntryBytes, estimateBoardEntryBytes,

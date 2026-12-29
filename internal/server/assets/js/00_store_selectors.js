@@ -6,7 +6,7 @@
   const isActionableAttnSel = (a) => (N.fmt?.isActionableAttention ? N.fmt.isActionableAttention(a) : Boolean(a && a.pending));
   const {
     EMPTY_ARR, EMPTY_BOARD, EMPTY_BLACKBOARD, EMPTY_PROOFS, ZERO_SUBTAB_COUNTS,
-    hasOwn, normalizeGraphBgTexture, shallowEqual, createSelector, swarmVersionKey, TYPES, actions, createStore,
+    hasOwn, normalizeGraphBgTexture, normalizeGraphStatePools, shallowEqual, createSelector, swarmVersionKey, TYPES, actions, createStore,
   } = N._storeInternals;
 
   function createSwarmMemo(computeFn, maxEntries = 4, extraKeyFn = null) {
@@ -351,6 +351,7 @@
   const selectPrefs = (state) => state.prefs;
   const selectEffectiveMeshPlacementPolicy = (state) => state.prefs.meshPlacementPolicy || 'auto_resource';
   const selectGraphBgTexture = (state) => normalizeGraphBgTexture(state?.prefs?.graphBgTexture);
+  const selectGraphStatePools = (state) => normalizeGraphStatePools(state?.prefs?.graphStatePools);
   const selectUI = (state) => state.ui;
   const selectGraphScope = (state) => state.ui.graphScope || 'swarm';
   const selectWsGraphLayout = (state) => state.ui.wsGraphLayout || 'portals';
@@ -606,6 +607,7 @@
     selectPrefs,
     selectEffectiveMeshPlacementPolicy,
     selectGraphBgTexture,
+    selectGraphStatePools,
     selectUI,
     selectGraphScope,
     selectWsGraphLayout,
@@ -828,7 +830,7 @@
       },
     });
 
-    const PREF_KEYS = ['modelIconPack', 'meshPlacementPolicy', 'graphOrientation', 'progressStyle', 'graphBgTheme', 'graphBgTexture', 'plasmaBrightness', 'uiScale'];
+    const PREF_KEYS = ['modelIconPack', 'meshPlacementPolicy', 'graphOrientation', 'progressStyle', 'graphBgTheme', 'graphBgTexture', 'graphStatePools', 'plasmaBrightness', 'uiScale'];
     const uiPrefsProxy = new Proxy({}, {
       get(_, prop) {
         if (typeof prop === 'symbol') return undefined;
