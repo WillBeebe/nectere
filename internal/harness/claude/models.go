@@ -713,24 +713,40 @@ func findClaudeCatalogModel(models []lsclient.ModelInfo, exactID, fallbackSubstr
 			return m, true
 		}
 	}
-	for _, m := range models {
-		if !m.Disabled && slices.ContainsFunc(m.AliasHints, func(h string) bool {
-			return strings.EqualFold(strings.TrimSpace(h), exactID)
-		}) {
-			return m, true
+	want1M := strings.Contains(strings.ToLower(fallbackSubstr), "[1m]") || strings.Contains(strings.ToLower(exactID), "[1m]")
+	pickNewest := func(match func(lsclient.ModelInfo) bool) (lsclient.ModelInfo, bool) {
+		var best lsclient.ModelInfo
+		found := false
+		for _, m := range models {
+			if m.Disabled || !match(m) {
+				continue
+			}
+			if !found || compareClaudeCatalogCand(m, best, want1M) > 0 {
+				best, found = m, true
+			}
 		}
+		return best, found
+	}
+	if m, ok := pickNewest(func(m lsclient.ModelInfo) bool {
+		return slices.ContainsFunc(m.AliasHints, func(h string) bool {
+			return strings.EqualFold(strings.TrimSpace(h), exactID)
+		})
+	}); ok {
+		return m, true
 	}
 	if fallbackSubstr != "" {
-		for _, m := range models {
-			if !m.Disabled && !strings.Contains(strings.ToLower(m.ModelEnum), "[1m]") &&
-				strings.Contains(strings.ToLower(m.ModelEnum), fallbackSubstr) {
+		if !want1M {
+			if m, ok := pickNewest(func(m lsclient.ModelInfo) bool {
+				low := strings.ToLower(m.ModelEnum)
+				return !strings.Contains(low, "[1m]") && strings.Contains(low, fallbackSubstr)
+			}); ok {
 				return m, true
 			}
 		}
-		for _, m := range models {
-			if !m.Disabled && strings.Contains(strings.ToLower(m.ModelEnum), fallbackSubstr) {
-				return m, true
-			}
+		if m, ok := pickNewest(func(m lsclient.ModelInfo) bool {
+			return strings.Contains(strings.ToLower(m.ModelEnum), fallbackSubstr)
+		}); ok {
+			return m, true
 		}
 	}
 	for _, m := range models {
@@ -744,4 +760,25 @@ func findClaudeCatalogModel(models []lsclient.ModelInfo, exactID, fallbackSubstr
 		}
 	}
 	return lsclient.ModelInfo{}, false
+}
+
+func compareClaudeCatalogCand(a, b lsclient.ModelInfo, want1M bool) int {
+	if c := harness.CompareModelVersions(a.ModelEnum+" "+a.Label, b.ModelEnum+" "+b.Label); c != 0 {
+		return c
+	}
+	a1M := strings.Contains(strings.ToLower(a.ModelEnum), "[1m]")
+	b1M := strings.Contains(strings.ToLower(b.ModelEnum), "[1m]")
+	if a1M != b1M {
+		if a1M == want1M {
+			return 1
+		}
+		return -1
+	}
+	if a.IsDefault != b.IsDefault {
+		if a.IsDefault {
+			return 1
+		}
+		return -1
+	}
+	return 0
 }

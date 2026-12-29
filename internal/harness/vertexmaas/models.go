@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/v2/internal/harness"
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 )
 
@@ -252,7 +253,15 @@ func (d *Driver) ResolveModel(ctx context.Context, query string) (lsclient.Resol
 		}
 	}
 
-	// Well-known aliases.
+	// Version-aware alias resolution for well-known model lines.
+	if m, ok := d.findNewestVertexAlias(low, models); ok {
+		return lsclient.ResolvedModel{
+			Enum:  m.ModelEnum,
+			Label: firstNonEmpty(m.Label, m.ModelEnum),
+		}, nil
+	}
+
+	// Well-known static alias fallbacks.
 	aliasMap := map[string][]string{
 		"grok":         {"xai/grok-4", "xai/grok-3-fast"},
 		"grok-fast":    {"xai/grok-3-fast"},
@@ -339,6 +348,44 @@ func (d *Driver) resolveAutoModel(low string, models []lsclient.ModelInfo) (lscl
 		}
 	}
 	return lsclient.ResolvedModel{}, fmt.Errorf("%w: no ZDR-compliant enabled model for %q", ErrZDRPolicyDenied, low)
+}
+
+func (d *Driver) findNewestVertexAlias(alias string, models []lsclient.ModelInfo) (lsclient.ModelInfo, bool) {
+	var match func(low string) bool
+	switch alias {
+	case "sonnet":
+		match = func(low string) bool { return strings.Contains(low, "sonnet") }
+	case "opus":
+		match = func(low string) bool { return strings.Contains(low, "opus") }
+	case "haiku":
+		match = func(low string) bool { return strings.Contains(low, "haiku") }
+	case "flash":
+		match = func(low string) bool {
+			return strings.Contains(low, "gemini") && strings.Contains(low, "flash") && !strings.Contains(low, "flash-lite")
+		}
+	case "pro":
+		match = func(low string) bool { return strings.Contains(low, "gemini") && strings.Contains(low, "pro") }
+	case "grok":
+		match = func(low string) bool { return strings.Contains(low, "grok") && !strings.Contains(low, "fast") }
+	case "grok-fast":
+		match = func(low string) bool { return strings.Contains(low, "grok") && strings.Contains(low, "fast") }
+	default:
+		return lsclient.ModelInfo{}, false
+	}
+	var best lsclient.ModelInfo
+	found := false
+	for _, m := range models {
+		if m.Disabled || ValidateModelForConfig(m.ModelEnum, d.cfg) != nil {
+			continue
+		}
+		if !match(strings.ToLower(m.ModelEnum)) {
+			continue
+		}
+		if !found || harness.CompareModelVersions(m.ModelEnum+" "+m.Label, best.ModelEnum+" "+best.Label) > 0 {
+			best, found = m, true
+		}
+	}
+	return best, found
 }
 
 func (d *Driver) effectiveDefaultModel() string {

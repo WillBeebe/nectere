@@ -7,11 +7,13 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/WillBeebe/nectere/v2/internal/codexmodel"
 	"github.com/WillBeebe/nectere/v2/internal/faritext"
 	"github.com/WillBeebe/nectere/v2/internal/harness"
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/internal/hostw5"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/placement"
 )
 
@@ -405,13 +407,11 @@ func isCodexModelIDWithProfile(s string, prof *compiledProfile) bool {
 	low := strings.ToLower(trimmed)
 	if strings.HasPrefix(low, "gpt-") ||
 		strings.HasPrefix(low, "codex-") ||
-		strings.HasPrefix(low, "o1-") ||
-		strings.HasPrefix(low, "o3-") ||
-		strings.HasPrefix(low, "o4-") {
+		hasOSeriesToken(low) {
 		return true
 	}
 	tok := tokenizeModelText(low)
-	return tok["gpt"] || tok["codex"] || tok["openai"] || tok["o1"] || tok["o3"] || tok["o4"]
+	return tok["gpt"] || tok["codex"] || tok["openai"]
 }
 
 func isCodexModelRef(enum, label, requested string) bool {
@@ -578,6 +578,9 @@ func InferCodexCheckpoint(label, enum, requested string) string {
 	case strings.Contains(joined, "gpt-4o"):
 		return "gpt-4o"
 	default:
+		if hasOSeriesToken(slug) && slug != "" {
+			return slug
+		}
 		return "openai"
 	}
 }
@@ -663,6 +666,36 @@ func inferCodexTargetTier(requestedTrim string, req CascadeRequest) string {
 	})
 }
 
+func codexCapabilityAffinity(m lsclient.ModelInfo) int {
+	s := strings.ToLower(strings.TrimSpace(m.ModelEnum + " " + m.Label))
+	if len(s) <= 512 && utf8.ValidString(s) {
+		if sc, err := hostw5.TryAppCodexCapabilityAffinity(s, m.IsDefault); err == nil {
+			return int(sc)
+		}
+	}
+	ver := parseModelVersion(s)
+	vb := modelVersionBonus(ver)
+	score := 0
+	switch {
+	case strings.Contains(s, "gpt-oss"):
+		score = 100000
+	case containsAny(s, "gpt-", "gpt "):
+		if ver.found {
+			score = 500000 + vb
+		} else {
+			score = 100000
+		}
+	case hasOSeriesToken(s) && ver.found:
+		score = 200000 + vb
+	default:
+		score = vb
+	}
+	if m.IsDefault {
+		score += 5
+	}
+	return score
+}
+
 func codexExtraCmp(models []lsclient.ModelInfo) func(a, b placement.ModelCandidate) int {
 	return func(a, b placement.ModelCandidate) int {
 		return codexmodel.Compare(models[a.Index], models[b.Index])
@@ -679,9 +712,10 @@ func buildCodexCandidates(eval *cascadeEvalContext, models []lsclient.ModelInfo,
 		avoidFn = func(m lsclient.ModelInfo) bool { return avoid[InferModelCheckpoint(m.Label, m.ModelEnum, "")] }
 	}
 	return buildHostCandidates(eval, models, hostCandidateSpec{
-		rankFn:  func(m lsclient.ModelInfo) int { return InferModelCostRank(m.Label, m.ModelEnum, "") },
-		avoidFn: avoidFn,
-		exclude: exclude,
+		rankFn:     func(m lsclient.ModelInfo) int { return InferModelCostRank(m.Label, m.ModelEnum, "") },
+		affinityFn: codexCapabilityAffinity,
+		avoidFn:    avoidFn,
+		exclude:    exclude,
 	})
 }
 

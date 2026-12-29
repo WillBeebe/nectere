@@ -335,8 +335,12 @@
     "claude-opus-5-5": {
       "aliases": [
         "anthropic/claude-opus-5-5",
+        "anthropic/claude-opus-5-6",
         "claude-5.5-opus",
-        "claude-opus-5.5"
+        "claude-5.6-opus",
+        "claude-opus-5-6",
+        "claude-opus-5.5",
+        "claude-opus-5.6"
       ],
       "sha256": "1b86d21dceb2ac68f06bbacb5c94b0ea5837f50e5d8c36a3ec947441964b033c",
       "source": "fari 2\n# Make the most consequential claim independently verifiable.\n\ndecision assignment\n    input role \"\"\n    input tier \"\"\n    input read_only false\n\n    match role | tier | read_only\n        \"implement\" | _          | true  -\u003e grant \"50\" because \"Identify the most consequential invariant without edits. Explain where to observe a violation and what check would confirm it.\"\n        \"implement\" | _          | _     -\u003e grant \"50\" because \"Isolate the point where a decision becomes final. Exercise success, rejection and an interrupted attempt before reporting completion.\"\n        \"review\"    | _          | _     -\u003e grant \"50\" because \"Derive the expected behavior from the original request. Check the submitted evidence independently and flag any unsupported conclusion.\"\n        \"plan\"      | _          | _     -\u003e grant \"50\" because \"Identify the high-impact dependency, assign an independent check and describe how to recover if it fails.\"\n        \"design\"    | _          | _     -\u003e grant \"50\" because \"Compare alternatives under the same adverse input. Show which guarantees depend on cooperation from another component.\"\n        \"research\"  | _          | _     -\u003e grant \"50\" because \"Look for primary evidence that could overturn the leading explanation. Report what is verified and what remains conditional.\"\n        _           | _          | _     -\u003e grant \"50\" because \"State the critical assumption and a way for an independent reviewer to challenge it.\"\n    end\nend\n",
@@ -488,8 +492,12 @@
     "claude-sonnet-5-5": {
       "aliases": [
         "anthropic/claude-sonnet-5-5",
+        "anthropic/claude-sonnet-5-6",
         "claude-5.5-sonnet",
-        "claude-sonnet-5.5"
+        "claude-5.6-sonnet",
+        "claude-sonnet-5-6",
+        "claude-sonnet-5.5",
+        "claude-sonnet-5.6"
       ],
       "sha256": "7d849d1fd80c92e67a6830f5d263254063d0345f487d1a4f9bc7e09c427f753d",
       "source": "fari 2\n# Make work at component boundaries independently testable.\n\ndecision assignment\n    input role \"\"\n    input tier \"\"\n    input read_only false\n\n    match role | tier | read_only\n        \"implement\" | _          | true  -\u003e grant \"50\" because \"Trace the boundary without edits. Identify a fixture both sides could use to verify the change.\"\n        \"implement\" | _          | _     -\u003e grant \"50\" because \"Use a shared example to align the two sides of the change. Run the local tests and one check through the caller.\"\n        \"review\"    | _          | _     -\u003e grant \"50\" because \"Compare the assumptions made on each side of the interface. Report a failing input and its downstream effect.\"\n        \"plan\"      | _          | _     -\u003e grant \"50\" because \"Assign each component an observable output. Specify the shared fixture that lets the owners verify integration.\"\n        \"design\"    | _          | _     -\u003e grant \"50\" because \"Define the boundary in terms of accepted input, returned state and visible errors. Illustrate a rejected request.\"\n        \"research\"  | _          | _     -\u003e grant \"50\" because \"Locate the production path and test doubles. Identify any difference that could hide a real failure.\"\n        _           | _          | _     -\u003e grant \"50\" because \"Provide a concrete handoff example that both sides can check.\"\n    end\nend\n",

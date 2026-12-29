@@ -52,6 +52,225 @@ export record F5ProviderInfoOut
     family: Utf8<0, 32>
 end
 
+export record F5ModelVersionOut
+    found: Bool
+    major: Int64
+    minor: Int64
+    has_minor: Bool
+end
+
+pure fn is_ascii_digit(b: UInt8) -> Bool
+    b >= 48u8 && b <= 57u8
+end
+
+pure fn is_ascii_lower(b: UInt8) -> Bool
+    b >= 97u8 && b <= 122u8
+end
+
+pure fn is_ver_sep(b: UInt8) -> Bool
+    b == 45u8 || b == 32u8 || b == 95u8 || b == 47u8 || b == 58u8 || b == 40u8 || b == 41u8 || b == 91u8 || b == 93u8 || b == 64u8 || b == 44u8 || b == 46u8
+end
+
+pure fn is_unit_letter(b: UInt8) -> Bool
+    b == 98u8 || b == 109u8 || b == 107u8 || b == 116u8 || b == 103u8 || b == 120u8
+end
+
+pure fn is_ver_prefix_letter(b: UInt8) -> Bool
+    b == 111u8 || b == 118u8 || b == 114u8
+end
+
+pure fn has_ver_left_boundary(low: Utf8<0, 512>, i: Int64) -> Bool
+    if i <= 0i64 then
+        return true
+    end
+    let prev: UInt8 = low.byte_at((i - 1i64) as UInt64).unwrap_or(0u8)
+    if is_ver_sep(prev) then
+        return true
+    end
+    if is_ver_prefix_letter(prev) then
+        if i == 1i64 then
+            return true
+        end
+        let prev2: UInt8 = low.byte_at((i - 2i64) as UInt64).unwrap_or(0u8)
+        return is_ver_sep(prev2)
+    end
+    false
+end
+
+pure fn has_o_series_token(low: Utf8<0, 512>) -> Bool
+    let n: Int64 = low.byte_len() as Int64
+    repeat max_iters 513 with i: Int64 = 0i64
+        if i >= n then
+            break false
+        end
+        let b: UInt8 = low.byte_at(i as UInt64).unwrap_or(0u8)
+        if b == 111u8 then
+            let left_ok: Bool = if i == 0i64 then true else is_ver_sep(low.byte_at((i - 1i64) as UInt64).unwrap_or(0u8)) end
+            if left_ok && i + 1i64 < n then
+                let d: UInt8 = low.byte_at((i + 1i64) as UInt64).unwrap_or(0u8)
+                if d >= 49u8 && d <= 57u8 then
+                    let mut j: Int64 = i + 2i64
+                    if j < n && is_ascii_digit(low.byte_at(j as UInt64).unwrap_or(0u8)) then
+                        j = j + 1i64
+                    end
+                    if j >= n || is_ver_sep(low.byte_at(j as UInt64).unwrap_or(0u8)) then
+                        return true
+                    end
+                end
+            end
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+end
+
+export pure fn app_parse_model_version(low: Utf8<0, 512>) -> F5ModelVersionOut
+    let n: Int64 = low.byte_len() as Int64
+    repeat max_iters 513 with i: Int64 = 0i64
+        if i >= n then
+            break F5ModelVersionOut { found: false, major: 0i64, minor: 0i64, has_minor: false }
+        end
+        let b: UInt8 = low.byte_at(i as UInt64).unwrap_or(0u8)
+        if !is_ascii_digit(b) || !has_ver_left_boundary(low, i) then
+            let ni: Int64 = i + 1i64
+            continue(ni)
+        end
+        let d1: Int64 = (b - 48u8) as Int64
+        let mut maj: Int64 = d1
+        let mut j: Int64 = i + 1i64
+        let mut too_long: Bool = false
+        if j < n && is_ascii_digit(low.byte_at(j as UInt64).unwrap_or(0u8)) then
+            let d2: Int64 = (low.byte_at(j as UInt64).unwrap_or(48u8) - 48u8) as Int64
+            maj = d1 * 10i64 + d2
+            j = i + 2i64
+            if j < n && is_ascii_digit(low.byte_at(j as UInt64).unwrap_or(0u8)) then
+                too_long = true
+            end
+        end
+        if too_long || maj <= 0i64 then
+            let ni: Int64 = j
+            continue(ni)
+        end
+        if j >= n then
+            return F5ModelVersionOut { found: true, major: maj, minor: 0i64, has_minor: false }
+        end
+        let sep: UInt8 = low.byte_at(j as UInt64).unwrap_or(0u8)
+        if sep == 46u8 || sep == 45u8 then
+            if j + 1i64 < n && is_ascii_digit(low.byte_at((j + 1i64) as UInt64).unwrap_or(0u8)) then
+                let m1: Int64 = (low.byte_at((j + 1i64) as UInt64).unwrap_or(48u8) - 48u8) as Int64
+                let mut min_v: Int64 = m1
+                let mut k: Int64 = j + 2i64
+                let mut min_long: Bool = false
+                if k < n && is_ascii_digit(low.byte_at(k as UInt64).unwrap_or(0u8)) then
+                    let m2: Int64 = (low.byte_at(k as UInt64).unwrap_or(48u8) - 48u8) as Int64
+                    min_v = m1 * 10i64 + m2
+                    k = j + 3i64
+                    if k < n && is_ascii_digit(low.byte_at(k as UInt64).unwrap_or(0u8)) then
+                        min_long = true
+                    end
+                end
+                if !min_long && (k >= n || is_ver_sep(low.byte_at(k as UInt64).unwrap_or(0u8))) then
+                    return F5ModelVersionOut { found: true, major: maj, minor: min_v, has_minor: true }
+                end
+                if sep == 45u8 then
+                    return F5ModelVersionOut { found: true, major: maj, minor: 0i64, has_minor: false }
+                end
+                let ni: Int64 = k
+                continue(ni)
+            end
+            if sep == 45u8 then
+                return F5ModelVersionOut { found: true, major: maj, minor: 0i64, has_minor: false }
+            end
+            let ni: Int64 = j + 1i64
+            continue(ni)
+        end
+        if is_ver_sep(sep) then
+            return F5ModelVersionOut { found: true, major: maj, minor: 0i64, has_minor: false }
+        end
+        if is_ascii_lower(sep) && !is_unit_letter(sep) && (j + 1i64 >= n || is_ver_sep(low.byte_at((j + 1i64) as UInt64).unwrap_or(0u8))) then
+            return F5ModelVersionOut { found: true, major: maj, minor: 0i64, has_minor: false }
+        end
+        let ni: Int64 = j + 1i64
+        continue(ni)
+    end
+end
+
+pure fn version_bonus(v: F5ModelVersionOut) -> Int64
+    if !v.found then
+        return 0i64
+    end
+    let maj: Int64 = if v.major < 0i64 then 0i64 else if v.major > 30i64 then 30i64 else v.major end end
+    let min_v: Int64 = if v.minor < 0i64 then 0i64 else if v.minor > 19i64 then 19i64 else v.minor end end
+    maj * 250i64 + min_v * 12i64
+end
+
+pure fn digit_str(d: Int64) -> Utf8<0, 2>
+    let digs: Seq<Utf8<0, 2>, 0, 10> = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+    if d < 0i64 || d > 9i64 then
+        return "0"
+    end
+    digs.get(d as UInt64).unwrap_or("0")
+end
+
+pure fn fmt_u99(v: Int64) -> Utf8<0, 4>
+    if v < 0i64 then
+        return "0"
+    end
+    let c: Int64 = if v > 99i64 then 99i64 else v end
+    if c < 10i64 then
+        return digit_str(c)
+    end
+    let hi: Int64 = c / 10i64
+    let lo: Int64 = c - hi * 10i64
+    let r: Result<Utf8<0, 4>, Unit> = digit_str(hi).concat(digit_str(lo))
+    match r Ok(s) -> s Err(_) -> "0" end
+end
+
+pure fn concat_64(a: Utf8<0, 64>, b: Utf8<0, 64>) -> Utf8<0, 64>
+    let r: Result<Utf8<0, 64>, Unit> = a.concat(b)
+    match r Ok(s) -> s Err(_) -> "" end
+end
+
+pure fn fmt_model_version(v: F5ModelVersionOut) -> Utf8<0, 16>
+    let maj_s: Utf8<0, 4> = fmt_u99(v.major)
+    if !v.has_minor then
+        let r: Result<Utf8<0, 16>, Unit> = maj_s.concat("")
+        return match r Ok(s) -> s Err(_) -> "" end
+    end
+    let min_s: Utf8<0, 4> = fmt_u99(v.minor)
+    let r1: Result<Utf8<0, 8>, Unit> = maj_s.concat(".")
+    let p1: Utf8<0, 8> = match r1 Ok(s) -> s Err(_) -> "" end
+    let r2: Result<Utf8<0, 16>, Unit> = p1.concat(min_s)
+    match r2 Ok(s) -> s Err(_) -> "" end
+end
+
+export pure fn app_codex_capability_affinity(low: Utf8<0, 512>, is_default: Bool) -> Int64
+    let ver: F5ModelVersionOut = app_parse_model_version(low)
+    let vb: Int64 = version_bonus(ver)
+    let mut score: Int64 = 0i64
+    if low.contains("gpt-oss") then
+        score = 100000i64
+    else
+        if low.contains("gpt-") || low.contains("gpt ") then
+            if ver.found then
+                score = 500000i64 + vb
+            else
+                score = 100000i64
+            end
+        else
+            if has_o_series_token(low) && ver.found then
+                score = 200000i64 + vb
+            else
+                score = vb
+            end
+        end
+    end
+    if is_default then
+        score = score + 5i64
+    end
+    score
+end
+
 export pure fn app_resolve_plan_lint_min_width(empty_raw: Bool, valid_int: Bool, parsed: Int64, def_w: Int64) -> Int64
     if empty_raw || !valid_int then
         return def_w
@@ -235,40 +454,27 @@ export pure fn app_infer_claude_rank(eligible: Bool, tok: F5ModelTokensIn) -> F5
 end
 
 export pure fn app_infer_anthropic_ckpt_slug(joined_low: Utf8<0, 512>, tok_opus: Bool, tok_sonnet: Bool, tok_haiku: Bool) -> Utf8<0, 64>
-    if joined_low.contains("opus-5.5") || joined_low.contains("opus 5.5") || joined_low.contains("opus-5-5") || joined_low.contains("5.5-opus") then
-        return "claude-opus-5.5"
+    let is_opus: Bool = tok_opus || joined_low.contains("opus")
+    let is_sonnet: Bool = !is_opus && (tok_sonnet || joined_low.contains("sonnet"))
+    let is_haiku: Bool = !is_opus && !is_sonnet && (tok_haiku || joined_low.contains("haiku"))
+    let line: Utf8<0, 16> = if is_opus then "opus" else if is_sonnet then "sonnet" else if is_haiku then "haiku" else "" end end end
+    if line == "" then
+        return ""
     end
-    if joined_low.contains("sonnet-5.5") || joined_low.contains("sonnet 5.5") || joined_low.contains("sonnet-5-5") || joined_low.contains("5.5-sonnet") then
-        return "claude-sonnet-5.5"
+    let ver: F5ModelVersionOut = app_parse_model_version(joined_low)
+    if ver.found then
+        if ver.major == 4i64 && ver.has_minor && (ver.minor == 5i64 || ver.minor == 6i64) then
+            let p1: Utf8<0, 64> = concat_64("claude-", fmt_model_version(ver))
+            let p2: Utf8<0, 64> = concat_64(p1, "-")
+            return concat_64(p2, line)
+        end
+        if ver.major >= 5i64 then
+            let p1: Utf8<0, 64> = concat_64("claude-", line)
+            let p2: Utf8<0, 64> = concat_64(p1, "-")
+            return concat_64(p2, fmt_model_version(ver))
+        end
     end
-    if joined_low.contains("haiku-5.5") || joined_low.contains("haiku 5.5") || joined_low.contains("haiku-5-5") || joined_low.contains("5.5-haiku") then
-        return "claude-haiku-5.5"
-    end
-    if joined_low.contains("claude-4.6-opus") || joined_low.contains("claude 4.6 opus") || joined_low.contains("opus-4.6") || joined_low.contains("opus 4.6") || joined_low.contains("opus-4-6") then
-        return "claude-4.6-opus"
-    end
-    if joined_low.contains("claude-4.6-sonnet") || joined_low.contains("claude 4.6 sonnet") || joined_low.contains("sonnet-4.6") || joined_low.contains("sonnet 4.6") || joined_low.contains("sonnet-4-6") then
-        return "claude-4.6-sonnet"
-    end
-    if joined_low.contains("claude-4.5-opus") || joined_low.contains("claude 4.5 opus") || joined_low.contains("opus-4.5") || joined_low.contains("opus 4.5") || joined_low.contains("opus-4-5") then
-        return "claude-4.5-opus"
-    end
-    if joined_low.contains("claude-4.5-sonnet") || joined_low.contains("claude 4.5 sonnet") || joined_low.contains("sonnet-4.5") || joined_low.contains("sonnet 4.5") || joined_low.contains("sonnet-4-5") then
-        return "claude-4.5-sonnet"
-    end
-    if joined_low.contains("claude-4.5-haiku") || joined_low.contains("claude 4.5 haiku") || joined_low.contains("haiku-4.5") || joined_low.contains("haiku 4.5") || joined_low.contains("haiku-4-5") then
-        return "claude-4.5-haiku"
-    end
-    if tok_opus then
-        return "claude-opus"
-    end
-    if tok_sonnet then
-        return "claude-sonnet"
-    end
-    if tok_haiku then
-        return "claude-haiku"
-    end
-    ""
+    concat_64("claude-", line)
 end
 
 export pure fn app_claude_role_tag(eligible: Bool, has_rank: Bool, rank: Int64, fallback_tier: Utf8<0, 32>) -> F5HostRoleTagOut
@@ -292,26 +498,7 @@ export pure fn app_claude_role_tag(eligible: Bool, has_rank: Bool, rank: Int64, 
 end
 
 export pure fn app_claude_capability_affinity(low: Utf8<0, 512>, tok_opus: Bool, tok_sonnet: Bool, tok_haiku: Bool, is_default: Bool) -> Int64
-    let mut score: Int64 = 0i64
-    if low.contains("5.5") || low.contains("5-5") then
-        score = score + 80i64
-    else
-        if low.contains("4.6") || low.contains("4-6") then
-            score = score + 70i64
-        else
-            if low.contains("4.5") || low.contains("4-5") then
-                score = score + 60i64
-            else
-                if low.contains("3.7") || low.contains("3-7") then
-                    score = score + 50i64
-                else
-                    if low.contains("3.5") || low.contains("3-5") then
-                        score = score + 40i64
-                    end
-                end
-            end
-        end
-    end
+    let mut score: Int64 = version_bonus(app_parse_model_version(low))
     if tok_opus then
         score = score + 40i64
     else
@@ -399,20 +586,27 @@ export pure fn app_infer_opencode_rank(eligible: Bool, tok: F5ModelTokensIn, has
 end
 
 export pure fn app_infer_gemini_ckpt_slug(joined_low: Utf8<0, 512>, tok_gemini: Bool) -> Utf8<0, 64>
-    if joined_low.contains("gemini-3.1-pro") || joined_low.contains("gemini 3.1 pro") then
-        return "gemini-3.1-pro"
+    if !tok_gemini && !joined_low.contains("gemini") then
+        return ""
     end
-    if joined_low.contains("gemini-3-pro") || joined_low.contains("gemini 3 pro") then
-        return "gemini-3-pro"
+    let ver: F5ModelVersionOut = app_parse_model_version(joined_low)
+    let variant: Utf8<0, 16> = if joined_low.contains("flash-lite") || joined_low.contains("flash lite") then
+        "flash-lite"
+    else
+        if joined_low.contains("flash") then
+            "flash"
+        else
+            if joined_low.contains("pro") then
+                "pro"
+            else
+                ""
+            end
+        end
     end
-    if joined_low.contains("gemini-3-flash") || joined_low.contains("gemini 3 flash") then
-        return "gemini-3-flash"
-    end
-    if joined_low.contains("gemini-2.5-pro") || joined_low.contains("gemini 2.5 pro") then
-        return "gemini-2.5-pro"
-    end
-    if joined_low.contains("gemini-2.5-flash") || joined_low.contains("gemini 2.5 flash") then
-        return "gemini-2.5-flash"
+    if ver.found && variant != "" then
+        let p1: Utf8<0, 64> = concat_64("gemini-", fmt_model_version(ver))
+        let p2: Utf8<0, 64> = concat_64(p1, "-")
+        return concat_64(p2, variant)
     end
     if tok_gemini then
         return "gemini"
@@ -441,32 +635,56 @@ export pure fn app_opencode_role_tag(eligible: Bool, has_rank: Bool, rank: Int64
 end
 
 export pure fn app_opencode_capability_affinity(low: Utf8<0, 512>, is_default: Bool) -> Int64
+    let ver: F5ModelVersionOut = app_parse_model_version(low)
+    let vb: Int64 = version_bonus(ver)
     let mut score: Int64 = 0i64
-    if low.contains("claude-opus-5-5") || low.contains("claude-opus-5.5") || low.contains("claude-4.6-opus") then
-        score = score + 90i64
+    if low.contains("opus") then
+        score = 900000i64 + vb
     else
-        if low.contains("gpt-5.4") then
-            score = score + 85i64
+        if low.contains("sonnet") then
+            score = 800000i64 + vb
         else
-            if low.contains("claude-sonnet-5-5") || low.contains("claude-sonnet-5.5") || low.contains("claude-4.6-sonnet") then
-                score = score + 80i64
+            if low.contains("haiku") then
+                score = 680000i64 + vb
             else
-                if low.contains("gemini-3-flash") || low.contains("gemini 3 flash") then
-                    score = score + 75i64
-                else
-                    if low.contains("gemini-3.1-pro") || low.contains("gemini 3.1 pro") then
-                        score = score + 72i64
+                if low.contains("gemini") then
+                    if low.contains("flash-lite") || low.contains("flash lite") then
+                        score = 640000i64 + vb
                     else
-                        if low.contains("gpt-5.3-codex") then
-                            score = score + 70i64
+                        if low.contains("flash") then
+                            score = 750000i64 + vb
                         else
-                            if low.contains("claude-haiku-5-5") || low.contains("claude-haiku-5.5") || low.contains("claude-4.5-haiku") then
-                                score = score + 68i64
+                            if low.contains("pro") then
+                                score = 720000i64 + vb
                             else
-                                if low.contains("gpt-5.2-codex") then
-                                    score = score + 65i64
+                                score = 700000i64 + vb
+                            end
+                        end
+                    end
+                else
+                    if low.contains("gpt") then
+                        if low.contains("gpt-oss") then
+                            score = 550000i64
+                        else
+                            if low.contains("mini") || low.contains("nano") || low.contains("luna") || low.contains("spark") then
+                                score = 600000i64 + vb
+                            else
+                                if (low.contains("codex") || low.contains("sol") || low.contains("terra")) && !low.contains("max") && !low.contains("astra") && !low.contains("pro") then
+                                    score = 700000i64 + vb
+                                else
+                                    score = 850000i64 + vb
                                 end
                             end
+                        end
+                    else
+                        if has_o_series_token(low) && ver.found then
+                            if low.contains("mini") then
+                                score = 550000i64 + vb
+                            else
+                                score = 620000i64 + vb
+                            end
+                        else
+                            score = vb
                         end
                     end
                 end
@@ -534,35 +752,16 @@ export pure fn app_infer_cursor_rank(eligible: Bool, tok: F5ModelTokensIn, id_lo
 end
 
 export pure fn app_infer_cursor_ckpt_slug(joined_low: Utf8<0, 512>, tok: F5ModelTokensIn) -> Utf8<0, 64>
-    if joined_low.contains("composer-2") || joined_low.contains("composer 2") then
-        return "composer-2"
-    end
-    if joined_low.contains("composer-1.5") || joined_low.contains("composer 1.5") then
-        return "composer-1.5"
-    end
-    if joined_low.contains("composer-1") || joined_low.contains("composer 1") || tok.composer then
+    if tok.composer || joined_low.contains("composer") then
+        let ver: F5ModelVersionOut = app_parse_model_version(joined_low)
+        if ver.found && (ver.major >= 2i64 || (ver.major == 1i64 && ver.minor > 0i64)) then
+            return concat_64("composer-", fmt_model_version(ver))
+        end
         return "composer"
     end
-    if joined_low.contains("claude-4.6-opus") || joined_low.contains("claude 4.6 opus") || joined_low.contains("opus-4.6") || joined_low.contains("opus 4.6") then
-        return "claude-4.6-opus"
-    end
-    if joined_low.contains("claude-4.6-sonnet") || joined_low.contains("claude 4.6 sonnet") || joined_low.contains("sonnet-4.6") || joined_low.contains("sonnet 4.6") then
-        return "claude-4.6-sonnet"
-    end
-    if joined_low.contains("claude-4.5-opus") || joined_low.contains("claude 4.5 opus") || joined_low.contains("opus-4.5") || joined_low.contains("opus 4.5") then
-        return "claude-4.5-opus"
-    end
-    if joined_low.contains("claude-4.5-sonnet") || joined_low.contains("claude 4.5 sonnet") || joined_low.contains("sonnet-4.5") || joined_low.contains("sonnet 4.5") then
-        return "claude-4.5-sonnet"
-    end
-    if joined_low.contains("claude-4.5-haiku") || joined_low.contains("claude 4.5 haiku") || joined_low.contains("haiku-4.5") || joined_low.contains("haiku 4.5") || tok.haiku then
-        return "claude-haiku"
-    end
-    if tok.opus then
-        return "claude-opus"
-    end
-    if tok.sonnet then
-        return "claude-sonnet"
+    let anth: Utf8<0, 64> = app_infer_anthropic_ckpt_slug(joined_low, tok.opus, tok.sonnet, tok.haiku)
+    if anth != "" then
+        return anth
     end
     let g: Utf8<0, 64> = app_infer_gemini_ckpt_slug(joined_low, tok.gemini)
     if g != "" then
@@ -598,60 +797,67 @@ export pure fn app_cursor_role_tag(has_non_cursor_int: Bool, is_cursor_auto: Boo
 end
 
 export pure fn app_cursor_capability_affinity(low: Utf8<0, 512>, is_codex_id: Bool, is_default: Bool) -> Int64
+    let ver: F5ModelVersionOut = app_parse_model_version(low)
+    let vb: Int64 = version_bonus(ver)
     let mut score: Int64 = 0i64
-    if low.contains("claude-4.6-opus-max") || low.contains("claude 4.6 opus max") then
-        score = score + 90i64
+    if low.contains("opus") then
+        score = 850000i64 + vb
+        if low.contains("max") || low.contains("xhigh") then
+            score = score + 6i64
+        end
     else
-        if low.contains("claude-4.6-opus") || low.contains("claude 4.6 opus") then
-            score = score + 85i64
+        if low.contains("sonnet") then
+            score = 800000i64 + vb
         else
-            if low.contains("claude-4.6-sonnet") || low.contains("claude 4.6 sonnet") then
-                score = score + 80i64
-            else
-                if low.contains("gemini-3-flash") || low.contains("gemini 3 flash") then
-                    score = score + 75i64
+            if low.contains("gemini") then
+                if low.contains("flash-lite") || low.contains("flash lite") then
+                    score = 580000i64 + vb
                 else
-                    if low.contains("composer-2-fast") || low.contains("composer 2 fast") then
-                        score = score + 72i64
+                    if low.contains("flash") then
+                        score = 750000i64 + vb
                     else
-                        if low.contains("gemini-3.1-pro") || low.contains("gemini 3.1 pro") then
-                            score = score + 68i64
+                        if low.contains("pro") then
+                            score = 680000i64 + vb
                         else
-                            if low.contains("composer-2") || low.contains("composer 2") then
-                                score = score + 64i64
+                            score = 660000i64 + vb
+                        end
+                    end
+                end
+            else
+                if low.contains("composer") then
+                    if low.contains("fast") then
+                        score = 720000i64 + vb
+                    else
+                        score = 640000i64 + vb
+                    end
+                else
+                    if low.contains("haiku") then
+                        score = 600000i64 + vb
+                    else
+                        if is_codex_id then
+                            if low.contains("gpt-oss") then
+                                score = 450000i64
                             else
-                                if low.contains("claude-4.5-haiku") || low.contains("haiku") then
-                                    score = score + 60i64
+                                if low.contains("mini") || low.contains("nano") || low.contains("luna") || low.contains("spark") then
+                                    score = 400000i64 + vb
                                 else
-                                    if is_codex_id then
-                                        if low.contains("gpt-5.4") then
-                                            score = score + 65i64
+                                    if low.contains("gpt") then
+                                        if (low.contains("codex") || low.contains("sol") || low.contains("terra")) && !low.contains("max") && !low.contains("astra") && !low.contains("pro") then
+                                            score = 600000i64 + vb
                                         else
-                                            if low.contains("gpt-5.3-codex") then
-                                                score = score + 60i64
-                                            else
-                                                if low.contains("gpt-5.2-codex") then
-                                                    score = score + 55i64
-                                                else
-                                                    if low.contains("gpt-5.1-codex") then
-                                                        score = score + 50i64
-                                                    else
-                                                        if low.contains("o3-pro") || low.contains("o3") then
-                                                            score = score + 48i64
-                                                        else
-                                                            if low.contains("o4-mini") || low.contains("mini") then
-                                                                score = score + 40i64
-                                                            else
-                                                                score = score + 45i64
-                                                            end
-                                                        end
-                                                    end
-                                                end
-                                            end
+                                            score = 650000i64 + vb
+                                        end
+                                    else
+                                        if has_o_series_token(low) && ver.found then
+                                            score = 480000i64 + vb
+                                        else
+                                            score = 450000i64 + vb
                                         end
                                     end
                                 end
                             end
+                        else
+                            score = vb
                         end
                     end
                 end

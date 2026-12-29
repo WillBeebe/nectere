@@ -246,7 +246,7 @@ func (d *Driver) ResolveModel(ctx context.Context, query string) (lsclient.Resol
 		// an alias or tier requires a catalog from the current account.
 		base, effort := ParseModelAndEffort(q)
 		id := strings.ToLower(base)
-		if strings.HasPrefix(id, "gpt-") || strings.HasPrefix(id, "o1") || strings.HasPrefix(id, "o3") || strings.HasPrefix(id, "o4") {
+		if strings.HasPrefix(id, "gpt-") || isOSeriesCodexID(id) {
 			return lsclient.ResolvedModel{Enum: formatModelWithEffort(base, effort), Label: q, Warning: "Codex catalog offline"}, nil
 		}
 		return lsclient.ResolvedModel{}, ErrOffline
@@ -335,8 +335,7 @@ func resolveCodexModelFromCatalog(query string, models []lsclient.ModelInfo) (ls
 	}
 
 	// 5. Pass through well-formed OpenAI/Codex model prefixes.
-	if strings.HasPrefix(baseLow, "gpt-") || strings.HasPrefix(baseLow, "o1") ||
-		strings.HasPrefix(baseLow, "o3") || strings.HasPrefix(baseLow, "o4") ||
+	if strings.HasPrefix(baseLow, "gpt-") || isOSeriesCodexID(baseLow) ||
 		strings.Contains(baseLow, "codex") {
 		return lsclient.ResolvedModel{
 			Enum:    formatModelWithEffort(baseQuery, effort),
@@ -367,6 +366,17 @@ func resolveCodexAutoTier(query string, models []lsclient.ModelInfo) (lsclient.R
 		label += " (" + effort + ")"
 	}
 	return lsclient.ResolvedModel{Enum: formatModelWithEffort(best.ModelEnum, effort), Label: label}, nil
+}
+
+func isOSeriesCodexID(low string) bool {
+	if len(low) < 2 || low[0] != 'o' || low[1] < '1' || low[1] > '9' {
+		return false
+	}
+	j := 2
+	if j < len(low) && low[j] >= '0' && low[j] <= '9' {
+		j++
+	}
+	return j == len(low) || low[j] == '-'
 }
 
 func selectCodexModel(tier string, models []lsclient.ModelInfo) (lsclient.ModelInfo, bool) {

@@ -85,13 +85,19 @@ func RankOrder(tier string) []int {
 	}
 }
 
-// Compare prefers the newest available GPT generation within a rank, then the
-// host's default. Equal candidates can be distinguished by quota or list order.
+// Compare prefers the newest available GPT generation (or o-series generation
+// when neither model is GPT) within a rank, then the host's default. Equal
+// candidates can be distinguished by quota or list order.
 func Compare(a, b lsclient.ModelInfo) int {
 	majorA, minorA := Generation(a.ModelEnum)
 	majorB, minorB := Generation(b.ModelEnum)
 	if c := cmp.Or(cmp.Compare(majorA, majorB), cmp.Compare(minorA, minorB)); c != 0 {
 		return c
+	}
+	if majorA == 0 && majorB == 0 {
+		if c := cmp.Compare(oSeriesGeneration(a.ModelEnum), oSeriesGeneration(b.ModelEnum)); c != 0 {
+			return c
+		}
 	}
 	if a.IsDefault != b.IsDefault {
 		if a.IsDefault {
@@ -104,13 +110,57 @@ func Compare(a, b lsclient.ModelInfo) int {
 
 // Generation returns the major and minor numbers of a versioned GPT model ID.
 func Generation(id string) (int, int) {
-	version, ok := strings.CutPrefix(strings.ToLower(id), "gpt-")
+	low := strings.ToLower(strings.TrimSpace(id))
+	if idx := strings.LastIndexByte(low, '/'); idx >= 0 {
+		low = low[idx+1:]
+	}
+	rest, ok := strings.CutPrefix(low, "gpt-")
 	if !ok {
 		return 0, 0
 	}
-	version = strings.TrimRightFunc(strings.SplitN(version, "-", 2)[0], unicode.IsLetter)
-	major, minor, _ := strings.Cut(version, ".")
-	a, _ := strconv.Atoi(major)
-	b, _ := strconv.Atoi(minor)
-	return a, b
+	head, tail, hasDash := strings.Cut(rest, "-")
+	head = strings.TrimRightFunc(head, unicode.IsLetter)
+	majorStr, minorStr, hasDot := strings.Cut(head, ".")
+	a, err := strconv.Atoi(majorStr)
+	if err != nil || a <= 0 {
+		return 0, 0
+	}
+	if hasDot {
+		b, _ := strconv.Atoi(minorStr)
+		return a, b
+	}
+	if hasDash {
+		seg, _, _ := strings.Cut(tail, "-")
+		if len(seg) >= 1 && len(seg) <= 2 && isAllASCII(seg) {
+			b, _ := strconv.Atoi(seg)
+			return a, b
+		}
+	}
+	return a, 0
+}
+
+func isAllASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return len(s) > 0
+}
+
+func oSeriesGeneration(id string) int {
+	low := strings.ToLower(strings.TrimSpace(id))
+	if idx := strings.LastIndexByte(low, '/'); idx >= 0 {
+		low = low[idx+1:]
+	}
+	rest, ok := strings.CutPrefix(low, "o")
+	if !ok || len(rest) == 0 {
+		return 0
+	}
+	seg, _, _ := strings.Cut(rest, "-")
+	if len(seg) == 0 || len(seg) > 2 || !isAllASCII(seg) {
+		return 0
+	}
+	v, _ := strconv.Atoi(seg)
+	return v
 }
