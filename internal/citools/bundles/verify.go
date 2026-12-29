@@ -266,7 +266,7 @@ func hostChoice(host string, isMCPB bool) (cipolicy.BundleHost, error) {
 var reviewedDeps = []struct{ name, version string }{
 	{"comlink", "v1.8.1"},
 	{"eventum", "v0.6.1"},
-	{"fari/wire", "v0.3.1"},
+	{"fari/wire", "v0.3.2"},
 	{"nexum/v3", "v3.12.1"},
 }
 
