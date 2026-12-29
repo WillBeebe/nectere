@@ -29,7 +29,7 @@ Clients already using the 1.29 voice API can keep their requests. Older clients 
 
 ## Extension maintainers
 
-The [signed index](../extensions/index.json) has SHA-256 `8b9e0f70e048b71be157ed5c806edf79b907d1fb69cb618c371b4b41f41dd9ef` (sequence 4). It covers the [five reviewed packages](https://github.com/WillBeebe/nectere-extensions/tree/ee0482dcb984631b23789f4823128541d53e8c53) for Nectere `[2.0.0, 3.0.0)` and Nexum `[3.9.0, 4.0.0)`. Only the verifier guild and gate witness carry witness authority.
+The [signed index](../extensions/index.json) has SHA-256 `8b9e0f70e048b71be157ed5c806edf79b907d1fb69cb618c371b4b41f41dd9ef` (sequence 4, verified against the embedded trust anchor in `internal/extension/key.go`). It covers the [five reviewed packages](https://github.com/WillBeebe/nectere-extensions/tree/ee0482dcb984631b23789f4823128541d53e8c53) listed in [extensions.lock.json](../extensions.lock.json) for Nectere `[2.0.0, 3.0.0)` and Nexum `[3.9.0, 4.0.0)`. Only the verifier guild and gate witness carry witness authority. The `nectere-ext pin` procedure below supports only same-key updates (it verifies both the existing and incoming snapshots under the same key); rotating the trust anchor instead requires updating `internal/extension/key.go` and re-pinning with a rebuilt `nectere-ext publish --pin`.
 
 ### Import the reviewed snapshot
 
@@ -56,7 +56,7 @@ go test -mod=readonly -count=1 -race ./internal/extension ./cmd/nectere-ext
 
 The Make target checks version fields, dependencies, all five host renderers and the MCP documentation count. It runs `go test -count=1 ./internal/swarm -run '^TestAgentInventory'` to detect stale inventory entries. It then stages and verifies each Linux and macOS architecture offline in temporary directories using the built-in trust anchor. It leaves tracked files unchanged and never runs the staged helpers.
 
-For the current v1.5.2 snapshot (sequence 4), the opt-in `TestV2ExtensionCandidates` rehearsal in `cmd/nectere-ext` checks all five package approvals against the current lock and compares versions, revisions, and compatibility ranges against reviewed companion commit `ee0482dcb984631b23789f4823128541d53e8c53` (stable 2.0.0 originally pinned `c03d2f938b61fc55e1fb21789489b3be2d3a11ff` for v1.2.0 at sequence 3). Repeat the clean-cache and native workflows on the final commit before release. A rehearsal cannot authorize publication.
+For the current v1.5.2 snapshot (sequence 4), the opt-in `TestV2ExtensionCandidates` rehearsal in `cmd/nectere-ext` requires a directory containing only the five reviewed v1.5.2 package inputs listed in [extensions.lock.json](../extensions.lock.json) (unfiltered companion build output such as `--nectere-v2`'s eight packages at default version `2.0.0` is not the snapshot and is rejected), checks all five approvals against the current lock, and compares versions, revisions, and compatibility ranges against reviewed companion commit `ee0482dcb984631b23789f4823128541d53e8c53` (stable 2.0.0 originally pinned `c03d2f938b61fc55e1fb21789489b3be2d3a11ff` for v1.2.0 at sequence 3). Repeat the clean-cache and native workflows on the final commit before release. A rehearsal cannot authorize publication.
 
 ## Release maintainers
 
