@@ -20,9 +20,9 @@ Posta is off by default, and local Nectere work does not need it.
    {
      "schema": "nectere/posta-config/v1",
      "enabled": true,
-     "checkpoint_dir": "/Users/alice/posta-checkpoints",
-     "public_identity_file": "/Users/alice/posta-keys/alice.pub.json",
-     "private_identity_file": "/Users/alice/posta-keys/alice.json"
+     "checkpoint_dir": "/path/to/posta-checkpoints",
+     "public_identity_file": "/path/to/posta-keys/alice.pub.json",
+     "private_identity_file": "/path/to/posta-keys/alice.json"
    }
    ```
 
@@ -80,7 +80,7 @@ To carry a file by hand instead, run `dag-ctl posta outbox export <id> --out mai
 Give each contact their own SSH key on your machine and restrict it to one command in `authorized_keys`:
 
 ```text
-restrict,command="/usr/local/bin/dag-ctl posta receive --data-dir /Users/alice/nectere-data" ssh-ed25519 AAAA... bob
+restrict,command="/path/to/dag-ctl posta receive --data-dir /path/to/nectere-data" ssh-ed25519 AAAA... bob
 ```
 
 To let a contact collect mail that you hold for them, use `dag-ctl posta receive --exchange --peer bob`. Set the peer name in the forced command. Never take it from the request.

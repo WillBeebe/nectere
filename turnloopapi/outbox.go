@@ -49,7 +49,11 @@ const (
 	OutboxUnknown    OutboxStatus = OutboxStatus(runtime.OutboxUnknown)
 )
 
-// IsTerminal reports whether s is a terminal outbox status.
+// IsTerminal reports whether s is a terminal outbox status (OutboxApplied,
+// OutboxRejected, OutboxStale, or OutboxUnknown). Consumers treat OutboxUnknown
+// as terminal for DecisionSettled snapshot consistency, while still allowing
+// strictly forward resolution via RecordActionOutcome to Applied, Rejected, or
+// Stale (and holding ownership fences until resolved).
 func (s OutboxStatus) IsTerminal() bool {
 	return runtime.OutboxActionStatus(s).IsTerminal()
 }
@@ -494,6 +498,13 @@ func (s *OutboxStore) MarkActionDispatched(ctx context.Context, decisionID, acti
 // RecordActionOutcome validates and records a real contract.ActionResult for
 // (decisionID, actionID) and transitions the decision to DecisionSettled once
 // all its outbox actions are terminal.
+//
+// Settled terminal outcomes (OutboxApplied, OutboxRejected, OutboxStale) permit
+// only exact idempotent replay and reject conflicting status, receipt, reason,
+// or backward regressions to ApplyPending/ApplyUnknown. OutboxUnknown is
+// terminal for DecisionSettled, yet permits strictly forward healing to
+// ApplyApplied, ApplyRejected, or ApplyStale (with updated receipt/reason),
+// rejecting ApplyPending and conflicting writes once settled.
 func (s *OutboxStore) RecordActionOutcome(ctx context.Context, outcome ActionOutcome) error {
 	if s == nil || s.inner == nil {
 		return errors.New("turnloopapi: outbox store is nil")

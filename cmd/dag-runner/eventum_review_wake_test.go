@@ -75,10 +75,10 @@ type wakeTestLS struct {
 }
 
 func (*wakeTestLS) GetModels(context.Context) ([]lsclient.ModelInfo, error) {
-	return []lsclient.ModelInfo{{Label: "Test Model", ModelEnum: "MODEL_PLACEHOLDER_M26", QuotaPct: 100, QuotaKnown: true}}, nil
+	return []lsclient.ModelInfo{{Label: "Test Model", ModelEnum: "MODEL_TEST_PRIMARY", QuotaPct: 100, QuotaKnown: true}}, nil
 }
 func (*wakeTestLS) ResolveModel(context.Context, string) (lsclient.ResolvedModel, error) {
-	return lsclient.ResolvedModel{Enum: "MODEL_PLACEHOLDER_M26", Label: "Test Model"}, nil
+	return lsclient.ResolvedModel{Enum: "MODEL_TEST_PRIMARY", Label: "Test Model"}, nil
 }
 func (w *wakeTestLS) StartCascade(context.Context, lsclient.StartCascadeParams) (string, error) {
 	n := w.nextID.Add(1)

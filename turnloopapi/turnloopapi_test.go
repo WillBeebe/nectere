@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -703,6 +704,193 @@ func TestOutboxStoreUnknownForwardResolution(t *testing.T) {
 		}); err == nil || !strings.Contains(err.Error(), "already terminal") {
 			t.Fatalf("%s->%s err = %v, want already terminal", tc.id, tc.reject, err)
 		}
+	}
+}
+
+func TestOutboxStoreExportedConsumerContracts(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 12, 28, 17, 0, 0, 0, time.UTC)
+
+	// 1. OutboxStatus.IsTerminal contract relied on by consumer snapshot consistency & ownership fencing.
+	termCases := map[turnloopapi.OutboxStatus]bool{
+		turnloopapi.OutboxPending:    false,
+		turnloopapi.OutboxDispatched: false,
+		turnloopapi.OutboxApplied:    true,
+		turnloopapi.OutboxRejected:   true,
+		turnloopapi.OutboxStale:      true,
+		turnloopapi.OutboxUnknown:    true,
+	}
+	for st, want := range termCases {
+		if got := st.IsTerminal(); got != want {
+			t.Errorf("OutboxStatus(%q).IsTerminal() = %v, want %v", st, got, want)
+		}
+	}
+
+	dbPath := filepath.Join(t.TempDir(), "consumer-contracts.db")
+	openStore := func() *turnloopapi.OutboxStore {
+		t.Helper()
+		s, err := turnloopapi.OpenOutboxStore(ctx, dbPath)
+		if err != nil {
+			t.Fatalf("OpenOutboxStore: %v", err)
+		}
+		return s
+	}
+
+	store := openStore()
+	const swarmID = "swm-export-contract"
+
+	// 2. Absent composite key returns (zero, false, nil); same actionID under distinct decisionIDs stays isolated.
+	if got, found, err := store.LookupAction(ctx, "dec-missing", "act-missing"); err != nil || found {
+		t.Fatalf("LookupAction(missing) = (%+v, %v, %v), want found=false err=nil", got, found, err)
+	}
+	for i, decID := range []string{"dec-iso-b", "dec-iso-a"} {
+		spec := turnloopapi.VerificationActionSpec{
+			DecisionID:     decID,
+			ActionID:       "act-shared",
+			SwarmID:        swarmID,
+			TaskName:       "task-iso",
+			ReviewID:       "slot-iso",
+			PlanHead:       "head-iso",
+			TriggerEventID: "trig-" + decID,
+			SubjectDigest:  "sha256:sub-" + decID,
+			Now:            now.Add(time.Duration(i) * time.Second),
+		}
+		if _, created, err := store.CommitVerificationAction(ctx, spec); err != nil || !created {
+			t.Fatalf("CommitVerificationAction(%s) = (created=%v, err=%v), want true/nil", decID, created, err)
+		}
+		if _, created, err := store.CommitVerificationAction(ctx, spec); err != nil || created {
+			t.Fatalf("duplicate CommitVerificationAction(%s) = (created=%v, err=%v), want false/nil", decID, created, err)
+		}
+	}
+	if err := store.RecordActionOutcome(ctx, turnloopapi.ActionOutcome{
+		DecisionID: "dec-iso-a", ActionID: "act-shared", Status: turnloopapi.ApplyApplied, ReceiptRef: "rcpt-a", RecordedAt: now.Add(5 * time.Second),
+	}); err != nil {
+		t.Fatalf("RecordActionOutcome(dec-iso-a): %v", err)
+	}
+	// Conflicting receipt on settled row and backward regression to unknown/pending must fail closed.
+	for _, bad := range []turnloopapi.ActionOutcome{
+		{DecisionID: "dec-iso-a", ActionID: "act-shared", Status: turnloopapi.ApplyApplied, ReceiptRef: "rcpt-other", RecordedAt: now.Add(6 * time.Second)},
+		{DecisionID: "dec-iso-a", ActionID: "act-shared", Status: turnloopapi.ApplyUnknown, ReceiptRef: "rcpt-a", RecordedAt: now.Add(6 * time.Second)},
+		{DecisionID: "dec-iso-a", ActionID: "act-shared", Status: turnloopapi.ApplyPending, ReceiptRef: "rcpt-a", RecordedAt: now.Add(6 * time.Second)},
+	} {
+		if err := store.RecordActionOutcome(ctx, bad); err == nil || !strings.Contains(err.Error(), "already terminal") {
+			t.Fatalf("RecordActionOutcome(%+v) err = %v, want already terminal", bad, err)
+		}
+	}
+	if other, found, err := store.LookupAction(ctx, "dec-iso-b", "act-shared"); err != nil || !found || other.Status != turnloopapi.OutboxPending {
+		t.Fatalf("isolated dec-iso-b/act-shared = (%+v, %v, %v), want pending", other, found, err)
+	}
+
+	// 3. Durable Pending -> Dispatched -> Unknown -> (reopen) -> Applied|Rejected|Stale -> (reopen).
+	targets := []struct {
+		id   string
+		next turnloopapi.ApplyStatus
+		want turnloopapi.OutboxStatus
+	}{
+		{id: "applied", next: turnloopapi.ApplyApplied, want: turnloopapi.OutboxApplied},
+		{id: "rejected", next: turnloopapi.ApplyRejected, want: turnloopapi.OutboxRejected},
+		{id: "stale", next: turnloopapi.ApplyStale, want: turnloopapi.OutboxStale},
+	}
+	for i, tc := range targets {
+		decID := "dec-reopen-" + tc.id
+		actID := "act-reopen-" + tc.id
+		if _, _, err := store.CommitVerificationAction(ctx, turnloopapi.VerificationActionSpec{
+			DecisionID:     decID,
+			ActionID:       actID,
+			SwarmID:        swarmID,
+			TaskName:       "task-" + tc.id,
+			ReviewID:       "slot-" + tc.id,
+			PlanHead:       "head-" + tc.id,
+			TriggerEventID: "trig-reopen-" + tc.id,
+			SubjectDigest:  "sha256:reopen-" + tc.id,
+			Now:            now.Add(time.Duration(10+i) * time.Second),
+		}); err != nil {
+			t.Fatalf("CommitVerificationAction(%s): %v", decID, err)
+		}
+		att, err := store.MarkActionDispatched(ctx, decID, actID, now.Add(20*time.Second))
+		if err != nil || att != 1 {
+			t.Fatalf("MarkActionDispatched(%s) = (%d, %v), want (1, nil)", decID, att, err)
+		}
+		if err := store.RecordActionOutcome(ctx, turnloopapi.ActionOutcome{
+			DecisionID: decID, ActionID: actID, Status: turnloopapi.ApplyUnknown, ReceiptRef: "rcpt-unk-" + tc.id, RecordedAt: now.Add(21 * time.Second),
+		}); err != nil {
+			t.Fatalf("RecordActionOutcome(unknown, %s): %v", decID, err)
+		}
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("Close after unknown: %v", err)
+	}
+
+	store = openStore()
+	for _, tc := range targets {
+		decID := "dec-reopen-" + tc.id
+		actID := "act-reopen-" + tc.id
+		got, found, err := store.LookupAction(ctx, decID, actID)
+		if err != nil || !found || got.Status != turnloopapi.OutboxUnknown || got.Attempts != 1 {
+			t.Fatalf("after reopen LookupAction(%s) = (%+v, %v, %v), want unknown/attempts=1", decID, got, found, err)
+		}
+		if err := store.RecordActionOutcome(ctx, turnloopapi.ActionOutcome{
+			DecisionID: decID, ActionID: actID, Status: tc.next, ReceiptRef: "rcpt-final-" + tc.id, RecordedAt: now.Add(30 * time.Second),
+		}); err != nil {
+			t.Fatalf("heal after reopen(%s -> %s): %v", decID, tc.next, err)
+		}
+	}
+	if err := store.CommitTurnObservation(ctx, turnloopapi.TurnObservation{
+		Source: "driver", EventID: "evt-1", SwarmID: swarmID, Runtime: "leaseworker",
+		SessionIncarnation: "inc-1", MemberName: "w1", MemberRole: "worker",
+		LogicalTurnID: "t1", Phase: "post_turn", MonotonicSeq: 1, ObservedAt: now.Add(31 * time.Second),
+	}); err != nil {
+		t.Fatalf("CommitTurnObservation: %v", err)
+	}
+	acts1, err := store.LoadOutboxActions(ctx, swarmID)
+	if err != nil {
+		t.Fatalf("LoadOutboxActions #1: %v", err)
+	}
+	decs1, err := store.LoadDecisions(ctx, swarmID)
+	if err != nil {
+		t.Fatalf("LoadDecisions #1: %v", err)
+	}
+	obs1, err := store.LoadTurnObservations(ctx, swarmID)
+	if err != nil {
+		t.Fatalf("LoadTurnObservations #1: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("Close after heal: %v", err)
+	}
+
+	// 4. Reopen after heal: healed status/receipt/DecisionSettled and deterministic read order hold.
+	store = openStore()
+	defer func() { _ = store.Close() }()
+	decByID := map[string]turnloopapi.DecisionRecord{}
+	decs2, err := store.LoadDecisions(ctx, swarmID)
+	if err != nil {
+		t.Fatalf("LoadDecisions #2: %v", err)
+	}
+	for _, d := range decs2 {
+		decByID[d.DecisionID] = d
+	}
+	for _, tc := range targets {
+		decID := "dec-reopen-" + tc.id
+		actID := "act-reopen-" + tc.id
+		got, found, err := store.LookupAction(ctx, decID, actID)
+		if err != nil || !found || got.Status != tc.want || got.ReceiptRef != "rcpt-final-"+tc.id || got.Attempts != 1 || got.Reason == "" {
+			t.Fatalf("final LookupAction(%s) = (%+v, %v, %v), want %s/rcpt-final-%s/attempts=1", decID, got, found, err, tc.want, tc.id)
+		}
+		if decByID[decID].Status != turnloopapi.DecisionSettled {
+			t.Fatalf("decision %s status = %q, want %q", decID, decByID[decID].Status, turnloopapi.DecisionSettled)
+		}
+	}
+	acts2, err := store.LoadOutboxActions(ctx, swarmID)
+	if err != nil {
+		t.Fatalf("LoadOutboxActions #2: %v", err)
+	}
+	obs2, err := store.LoadTurnObservations(ctx, swarmID)
+	if err != nil {
+		t.Fatalf("LoadTurnObservations #2: %v", err)
+	}
+	if !reflect.DeepEqual(acts1, acts2) || !reflect.DeepEqual(decs1, decs2) || !reflect.DeepEqual(obs1, obs2) {
+		t.Fatalf("non-deterministic read ordering across reopen:\nacts: %v vs %v\ndecs: %v vs %v\nobs: %v vs %v",
+			acts1, acts2, decs1, decs2, obs1, obs2)
 	}
 }
 

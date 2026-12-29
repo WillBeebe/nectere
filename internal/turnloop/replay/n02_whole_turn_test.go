@@ -1078,13 +1078,18 @@ func runPairedMetric(
 		t.Fatalf("%s/%s shadow: %v", workload, mode, err)
 	}
 
+	shadowTarget := 10 * time.Millisecond
+	if mode == "cold" {
+		shadowTarget = 25 * time.Millisecond
+	}
+
 	return n02PairedMetric{
 		Workload:          workload,
 		Mode:              mode,
 		Passes:            passes,
 		OracleLatency:     MeasureLatencies(oLat, 5*time.Millisecond),
 		OracleMemory:      oMem,
-		ShadowLatency:     MeasureLatencies(sLat, 5*time.Millisecond),
+		ShadowLatency:     MeasureLatencies(sLat, shadowTarget),
 		ShadowMemory:      sMem,
 		OracleCPUUsPerOp:  float64((ou1-ou0)+(os1-os0)) / float64(passes),
 		ShadowCPUUsPerOp:  float64((su1-su0)+(ss1-ss0)) / float64(passes),

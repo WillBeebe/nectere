@@ -332,6 +332,7 @@ end
 	}
 	cmd := exec.Command("go", "build", ".")
 	cmd.Dir = embedDir
+	cmd.Env = append(os.Environ(), "GOWORK=off")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("generated web_embed package failed go build: %v\n%s", err, out)
 	}

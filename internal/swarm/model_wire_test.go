@@ -109,7 +109,8 @@ func optionalOutcomeFields() map[reflect.Type]map[string]string {
 			"Revision": "revision", "RequestDigest": "request_digest", "DecisionDigest": "decision_digest", "DecisionState": "decision_state",
 		},
 		reflect.TypeFor[SwarmSnapshot](): {
-			"DeliveryTargets": "delivery_targets", "GuidedReview": "guided_review",
+			"AutoDispatchExplicit": "auto_dispatch_explicit",
+			"DeliveryTargets":      "delivery_targets", "GuidedReview": "guided_review",
 			"Planner": "planner", "RefinePlan": "refine_plan", "RefinementPasses": "refinement_passes",
 		},
 		reflect.TypeFor[SwarmSummary](): {"Outcome": "outcome"},
@@ -133,7 +134,7 @@ func TestOutcomeMetadataWireCompatibility(t *testing.T) {
 			}
 			value := `"sample"`
 			switch name {
-			case "GuidedReview", "RefinePlan":
+			case "AutoDispatchExplicit", "GuidedReview", "RefinePlan":
 				value = "true"
 			case "RefinementPasses":
 				value = "3"

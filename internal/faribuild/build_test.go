@@ -485,6 +485,7 @@ func TestDecide(t *testing.T) {
 	}
 	cmd := exec.Command("go", "test", "-count=1", ".")
 	cmd.Dir = tmp
+	cmd.Env = append(os.Environ(), "GOWORK=off")
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("generated testdata/trivial code failed go test: %v\n%s", err, out)
@@ -1100,6 +1101,7 @@ end
 	}
 	cmd := exec.Command("go", "build", ".")
 	cmd.Dir = tmp
+	cmd.Env = append(os.Environ(), "GOWORK=off")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("generated go_custody package failed go build: %v\n%s", err, out)
 	}
