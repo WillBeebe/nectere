@@ -81,7 +81,7 @@ Back up the frontier, manifest, independent pin and authoritative ledger togethe
 
 ## Exercise the complete handoff
 
-Run this from the repository root on Linux or macOS with Go 1.26 or newer.
+Run this from the repository root on Linux or macOS with Go 1.27 or newer.
 The exercise uses temporary data directories, disposable signers and two
 encrypted in-process calls. It never contacts a model or an existing swarm.
 

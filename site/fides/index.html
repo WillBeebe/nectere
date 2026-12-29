@@ -61,7 +61,7 @@ Summarize what a worker has delivered, with dissent and appeals preserved, and c
 
 ## Get Fides
 
-Fides ships in Nectere bundles as `bin/fides`. From a source checkout, build it with Go 1.26 or newer.
+Fides ships in Nectere bundles as `bin/fides`. From a source checkout, build it with Go 1.27 or newer.
 
 ```sh
 git clone https://github.com/WillBeebe/nectere.git
@@ -350,12 +350,12 @@ Fides checks what a worker has already delivered. [Cogitamus](https://cogitamus.
   </div>
   <div class="folio between"><h2>Run it locally</h2><span class="eyebrow interactive folio-step">Step 01 of 03</span></div>
   <nav class="chapters interactive" aria-label="Getting started"><a href="#guide/start"><i>01</i>Get Fides</a><a href="#guide/compute"><i>02</i>Compute a standing</a><a href="#guide/verify"><i>03</i>Verify it</a></nav>
-  <div class="chapters-body"><article data-chapter="start"><p>Fides ships in Nectere bundles as <code>bin/fides</code>. From a source checkout, build it with Go 1.26 or newer.</p><div class="commands"><pre><code>git clone https://github.com/WillBeebe/nectere.git
+  <div class="chapters-body"><article data-chapter="start"><p>Fides ships in Nectere bundles as <code>bin/fides</code>. From a source checkout, build it with Go 1.27 or newer.</p><div class="commands"><pre><code>git clone https://github.com/WillBeebe/nectere.git
 cd nectere
 go build -o bin/fides ./cmd/fides</code></pre><button class="small interactive" type="button" data-copy>Copy commands</button></div><a class="more interactive" href="#guide/compute">Compute a standing →</a></article><article data-chapter="compute"><p>The first example uses synthetic identities. Expect <code>accepted</code> and <code>with_dissent</code> to both equal 1.</p><div class="commands"><pre><code>example=fides/testdata
 bin/fides compute --pins &quot;$example/pins.json&quot; --proofs &quot;$example/handoff.json&quot;</code></pre><button class="small interactive" type="button" data-copy>Copy commands</button></div><a class="more interactive" href="#guide/verify">Verify it →</a></article><article data-chapter="verify"><p>Verification prints <code>verified</code> and exits successfully. Change either count in a copy of the standing and it fails.</p><div class="commands"><pre><code>bin/fides verify --pins &quot;$example/pins.json&quot; --proofs &quot;$example/handoff.json&quot; \
   --standing &quot;$example/standing.json&quot;</code></pre><button class="small interactive" type="button" data-copy>Copy commands</button></div><a class="more" href="#inspector/accepted">Inspect the standing →</a></article></div>
-  <div class="foot between"><span>Go 1.26+ · Apache 2.0</span><a href="https://github.com/WillBeebe/nectere/blob/main/docs/FIDES.md" target="_blank" rel="noopener">Read the README ↗</a></div>
+  <div class="foot between"><span>Go 1.27+ · Apache 2.0</span><a href="https://github.com/WillBeebe/nectere/blob/main/docs/FIDES.md" target="_blank" rel="noopener">Read the README ↗</a></div>
   <div class="notes"><details><summary>How do I check a worker from my own swarm?</summary><p>Export the raw proofs while connected to the swarm’s host and treat the file as sensitive. Then compute and verify against your own pins.</p><div class="commands"><pre><code>dag-ctl swarm verify &quot;$swarm_id&quot; --raw &gt; proofs.json
 dag-ctl standing compute --pins pins.json --proofs proofs.json &gt; standing.json
 dag-ctl standing verify --standing standing.json --pins pins.json --proofs proofs.json</code></pre><button class="small interactive" type="button" data-copy>Copy</button></div></details><details><summary>What are the input limits?</summary><p>The CLI limits total input to 32 MiB, JSON depth to 64 and each array or object to 8,192 entries.</p></details></div>

@@ -8,7 +8,7 @@
 
 [Experiment decisions and shared baselines](PROMOTIONS.md) · [Memoria reader and replay](memory/elora/shared/learned/transfer/imagination/README.md) · [Measuring planner refinements](memory/refinements/README.md)
 
-Run `./verify.sh --native` here with Go 1.26 and the module cache populated. It checks the registered studies, reproduces the frozen game scores, refits the graph readers, checks the swarm trials and trains a [task-start candidate](lessons/start/README.md) against the signed Fari router. This path needs no Python, Node, GPU, live daemon or paid inference. The original research pilots still use their historical toolchain with `./verify.sh`.
+Run `./verify.sh --native` here with Go 1.27 and the module cache populated. It checks the registered studies, reproduces the frozen game scores, refits the graph readers, checks the swarm trials and trains a [task-start candidate](lessons/start/README.md) against the signed Fari router. This path needs no Python, Node, GPU, live daemon or paid inference. The original research pilots still use their historical toolchain with `./verify.sh`.
 
 **The first $100 · Local pilots, dialogue and decision trials complete**
 

@@ -9,7 +9,7 @@ Summarize what a worker has delivered, with dissent and appeals preserved, and c
 
 ## Get Fides
 
-Fides ships in Nectere bundles as `bin/fides`. From a source checkout, build it with Go 1.26 or newer.
+Fides ships in Nectere bundles as `bin/fides`. From a source checkout, build it with Go 1.27 or newer.
 
 ```sh
 git clone https://github.com/WillBeebe/nectere.git

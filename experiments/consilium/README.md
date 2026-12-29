@@ -4,7 +4,7 @@ Two coordinator-only Nectere swarms deliberate in one process. They have distinc
 
 The memory coordinator proposes an archive order and a candidate outside the archive. The discovery coordinator challenges a plan that starts with the last established peer after confidence ran out. It returns the proposed discovery and a challenge bit. The memory coordinator can rotate the archive to a distinct former contact. A group-local gate chooses recall or discovery, then checks that the reply and final route match the current offer. A retained contact needs no discussion. The [exchange](../../internal/consilium/pair.go) checks each local Fari board receipt and binds the round trip to the swarm IDs and turn. The reader also checks group, practice tick, offer, reply and selected peer. Keep one owner per reader. Only a subsequent successful practice call can advance the evidence.
 
-Run from a development checkout with Go 1.26 or later.
+Run from a development checkout with Go 1.27 or later.
 
 ```sh
 go run ./experiments/consilium

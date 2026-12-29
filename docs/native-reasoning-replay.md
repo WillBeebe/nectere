@@ -7,7 +7,7 @@
 
 ## 1. Test Environment & Compiled Schema/Policy Digests
 
-All measurements below were captured via `nex_verify_run` (BuildBroker with `GOMAXPROCS=4` and `-p 2`, Go code tree `48a61a7cca5e`) on `linux/amd64` (`CPUs=24`, `Intel(R) Xeon(R) CPU @ 2.20GHz`, Go 1.26.0):
+All measurements below were captured via `nex_verify_run` (BuildBroker with `GOMAXPROCS=4` and `-p 2`, Go code tree `48a61a7cca5e`) on `linux/amd64` (`CPUs=24`, `Intel(R) Xeon(R) CPU @ 2.20GHz`, Go 1.27):
 
 - **Harness package:** [internal/turnloop/replay](../internal/turnloop/replay/doc.go)
 - **Schema version:** `nectere/turnloop-contract/v1`

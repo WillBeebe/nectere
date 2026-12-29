@@ -1,6 +1,6 @@
 module github.com/WillBeebe/nectere/v2/integration/correctiondrill
 
-go 1.26.0
+go 1.27.0
 
 require (
 	github.com/WillBeebe/cogitamus v0.3.2

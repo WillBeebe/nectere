@@ -1,6 +1,6 @@
 # Nectere runtime
 
-The module `github.com/WillBeebe/nectere/runtime` contains reusable parts of the Ada background worker. It uses the Go 1.26 standard library and `github.com/WillBeebe/mater`. A host can integrate it without importing the orchestration daemon, its transport versions or its database driver. From the repository root run `make test-runtime` or `GOWORK=off go -C runtime test -race ./...`.
+The module `github.com/WillBeebe/nectere/runtime` contains reusable parts of the Ada background worker. It uses the Go 1.27 standard library and `github.com/WillBeebe/mater`. A host can integrate it without importing the orchestration daemon, its transport versions or its database driver. From the repository root run `make test-runtime` or `GOWORK=off go -C runtime test -race ./...`.
 
 | Package | Runtime responsibilities | Host responsibilities |
 | --- | --- | --- |

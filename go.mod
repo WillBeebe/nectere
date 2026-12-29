@@ -1,6 +1,6 @@
 module github.com/WillBeebe/nectere/v2
 
-go 1.26.0
+go 1.27.0
 
 require (
 	github.com/WillBeebe/ada-conversation v0.2.0
