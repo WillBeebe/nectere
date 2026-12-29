@@ -1,6 +1,6 @@
 # Upgrading to Nectere 2
 
-**Nectere 2.0.0** introduced [Fari 5.0.0](https://github.com/WillBeebe/fari/releases/tag/v5.0.0) and Comlink 1.6.0; the current checkout (**2.8.2**) pins `github.com/WillBeebe/comlink` `v1.8.1` and `github.com/WillBeebe/fari/wire` `v0.3.2` in [go.mod](../go.mod). It pins [Nectere Extensions 1.5.2](https://github.com/WillBeebe/nectere-extensions/releases/tag/v1.5.2) at signed registry sequence 4 (2.0.0 initially pinned 1.2.0 at sequence 3). The five approvals and two witness assignments are unchanged. Apple Developer ID signing and notarization remain deferred.
+**Nectere 2.0.0** introduced [Fari 5.0.0](https://github.com/WillBeebe/fari/releases/tag/v5.0.0) and Comlink 1.6.0; the current checkout (**2.9.0**) pins `github.com/WillBeebe/comlink` `v1.8.2` and `github.com/WillBeebe/fari/wire` `v0.4.0` in [go.mod](../go.mod). It pins [Nectere Extensions 1.5.2](https://github.com/WillBeebe/nectere-extensions/releases/tag/v1.5.2) at signed registry sequence 4 (2.0.0 initially pinned 1.2.0 at sequence 3). The five approvals and two witness assignments are unchanged. Apple Developer ID signing and notarization remain deferred.
 
 Catena 1.0.0 pins Nectere 1.29.1. Keep that version and a matching store backup for a return to the previous major. The 1.29.0 Mac build fails at TurnLoop startup and is unsuitable for rollback on macOS.
 
@@ -12,7 +12,7 @@ Four-track [Fari 5 calls](fari.md#run-a-four-track-fari-5-call) remain opt-in. T
 
 ## Go consumers
 
-The root module now uses `github.com/WillBeebe/nectere/v2`. Select the current release with `go get github.com/WillBeebe/nectere/v2@v2.8.2` (or `@v2.0.0` for the initial v2 baseline), update imports, run `go mod tidy` and test the consuming module.
+The root module now uses `github.com/WillBeebe/nectere/v2`. Select the current release with `go get github.com/WillBeebe/nectere/v2@v2.9.0` (or `@v2.0.0` for the initial v2 baseline), update imports, run `go mod tidy` and test the consuming module.
 
 | Package | v2 import |
 | --- | --- |
