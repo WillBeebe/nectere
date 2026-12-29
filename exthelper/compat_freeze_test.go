@@ -726,7 +726,7 @@ func TestCompat_FrozenHelperCompiledAgainstV2ExthelperInterface(t *testing.T) {
 
 	extDir := t.TempDir()
 	goMod := fmt.Sprintf(
-		"module example.com/frozen-v2-compat-helper\n\ngo 1.26.0\n\nrequire (\n\tgithub.com/WillBeebe/nectere/sdk v0.1.0 // indirect\n\tgithub.com/WillBeebe/nectere/v2 v2.7.0\n)\n\nreplace github.com/WillBeebe/nectere/v2 => %s\nreplace github.com/WillBeebe/nectere/sdk => %s\n",
+		"module example.com/frozen-v2-compat-helper\n\ngo 1.27.0\n\nrequire (\n\tgithub.com/WillBeebe/nectere/sdk v0.1.0 // indirect\n\tgithub.com/WillBeebe/nectere/v2 v2.7.0\n)\n\nreplace github.com/WillBeebe/nectere/v2 => %s\nreplace github.com/WillBeebe/nectere/sdk => %s\n",
 		repoRoot, sdkDir,
 	)
 	if err := os.WriteFile(filepath.Join(extDir, "go.mod"), []byte(goMod), 0o600); err != nil {

@@ -25,7 +25,7 @@ func TestExternalSampleHelper_BuildsIsolatedAndExecutes(t *testing.T) {
 	}
 
 	sampleDir := t.TempDir()
-	goMod := "module example.com/sample-helper\n\ngo 1.26.0\n\nrequire github.com/WillBeebe/nectere/sdk v0.1.0\n\nreplace github.com/WillBeebe/nectere/sdk => " + sdkDir + "\n"
+	goMod := "module example.com/sample-helper\n\ngo 1.27.0\n\nrequire github.com/WillBeebe/nectere/sdk v0.1.0\n\nreplace github.com/WillBeebe/nectere/sdk => " + sdkDir + "\n"
 	if err := os.WriteFile(filepath.Join(sampleDir, "go.mod"), []byte(goMod), 0o600); err != nil {
 		t.Fatalf("write sample go.mod: %v", err)
 	}
