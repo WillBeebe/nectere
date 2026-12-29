@@ -2,12 +2,12 @@ github.com/WillBeebe/fabrica v0.2.0 h1:y0uOrPz61OpsZZqESSFnGpCVtvAlpuTezrdN2iIwX
 github.com/WillBeebe/fabrica v0.2.0/go.mod h1:JKr+G17zHJnKh/2QgMzLgXZzB5+HQron/HIQHDCv1lY=
 github.com/WillBeebe/fari/file v0.2.1 h1:S1OSUpOmgfkiVIMZdoCNMYOUuEkEQPQsQyWptNC2Rww=
 github.com/WillBeebe/fari/file v0.2.1/go.mod h1:JIP6ZmAVCS8s8Kf8PWcideUM4aruNWfdrLFKYbpZSvY=
-github.com/WillBeebe/nectere-extensions v1.5.1 h1:Yv782Z/1/3WzwJdx2m5jUNbFIwLx2zeHzF/XiQRHjJw=
-github.com/WillBeebe/nectere-extensions v1.5.1/go.mod h1:l+xczCoT4oOG/S+ZLzIhUT2Magt/suh30tcB+21Xk6g=
+github.com/WillBeebe/nectere-extensions v1.5.2 h1:XWGM/eTaDLIOtEYohss39Z1pGjpxNV8ZbfwRYlXrrVY=
+github.com/WillBeebe/nectere-extensions v1.5.2/go.mod h1:yrGZx+16IA5Kw2Rg90ahuP3RrVaySSd7IPUHDhRWcvw=
 github.com/WillBeebe/nectere/sdk v0.1.0 h1:M4D2aOF4sqGamg+B0y7pXmG5luUjDT6f1yv/xHK3IcY=
 github.com/WillBeebe/nectere/sdk v0.1.0/go.mod h1:CrzUXbZ7OlURCncUG3dS4zRFmPU2UY3w3jYWfczgM0E=
-github.com/WillBeebe/nectere/v2 v2.8.1 h1:8xKjZsfx39rdVgkEcCTg2vOtCmf+UrebES0g1muNVd4=
-github.com/WillBeebe/nectere/v2 v2.8.1/go.mod h1:ZOCGbCjKAs91NlPF8CgMpuzDNemC2H+QqXvVhEPwwTU=
+github.com/WillBeebe/nectere/v2 v2.8.2 h1:+obQoDDQnpme8m3cPxD/hIa7uIaGvbhnIYCv7e3b4gc=
+github.com/WillBeebe/nectere/v2 v2.8.2/go.mod h1:+hfxPKAeUM3n7pIQif7Rwf2TIjzqoC+N2wY20bpR42s=
 github.com/WillBeebe/nexum/v3 v3.12.1 h1:jsm7WwxzNdpQBPXr4OBZLciiZuBM8vbrq3PFtxZP+x0=
 github.com/WillBeebe/nexum/v3 v3.12.1/go.mod h1:oy+OgxW3GPH2IoJQBtXN30ZU/MXQuG5xp5lGm/CAEoY=
 github.com/WillBeebe/speculum v0.3.1 h1:BmNhVfUaEoj+XJ4asRph2SiEg/PtENn1miAev3eNZBk=

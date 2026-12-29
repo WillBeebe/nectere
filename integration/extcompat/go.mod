@@ -3,9 +3,9 @@ module github.com/WillBeebe/nectere/v2/integration/extcompat
 go 1.26.0
 
 require (
-	github.com/WillBeebe/nectere-extensions v1.5.1
+	github.com/WillBeebe/nectere-extensions v1.5.2
 	github.com/WillBeebe/nectere/sdk v0.1.0
-	github.com/WillBeebe/nectere/v2 v2.8.1
+	github.com/WillBeebe/nectere/v2 v2.8.2
 )
 
 require (
