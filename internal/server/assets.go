@@ -68,6 +68,7 @@ var appJSManifest = []appJSFamily{
 		modules: []string{
 			"assets/js/04_graph.js",
 			"assets/js/04_graph_cathedral.js",
+			"assets/js/04_graph_providers.js",
 			"assets/js/04_graph_celestial.js",
 			"assets/js/04_graph_layout.js",
 			"assets/js/04_graph_nodes.js",
@@ -133,6 +134,7 @@ var appJSChunkManifest = []appJSFamily{
 			"assets/js/03_ui_prefs.js",
 			"assets/js/04_graph.js",
 			"assets/js/04_graph_cathedral.js",
+			"assets/js/04_graph_providers.js",
 			"assets/js/04_graph_layout.js",
 			"assets/js/04_graph_nodes.js",
 			"assets/js/04_graph_canvas.js",

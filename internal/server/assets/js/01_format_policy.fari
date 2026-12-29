@@ -24,6 +24,7 @@ export record PlasmaSpec
     core: Utf8<0, 16>
     celestial: Bool
     cathedral: Bool
+    emblem: Bool
     c0: Utf8<0, 16>
     c1: Utf8<0, 16>
     c2: Utf8<0, 16>
@@ -226,32 +227,48 @@ end
 
 export pure fn lookup_element_plasma(key: Utf8<0, 32>) -> PlasmaSpec
     match key
-        "h"          -> PlasmaSpec { found: true, z: 1i32,  shells: [1i32],                         core: "",          celestial: false, cathedral: false, c0: "#f43f5e", c1: "#38bdf8", c2: "#ffe4e6" }
-        "he"         -> PlasmaSpec { found: true, z: 2i32,  shells: [2i32],                         core: "",          celestial: false, cathedral: false, c0: "#fbbf24", c1: "#fb923c", c2: "#fef3c7" }
-        "li"         -> PlasmaSpec { found: true, z: 3i32,  shells: [2i32, 1i32],                   core: "",          celestial: false, cathedral: false, c0: "#e11d48", c1: "#fb7185", c2: "#ffe4e6" }
-        "b"          -> PlasmaSpec { found: true, z: 5i32,  shells: [2i32, 3i32],                   core: "",          celestial: false, cathedral: false, c0: "#22c55e", c1: "#4ade80", c2: "#dcfce7" }
-        "c"          -> PlasmaSpec { found: true, z: 6i32,  shells: [2i32, 4i32],                   core: "",          celestial: false, cathedral: false, c0: "#2dd4bf", c1: "#38bdf8", c2: "#ccfbf1" }
-        "ne"         -> PlasmaSpec { found: true, z: 10i32, shells: [2i32, 8i32],                   core: "",          celestial: false, cathedral: false, c0: "#ff5722", c1: "#ff9800", c2: "#fff3c4" }
-        "si"         -> PlasmaSpec { found: true, z: 14i32, shells: [2i32, 8i32, 4i32],             core: "",          celestial: false, cathedral: false, c0: "#93c5fd", c1: "#818cf8", c2: "#eff6ff" }
-        "ar"         -> PlasmaSpec { found: true, z: 18i32, shells: [2i32, 8i32, 8i32],             core: "",          celestial: false, cathedral: false, c0: "#a855f7", c1: "#6366f1", c2: "#f3e8ff" }
-        "ti"         -> PlasmaSpec { found: true, z: 22i32, shells: [2i32, 8i32, 10i32, 2i32],      core: "",          celestial: false, cathedral: false, c0: "#60a5fa", c1: "#38bdf8", c2: "#f8fafc" }
-        "ga"         -> PlasmaSpec { found: true, z: 31i32, shells: [2i32, 8i32, 18i32, 3i32],      core: "",          celestial: false, cathedral: false, c0: "#8b5cf6", c1: "#c084fc", c2: "#ede9fe" }
-        "kr"         -> PlasmaSpec { found: true, z: 36i32, shells: [2i32, 8i32, 18i32, 8i32],      core: "",          celestial: false, cathedral: false, c0: "#34d399", c1: "#c084fc", c2: "#f0fdf4" }
-        "xe"         -> PlasmaSpec { found: true, z: 54i32, shells: [2i32, 8i32, 18i32, 18i32, 8i32], core: "",        celestial: false, cathedral: false, c0: "#818cf8", c1: "#38bdf8", c2: "#eef2ff" }
-        "pro-next"   -> PlasmaSpec { found: true, z: 4i32,  shells: [4i32],                         core: "nova",      celestial: false, cathedral: false, c0: "#f59e0b", c1: "#fde047", c2: "#fffbeb" }
-        "flash-next" -> PlasmaSpec { found: true, z: 5i32,  shells: [5i32],                         core: "bolt",      celestial: false, cathedral: false, c0: "#fb923c", c1: "#fde047", c2: "#fffbeb" }
-        "flash-lite" -> PlasmaSpec { found: true, z: 1i32,  shells: [1i32],                         core: "bolt",      celestial: false, cathedral: false, c0: "#14b8a6", c1: "#5eead4", c2: "#f0fdfa" }
-        "3p"         -> PlasmaSpec { found: true, z: 6i32,  shells: [6i32],                         core: "starburst", celestial: false, cathedral: false, c0: "#e07a5f", c1: "#f4a261", c2: "#fff5eb" }
-        "astra"      -> PlasmaSpec { found: true, z: 0i32,  shells: [7i32],                         core: "",          celestial: true,  cathedral: false, c0: "#38bdf8", c1: "#818cf8", c2: "#e0f2fe" }
-        "sol"        -> PlasmaSpec { found: true, z: 0i32,  shells: [4i32],                         core: "",          celestial: true,  cathedral: false, c0: "#fbbf24", c1: "#f97316", c2: "#fef9c3" }
-        "terra"      -> PlasmaSpec { found: true, z: 0i32,  shells: [1i32],                         core: "",          celestial: true,  cathedral: false, c0: "#3b82f6", c1: "#2dd4bf", c2: "#e0f2fe" }
-        "luna"       -> PlasmaSpec { found: true, z: 0i32,  shells: [1i32],                         core: "",          celestial: true,  cathedral: false, c0: "#94a3b8", c1: "#7dd3fc", c2: "#f8fafc" }
-        "octagram"   -> PlasmaSpec { found: true, z: 0i32,  shells: [8i32],                         core: "",          celestial: false, cathedral: true,  c0: "#a855f7", c1: "#facc15", c2: "#fef3c7" }
-        "opus"       -> PlasmaSpec { found: true, z: 0i32,  shells: [12i32],                        core: "",          celestial: false, cathedral: true,  c0: "#f97316", c1: "#fbbf24", c2: "#fef3c7" }
-        "lancet"     -> PlasmaSpec { found: true, z: 0i32,  shells: [6i32],                         core: "",          celestial: false, cathedral: true,  c0: "#f472b6", c1: "#c084fc", c2: "#fdf2f8" }
-        "sonnet"     -> PlasmaSpec { found: true, z: 0i32,  shells: [3i32],                         core: "",          celestial: false, cathedral: true,  c0: "#fb923c", c1: "#fdba74", c2: "#fff7ed" }
-        "haiku"      -> PlasmaSpec { found: true, z: 0i32,  shells: [3i32],                         core: "",          celestial: false, cathedral: true,  c0: "#2dd4bf", c1: "#a7f3d0", c2: "#ccfbf1" }
-        _            -> PlasmaSpec { found: false, z: 0i32, shells: [],                             core: "",          celestial: false, cathedral: false, c0: "", c1: "", c2: "" }
+        "h"             -> PlasmaSpec { found: true, z: 1i32,  shells: [1i32],                         core: "",          celestial: false, cathedral: false, emblem: false, c0: "#f43f5e", c1: "#38bdf8", c2: "#ffe4e6" }
+        "he"            -> PlasmaSpec { found: true, z: 2i32,  shells: [2i32],                         core: "",          celestial: false, cathedral: false, emblem: false, c0: "#fbbf24", c1: "#fb923c", c2: "#fef3c7" }
+        "li"            -> PlasmaSpec { found: true, z: 3i32,  shells: [2i32, 1i32],                   core: "",          celestial: false, cathedral: false, emblem: false, c0: "#e11d48", c1: "#fb7185", c2: "#ffe4e6" }
+        "b"             -> PlasmaSpec { found: true, z: 5i32,  shells: [2i32, 3i32],                   core: "",          celestial: false, cathedral: false, emblem: false, c0: "#22c55e", c1: "#4ade80", c2: "#dcfce7" }
+        "c"             -> PlasmaSpec { found: true, z: 6i32,  shells: [2i32, 4i32],                   core: "",          celestial: false, cathedral: false, emblem: false, c0: "#2dd4bf", c1: "#38bdf8", c2: "#ccfbf1" }
+        "ne"            -> PlasmaSpec { found: true, z: 10i32, shells: [2i32, 8i32],                   core: "",          celestial: false, cathedral: false, emblem: false, c0: "#ff5722", c1: "#ff9800", c2: "#fff3c4" }
+        "si"            -> PlasmaSpec { found: true, z: 14i32, shells: [2i32, 8i32, 4i32],             core: "",          celestial: false, cathedral: false, emblem: false, c0: "#93c5fd", c1: "#818cf8", c2: "#eff6ff" }
+        "ar"            -> PlasmaSpec { found: true, z: 18i32, shells: [2i32, 8i32, 8i32],             core: "",          celestial: false, cathedral: false, emblem: false, c0: "#a855f7", c1: "#6366f1", c2: "#f3e8ff" }
+        "ti"            -> PlasmaSpec { found: true, z: 22i32, shells: [2i32, 8i32, 10i32, 2i32],      core: "",          celestial: false, cathedral: false, emblem: false, c0: "#60a5fa", c1: "#38bdf8", c2: "#f8fafc" }
+        "ga"            -> PlasmaSpec { found: true, z: 31i32, shells: [2i32, 8i32, 18i32, 3i32],      core: "",          celestial: false, cathedral: false, emblem: false, c0: "#8b5cf6", c1: "#c084fc", c2: "#ede9fe" }
+        "kr"            -> PlasmaSpec { found: true, z: 36i32, shells: [2i32, 8i32, 18i32, 8i32],      core: "",          celestial: false, cathedral: false, emblem: false, c0: "#34d399", c1: "#c084fc", c2: "#f0fdf4" }
+        "xe"            -> PlasmaSpec { found: true, z: 54i32, shells: [2i32, 8i32, 18i32, 18i32, 8i32], core: "",        celestial: false, cathedral: false, emblem: false, c0: "#818cf8", c1: "#38bdf8", c2: "#eef2ff" }
+        "pro-next"      -> PlasmaSpec { found: true, z: 4i32,  shells: [4i32],                         core: "nova",      celestial: false, cathedral: false, emblem: false, c0: "#f59e0b", c1: "#fde047", c2: "#fffbeb" }
+        "flash-next"    -> PlasmaSpec { found: true, z: 5i32,  shells: [5i32],                         core: "bolt",      celestial: false, cathedral: false, emblem: false, c0: "#fb923c", c1: "#fde047", c2: "#fffbeb" }
+        "flash-lite"    -> PlasmaSpec { found: true, z: 1i32,  shells: [1i32],                         core: "bolt",      celestial: false, cathedral: false, emblem: false, c0: "#14b8a6", c1: "#5eead4", c2: "#f0fdfa" }
+        "3p"            -> PlasmaSpec { found: true, z: 6i32,  shells: [6i32],                         core: "starburst", celestial: false, cathedral: false, emblem: false, c0: "#94a3b8", c1: "#cbd5e1", c2: "#e2e8f0" }
+        "astra"         -> PlasmaSpec { found: true, z: 0i32,  shells: [7i32],                         core: "",          celestial: true,  cathedral: false, emblem: false, c0: "#38bdf8", c1: "#818cf8", c2: "#e0f2fe" }
+        "sol"           -> PlasmaSpec { found: true, z: 0i32,  shells: [4i32],                         core: "",          celestial: true,  cathedral: false, emblem: false, c0: "#fbbf24", c1: "#f97316", c2: "#fef9c3" }
+        "terra"         -> PlasmaSpec { found: true, z: 0i32,  shells: [1i32],                         core: "",          celestial: true,  cathedral: false, emblem: false, c0: "#3b82f6", c1: "#2dd4bf", c2: "#e0f2fe" }
+        "luna"          -> PlasmaSpec { found: true, z: 0i32,  shells: [1i32],                         core: "",          celestial: true,  cathedral: false, emblem: false, c0: "#94a3b8", c1: "#7dd3fc", c2: "#f8fafc" }
+        "octagram"      -> PlasmaSpec { found: true, z: 0i32,  shells: [8i32],                         core: "",          celestial: false, cathedral: true,  emblem: false, c0: "#a855f7", c1: "#facc15", c2: "#fef3c7" }
+        "opus"          -> PlasmaSpec { found: true, z: 0i32,  shells: [12i32],                        core: "",          celestial: false, cathedral: true,  emblem: false, c0: "#f97316", c1: "#fbbf24", c2: "#fef3c7" }
+        "lancet"        -> PlasmaSpec { found: true, z: 0i32,  shells: [6i32],                         core: "",          celestial: false, cathedral: true,  emblem: false, c0: "#f472b6", c1: "#c084fc", c2: "#fdf2f8" }
+        "sonnet"        -> PlasmaSpec { found: true, z: 0i32,  shells: [3i32],                         core: "",          celestial: false, cathedral: true,  emblem: false, c0: "#fb923c", c1: "#fdba74", c2: "#fff7ed" }
+        "haiku"         -> PlasmaSpec { found: true, z: 0i32,  shells: [3i32],                         core: "",          celestial: false, cathedral: true,  emblem: false, c0: "#2dd4bf", c1: "#a7f3d0", c2: "#ccfbf1" }
+        "grok"          -> PlasmaSpec { found: true, z: 0i32,  shells: [1i32],                         core: "",          celestial: false, cathedral: false, emblem: true,  c0: "#e2e8f0", c1: "#cbd5e1", c2: "#ffffff" }
+        "grok-heavy"    -> PlasmaSpec { found: true, z: 0i32,  shells: [2i32],                         core: "",          celestial: false, cathedral: false, emblem: true,  c0: "#c7d2fe", c1: "#a5b4fc", c2: "#ffffff" }
+        "grok-fast"     -> PlasmaSpec { found: true, z: 0i32,  shells: [1i32],                         core: "",          celestial: false, cathedral: false, emblem: true,  c0: "#cbd5e1", c1: "#94a3b8", c2: "#ffffff" }
+        "composer"      -> PlasmaSpec { found: true, z: 0i32,  shells: [3i32],                         core: "",          celestial: false, cathedral: false, emblem: true,  c0: "#93c5fd", c1: "#60a5fa", c2: "#f8fafc" }
+        "composer-fast" -> PlasmaSpec { found: true, z: 0i32,  shells: [3i32],                         core: "",          celestial: false, cathedral: false, emblem: true,  c0: "#67e8f9", c1: "#22d3ee", c2: "#f8fafc" }
+        "deepseek"      -> PlasmaSpec { found: true, z: 0i32,  shells: [2i32],                         core: "",          celestial: false, cathedral: false, emblem: true,  c0: "#4d6bfe", c1: "#60a5fa", c2: "#bae6fd" }
+        "deepseek-fast" -> PlasmaSpec { found: true, z: 0i32,  shells: [1i32],                         core: "",          celestial: false, cathedral: false, emblem: true,  c0: "#38bdf8", c1: "#3b82f6", c2: "#bae6fd" }
+        "qwen"          -> PlasmaSpec { found: true, z: 0i32,  shells: [6i32],                         core: "",          celestial: false, cathedral: false, emblem: true,  c0: "#7c6cff", c1: "#a855f7", c2: "#e9d5ff" }
+        "kimi"          -> PlasmaSpec { found: true, z: 0i32,  shells: [1i32],                         core: "",          celestial: false, cathedral: false, emblem: true,  c0: "#38bdf8", c1: "#7dd3fc", c2: "#f1f5f9" }
+        "glm"           -> PlasmaSpec { found: true, z: 0i32,  shells: [3i32],                         core: "",          celestial: false, cathedral: false, emblem: true,  c0: "#10b981", c1: "#6ee7b7", c2: "#ecfdf5" }
+        "minimax"       -> PlasmaSpec { found: true, z: 0i32,  shells: [5i32],                         core: "",          celestial: false, cathedral: false, emblem: true,  c0: "#f43f5e", c1: "#fb7185", c2: "#fecdd3" }
+        "mistral"       -> PlasmaSpec { found: true, z: 0i32,  shells: [5i32],                         core: "",          celestial: false, cathedral: false, emblem: true,  c0: "#ff8205", c1: "#ffaf00", c2: "#fff7ed" }
+        "llama"         -> PlasmaSpec { found: true, z: 0i32,  shells: [2i32],                         core: "",          celestial: false, cathedral: false, emblem: true,  c0: "#0082fb", c1: "#38bdf8", c2: "#e0f2fe" }
+        "gemma"         -> PlasmaSpec { found: true, z: 0i32,  shells: [6i32],                         core: "",          celestial: false, cathedral: false, emblem: true,  c0: "#67e8f9", c1: "#60a5fa", c2: "#f8fafc" }
+        "gpt-oss"       -> PlasmaSpec { found: true, z: 0i32,  shells: [3i32],                         core: "",          celestial: false, cathedral: false, emblem: true,  c0: "#2dd4bf", c1: "#5eead4", c2: "#f8fafc" }
+        "nemotron"      -> PlasmaSpec { found: true, z: 0i32,  shells: [2i32],                         core: "",          celestial: false, cathedral: false, emblem: true,  c0: "#76b900", c1: "#a3e635", c2: "#ecfccb" }
+        _               -> PlasmaSpec { found: false, z: 0i32, shells: [],                             core: "",          celestial: false, cathedral: false, emblem: false, c0: "", c1: "", c2: "" }
     end
 end
 
@@ -283,8 +300,24 @@ export pure fn lookup_element_model_entry(key: Utf8<0, 32>) -> ModelBadgeEntry
         "opus"       -> ModelBadgeEntry { found: true, key: "opus",       tone: "opus",     symbol: "Op", atomic_num: "" }
         "lancet"     -> ModelBadgeEntry { found: true, key: "lancet",     tone: "lancet",   symbol: "La", atomic_num: "" }
         "sonnet"     -> ModelBadgeEntry { found: true, key: "sonnet",     tone: "sonnet",   symbol: "So", atomic_num: "" }
-        "haiku"      -> ModelBadgeEntry { found: true, key: "haiku",      tone: "haiku",    symbol: "Ha", atomic_num: "" }
-        _            -> ModelBadgeEntry { found: false, key: "",          tone: "",         symbol: "",  atomic_num: "" }
+        "haiku"         -> ModelBadgeEntry { found: true, key: "haiku",         tone: "haiku",         symbol: "Ha", atomic_num: "" }
+        "grok"          -> ModelBadgeEntry { found: true, key: "grok",          tone: "grok",          symbol: "Gk", atomic_num: "" }
+        "grok-heavy"    -> ModelBadgeEntry { found: true, key: "grok-heavy",    tone: "grok-heavy",    symbol: "GH", atomic_num: "" }
+        "grok-fast"     -> ModelBadgeEntry { found: true, key: "grok-fast",     tone: "grok-fast",     symbol: "Gf", atomic_num: "" }
+        "composer"      -> ModelBadgeEntry { found: true, key: "composer",      tone: "composer",      symbol: "Cm", atomic_num: "" }
+        "composer-fast" -> ModelBadgeEntry { found: true, key: "composer-fast", tone: "composer-fast", symbol: "Cf", atomic_num: "" }
+        "deepseek"      -> ModelBadgeEntry { found: true, key: "deepseek",      tone: "deepseek",      symbol: "DS", atomic_num: "" }
+        "deepseek-fast" -> ModelBadgeEntry { found: true, key: "deepseek-fast", tone: "deepseek-fast", symbol: "DF", atomic_num: "" }
+        "qwen"          -> ModelBadgeEntry { found: true, key: "qwen",          tone: "qwen",          symbol: "Qw", atomic_num: "" }
+        "kimi"          -> ModelBadgeEntry { found: true, key: "kimi",          tone: "kimi",          symbol: "Km", atomic_num: "" }
+        "glm"           -> ModelBadgeEntry { found: true, key: "glm",           tone: "glm",           symbol: "Gl", atomic_num: "" }
+        "minimax"       -> ModelBadgeEntry { found: true, key: "minimax",       tone: "minimax",       symbol: "MM", atomic_num: "" }
+        "mistral"       -> ModelBadgeEntry { found: true, key: "mistral",       tone: "mistral",       symbol: "Mi", atomic_num: "" }
+        "llama"         -> ModelBadgeEntry { found: true, key: "llama",         tone: "llama",         symbol: "Ll", atomic_num: "" }
+        "gemma"         -> ModelBadgeEntry { found: true, key: "gemma",         tone: "gemma",         symbol: "Gm", atomic_num: "" }
+        "gpt-oss"       -> ModelBadgeEntry { found: true, key: "gpt-oss",       tone: "gpt-oss",       symbol: "GO", atomic_num: "" }
+        "nemotron"      -> ModelBadgeEntry { found: true, key: "nemotron",      tone: "nemotron",      symbol: "Nm", atomic_num: "" }
+        _               -> ModelBadgeEntry { found: false, key: "",             tone: "",              symbol: "",   atomic_num: "" }
     end
 end
 
@@ -304,23 +337,44 @@ export pure fn third_party_symbol(hay_lower: Utf8<0, 512>) -> Utf8<0, 8>
     if regex_match("\\bcodex\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
         return "Cx"
     end
+    if regex_match("\\bgpt\\s+oss\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "GO"
+    end
     if regex_match("\\bgpt\\b|\\bopenai\\b|\\bo[134](?:-|\\b)", hay_lower, max_input_bytes: 512, max_steps: 1024) then
         return "GP"
     end
-    if regex_match("\\bllama\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
-        return "Ll"
+    if regex_match("\\bcomposer[0-9]*\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "Cm"
     end
-    if regex_match("\\bmistral\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
-        return "Mi"
+    if regex_match("\\bgrok[0-9]*\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "Gk"
     end
-    if regex_match("\\bqwen\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
-        return "Qw"
-    end
-    if regex_match("\\bdeepseek\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+    if regex_match("\\bdeepseek[0-9]*\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
         return "DS"
     end
-    if regex_match("\\bgrok\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
-        return "Gk"
+    if regex_match("\\bqwen[0-9]*\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "Qw"
+    end
+    if regex_match("\\bkimi[0-9]*\\b|\\bmoonshot\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "Km"
+    end
+    if regex_match("\\bglm[0-9]*\\b|\\bchatglm[0-9]*\\b|\\bzhipu\\b|\\bz\\.ai\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "Gl"
+    end
+    if regex_match("\\bminimax[0-9]*\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "MM"
+    end
+    if regex_match("\\b(?:mistral|mixtral|codestral|devstral|magistral|ministral)[0-9]*\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "Mi"
+    end
+    if regex_match("\\b(?:code)?llama[0-9]*\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "Ll"
+    end
+    if regex_match("\\b(?:code)?gemma[0-9]*\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "Gm"
+    end
+    if regex_match("\\bnemotron[0-9]*\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "Nm"
     end
     "3P"
 end
@@ -347,7 +401,55 @@ export pure fn match_known_model_entry(hay_lower: Utf8<0, 512>) -> ModelBadgeEnt
     if regex_match("\\bhaiku\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
         return lookup_element_model_entry("haiku")
     end
-    if regex_match("\\b(?:claude|anthropic|openai|gpt|codex|llama|mistral|qwen|deepseek|grok|3p)\\b|\\b(?:o1|o3|o4)(?:-|\\b)", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+    if regex_match("\\bcomposer[0-9]*\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        if regex_match("\\b(?:fast|mini|lite|turbo)\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+            return lookup_element_model_entry("composer-fast")
+        end
+        return lookup_element_model_entry("composer")
+    end
+    if regex_match("\\bgrok[0-9]*\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        if regex_match("\\b(?:heavy|max|ultra)\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+            return lookup_element_model_entry("grok-heavy")
+        end
+        if regex_match("\\b(?:fast|mini|lite|turbo|flash)\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+            return lookup_element_model_entry("grok-fast")
+        end
+        return lookup_element_model_entry("grok")
+    end
+    if regex_match("\\bdeepseek[0-9]*\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        if regex_match("\\b(?:fast|flash|lite|mini|turbo)\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+            return lookup_element_model_entry("deepseek-fast")
+        end
+        return lookup_element_model_entry("deepseek")
+    end
+    if regex_match("\\bgpt\\s+oss\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return lookup_element_model_entry("gpt-oss")
+    end
+    if regex_match("\\bqwen[0-9]*\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return lookup_element_model_entry("qwen")
+    end
+    if regex_match("\\bkimi[0-9]*\\b|\\bmoonshot\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return lookup_element_model_entry("kimi")
+    end
+    if regex_match("\\bglm[0-9]*\\b|\\bchatglm[0-9]*\\b|\\bzhipu\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return lookup_element_model_entry("glm")
+    end
+    if regex_match("\\bminimax[0-9]*\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return lookup_element_model_entry("minimax")
+    end
+    if regex_match("\\b(?:mistral|mixtral|codestral|devstral|magistral|ministral)[0-9]*\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return lookup_element_model_entry("mistral")
+    end
+    if regex_match("\\b(?:code)?llama[0-9]*\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return lookup_element_model_entry("llama")
+    end
+    if regex_match("\\b(?:code)?gemma[0-9]*\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return lookup_element_model_entry("gemma")
+    end
+    if regex_match("\\bnemotron[0-9]*\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return lookup_element_model_entry("nemotron")
+    end
+    if regex_match("\\b(?:claude|anthropic|openai|gpt|codex|xai|ollama|lmstudio|3p)\\b|\\b(?:o1|o3|o4)(?:-|\\b)", hay_lower, max_input_bytes: 512, max_steps: 1024) then
         return ModelBadgeEntry { found: true, key: "3p", tone: "3p", symbol: third_party_symbol(hay_lower), atomic_num: "" }
     end
     if regex_match("\\b(?:flash\\s*)?lite\\b|\\btrivial\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
@@ -374,6 +476,54 @@ export pure fn compact_model_tag_rule(norm_lower: Utf8<0, 512>) -> Utf8<0, 16>
     end
     if regex_match("\\bluna\\b", norm_lower, max_input_bytes: 512, max_steps: 1024) then
         return "luna"
+    end
+    if regex_match("\\bcomposer[0-9]*\\b", norm_lower, max_input_bytes: 512, max_steps: 1024) then
+        if regex_match("\\b(?:fast|mini|lite|turbo)\\b", norm_lower, max_input_bytes: 512, max_steps: 1024) then
+            return "comp-f"
+        end
+        return "comp"
+    end
+    if regex_match("\\bgrok[0-9]*\\b", norm_lower, max_input_bytes: 512, max_steps: 1024) then
+        if regex_match("\\b(?:heavy|max|ultra)\\b", norm_lower, max_input_bytes: 512, max_steps: 1024) then
+            return "grok-h"
+        end
+        if regex_match("\\b(?:fast|mini|lite|turbo|flash)\\b", norm_lower, max_input_bytes: 512, max_steps: 1024) then
+            return "grok-f"
+        end
+        return "grok"
+    end
+    if regex_match("\\bdeepseek[0-9]*\\b", norm_lower, max_input_bytes: 512, max_steps: 1024) then
+        if regex_match("\\b(?:fast|flash|lite|mini|turbo)\\b", norm_lower, max_input_bytes: 512, max_steps: 1024) then
+            return "ds-fast"
+        end
+        return "ds"
+    end
+    if regex_match("\\bgpt\\s+oss\\b", norm_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "gpt-oss"
+    end
+    if regex_match("\\bqwen[0-9]*\\b", norm_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "qwen"
+    end
+    if regex_match("\\bkimi[0-9]*\\b|\\bmoonshot\\b", norm_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "kimi"
+    end
+    if regex_match("\\bglm[0-9]*\\b|\\bchatglm[0-9]*\\b|\\bzhipu\\b", norm_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "glm"
+    end
+    if regex_match("\\bminimax[0-9]*\\b", norm_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "minimax"
+    end
+    if regex_match("\\b(?:mistral|mixtral|codestral|devstral|magistral|ministral)[0-9]*\\b", norm_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "mistral"
+    end
+    if regex_match("\\b(?:code)?llama[0-9]*\\b", norm_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "llama"
+    end
+    if regex_match("\\b(?:code)?gemma[0-9]*\\b", norm_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "gemma"
+    end
+    if regex_match("\\bnemotron[0-9]*\\b", norm_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "nemo"
     end
     if regex_match("\\b(?:flash\\s*)?lite\\b", norm_lower, max_input_bytes: 512, max_steps: 1024) then
         return "lite"

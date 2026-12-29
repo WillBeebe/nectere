@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -16,19 +17,19 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract/internal/resw5"
 )
 
-func findFaricBinary(t *testing.T) string {
+func buildPinnedFaricBinary(t *testing.T) string {
 	t.Helper()
-	if p, err := exec.LookPath("faric"); err == nil {
-		return p
+	binName := "faric"
+	if runtime.GOOS == "windows" {
+		binName = "faric.exe"
 	}
-	home, err := os.UserHomeDir()
-	if err == nil {
-		cand := filepath.Join(home, ".local", "bin", "faric")
-		if info, statErr := os.Stat(cand); statErr == nil && !info.IsDir() {
-			return cand
-		}
+	outPath := filepath.Join(t.TempDir(), binName)
+	cmd := exec.Command("go", "build", "-mod=readonly", "-o", outPath, "github.com/WillBeebe/fari/wire/cmd/faric")
+	cmd.Env = append(os.Environ(), "GOWORK=off")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("go build -mod=readonly github.com/WillBeebe/fari/wire/cmd/faric failed: %v\n%s", err, out)
 	}
-	return ""
+	return outPath
 }
 
 func TestWave5Fari5HeadersLineBudgetsAndReproducibility(t *testing.T) {
@@ -59,7 +60,7 @@ func TestWave5Fari5HeadersLineBudgetsAndReproducibility(t *testing.T) {
 		},
 	}
 
-	faricBin := findFaricBinary(t)
+	faricBin := buildPinnedFaricBinary(t)
 	tmpDir := t.TempDir()
 
 	for _, m := range modules {
@@ -89,9 +90,6 @@ func TestWave5Fari5HeadersLineBudgetsAndReproducibility(t *testing.T) {
 				t.Fatalf("%s missing generated header %q", m.gen, wantHeader)
 			}
 
-			if faricBin == "" {
-				return
-			}
 			chkCmd := exec.Command(faricBin, "check", "-experimental-app", m.src)
 			if out, err := chkCmd.CombinedOutput(); err != nil {
 				t.Fatalf("faric check %s failed: %v\n%s", m.src, err, out)

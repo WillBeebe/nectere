@@ -6,20 +6,24 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
 
-func findFaricBinary(t *testing.T) (string, bool) {
+func buildPinnedFaricBinary(t *testing.T) string {
 	t.Helper()
-	faricPath := filepath.Join("..", "..", "..", "fari", "bin", "faric")
-	if _, err := os.Stat(faricPath); err == nil {
-		return faricPath, true
+	binName := "faric"
+	if runtime.GOOS == "windows" {
+		binName = "faric.exe"
 	}
-	if looked, err := exec.LookPath("faric"); err == nil {
-		return looked, true
+	outPath := filepath.Join(t.TempDir(), binName)
+	cmd := exec.Command("go", "build", "-mod=readonly", "-o", outPath, "github.com/WillBeebe/fari/wire/cmd/faric")
+	cmd.Env = append(os.Environ(), "GOWORK=off")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("go build -mod=readonly github.com/WillBeebe/fari/wire/cmd/faric failed: %v\n%s", err, out)
 	}
-	return "", false
+	return outPath
 }
 
 func TestGeneratedFariArtifactsHeadersAndParity(t *testing.T) {
@@ -85,8 +89,7 @@ func TestGeneratedFariArtifactsHeadersAndParity(t *testing.T) {
 		},
 	}
 
-	faricPath, hasFaric := findFaricBinary(t)
-	tmpDir := t.TempDir()
+	diskArtifacts := make([][]byte, len(cases))
 
 	for i, tc := range cases {
 		diskBytes, err := os.ReadFile(tc.outputPath)
@@ -96,10 +99,13 @@ func TestGeneratedFariArtifactsHeadersAndParity(t *testing.T) {
 		if !strings.HasPrefix(string(diskBytes), tc.wantPrefix) {
 			t.Fatalf("%s: %s missing expected generated header %q", tc.name, tc.outputPath, tc.wantPrefix)
 		}
-		if !hasFaric {
-			continue
-		}
+		diskArtifacts[i] = diskBytes
+	}
 
+	faricPath := buildPinnedFaricBinary(t)
+	tmpDir := t.TempDir()
+	for i, tc := range cases {
+		diskBytes := diskArtifacts[i]
 		checkCmd := exec.Command(faricPath, append(tc.checkArgs, tc.sourcePath)...)
 		if out, err := checkCmd.CombinedOutput(); err != nil {
 			t.Fatalf("%s: faric check failed: %v\n%s", tc.name, err, out)

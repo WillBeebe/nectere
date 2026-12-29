@@ -1,5 +1,5 @@
 /* BEGIN faric app -experimental-app -profile js -global __nectereFormatPolicy 01_format_policy.fari */
-// Source SHA256: 54706794c3c9a9aa2ad7ffb228b3ed2bc7f49d090b1360ae695907ef63b021e4
+// Source SHA256: 77b551d7c6e3a2aba5280177153a0ce217d0849edc393633a22fbb56222bdcdf
 (function (globalScope) {
 'use strict';
 
@@ -2235,7 +2235,7 @@ const _FARI_SCH_11 = {"kind":"Utf8","min":0,"max":16};
 
 const _FARI_TYPES = Object.create(null);
 _FARI_TYPES["BucketStyle"] = {"kind":"Record","name":"BucketStyle","fields":[{"name":"glyph_id","jsonName":"glyph_id","omitIfMissing":false,"type":{"kind":"Utf8","min":0,"max":32}},{"name":"tone_class","jsonName":"tone_class","omitIfMissing":false,"type":{"kind":"Utf8","min":0,"max":32}},{"name":"pill_class","jsonName":"pill_class","omitIfMissing":false,"type":{"kind":"Utf8","min":0,"max":32}}]};
-_FARI_TYPES["PlasmaSpec"] = {"kind":"Record","name":"PlasmaSpec","fields":[{"name":"found","jsonName":"found","omitIfMissing":false,"type":{"kind":"Bool"}},{"name":"z","jsonName":"z","omitIfMissing":false,"type":{"kind":"Int32"}},{"name":"shells","jsonName":"shells","omitIfMissing":false,"type":{"kind":"Seq","min":0,"max":8,"elem":{"kind":"Int32"}}},{"name":"core","jsonName":"core","omitIfMissing":false,"type":{"kind":"Utf8","min":0,"max":16}},{"name":"celestial","jsonName":"celestial","omitIfMissing":false,"type":{"kind":"Bool"}},{"name":"cathedral","jsonName":"cathedral","omitIfMissing":false,"type":{"kind":"Bool"}},{"name":"c0","jsonName":"c0","omitIfMissing":false,"type":{"kind":"Utf8","min":0,"max":16}},{"name":"c1","jsonName":"c1","omitIfMissing":false,"type":{"kind":"Utf8","min":0,"max":16}},{"name":"c2","jsonName":"c2","omitIfMissing":false,"type":{"kind":"Utf8","min":0,"max":16}}]};
+_FARI_TYPES["PlasmaSpec"] = {"kind":"Record","name":"PlasmaSpec","fields":[{"name":"found","jsonName":"found","omitIfMissing":false,"type":{"kind":"Bool"}},{"name":"z","jsonName":"z","omitIfMissing":false,"type":{"kind":"Int32"}},{"name":"shells","jsonName":"shells","omitIfMissing":false,"type":{"kind":"Seq","min":0,"max":8,"elem":{"kind":"Int32"}}},{"name":"core","jsonName":"core","omitIfMissing":false,"type":{"kind":"Utf8","min":0,"max":16}},{"name":"celestial","jsonName":"celestial","omitIfMissing":false,"type":{"kind":"Bool"}},{"name":"cathedral","jsonName":"cathedral","omitIfMissing":false,"type":{"kind":"Bool"}},{"name":"emblem","jsonName":"emblem","omitIfMissing":false,"type":{"kind":"Bool"}},{"name":"c0","jsonName":"c0","omitIfMissing":false,"type":{"kind":"Utf8","min":0,"max":16}},{"name":"c1","jsonName":"c1","omitIfMissing":false,"type":{"kind":"Utf8","min":0,"max":16}},{"name":"c2","jsonName":"c2","omitIfMissing":false,"type":{"kind":"Utf8","min":0,"max":16}}]};
 _FARI_TYPES["ModelBadgeEntry"] = {"kind":"Record","name":"ModelBadgeEntry","fields":[{"name":"found","jsonName":"found","omitIfMissing":false,"type":{"kind":"Bool"}},{"name":"key","jsonName":"key","omitIfMissing":false,"type":{"kind":"Utf8","min":0,"max":16}},{"name":"tone","jsonName":"tone","omitIfMissing":false,"type":{"kind":"Utf8","min":0,"max":16}},{"name":"symbol","jsonName":"symbol","omitIfMissing":false,"type":{"kind":"Utf8","min":0,"max":8}},{"name":"atomic_num","jsonName":"atomic_num","omitIfMissing":false,"type":{"kind":"Utf8","min":0,"max":16}}]};
 _FARI_TYPES["PlasmaDomVars"] = {"kind":"Record","name":"PlasmaDomVars","fields":[{"name":"brightness","jsonName":"brightness","omitIfMissing":false,"type":{"kind":"Float64","nan":"canonical","inf":"reject","rounding":"half_even"}},{"name":"badge_bright","jsonName":"badge_bright","omitIfMissing":false,"type":{"kind":"Float64","nan":"canonical","inf":"reject","rounding":"half_even"}},{"name":"badge_sat","jsonName":"badge_sat","omitIfMissing":false,"type":{"kind":"Float64","nan":"canonical","inf":"reject","rounding":"half_even"}},{"name":"glow_active","jsonName":"glow_active","omitIfMissing":false,"type":{"kind":"Bool"}},{"name":"glow_blur_x100","jsonName":"glow_blur_x100","omitIfMissing":false,"type":{"kind":"Int32"}},{"name":"glow_mix_pct","jsonName":"glow_mix_pct","omitIfMissing":false,"type":{"kind":"Int32"}},{"name":"mist_op","jsonName":"mist_op","omitIfMissing":false,"type":{"kind":"Float64","nan":"canonical","inf":"reject","rounding":"half_even"}},{"name":"boost","jsonName":"boost","omitIfMissing":false,"type":{"kind":"Bool"}}]};
 _FARI_TYPES["BytesCompactParts"] = {"kind":"Record","name":"BytesCompactParts","fields":[{"name":"unit","jsonName":"unit","omitIfMissing":false,"type":{"kind":"Utf8","min":0,"max":4}},{"name":"val_tenths","jsonName":"val_tenths","omitIfMissing":false,"type":{"kind":"Int32"}},{"name":"use_tenths","jsonName":"use_tenths","omitIfMissing":false,"type":{"kind":"Bool"}}]};
@@ -3009,7 +3009,7 @@ function lookup_element_plasma(key) {
         _fari_mmatched_108 = true;
         const _fari_seq_109 = [1];
         const _fari_op_110 = _fari_seq_109;
-        const _fari_rec_111 = _fariBrand("record", { found: true, z: 1, shells: _fari_op_110, core: "", celestial: false, cathedral: false, c0: "#f43f5e", c1: "#38bdf8", c2: "#ffe4e6" });
+        const _fari_rec_111 = _fariBrand("record", { found: true, z: 1, shells: _fari_op_110, core: "", celestial: false, cathedral: false, emblem: false, c0: "#f43f5e", c1: "#38bdf8", c2: "#ffe4e6" });
         _fari_mr_107 = _fari_rec_111;
       }
     }
@@ -3020,7 +3020,7 @@ function lookup_element_plasma(key) {
         _fari_mmatched_108 = true;
         const _fari_seq_112 = [2];
         const _fari_op_113 = _fari_seq_112;
-        const _fari_rec_114 = _fariBrand("record", { found: true, z: 2, shells: _fari_op_113, core: "", celestial: false, cathedral: false, c0: "#fbbf24", c1: "#fb923c", c2: "#fef3c7" });
+        const _fari_rec_114 = _fariBrand("record", { found: true, z: 2, shells: _fari_op_113, core: "", celestial: false, cathedral: false, emblem: false, c0: "#fbbf24", c1: "#fb923c", c2: "#fef3c7" });
         _fari_mr_107 = _fari_rec_114;
       }
     }
@@ -3031,7 +3031,7 @@ function lookup_element_plasma(key) {
         _fari_mmatched_108 = true;
         const _fari_seq_115 = [2, 1];
         const _fari_op_116 = _fari_seq_115;
-        const _fari_rec_117 = _fariBrand("record", { found: true, z: 3, shells: _fari_op_116, core: "", celestial: false, cathedral: false, c0: "#e11d48", c1: "#fb7185", c2: "#ffe4e6" });
+        const _fari_rec_117 = _fariBrand("record", { found: true, z: 3, shells: _fari_op_116, core: "", celestial: false, cathedral: false, emblem: false, c0: "#e11d48", c1: "#fb7185", c2: "#ffe4e6" });
         _fari_mr_107 = _fari_rec_117;
       }
     }
@@ -3042,7 +3042,7 @@ function lookup_element_plasma(key) {
         _fari_mmatched_108 = true;
         const _fari_seq_118 = [2, 3];
         const _fari_op_119 = _fari_seq_118;
-        const _fari_rec_120 = _fariBrand("record", { found: true, z: 5, shells: _fari_op_119, core: "", celestial: false, cathedral: false, c0: "#22c55e", c1: "#4ade80", c2: "#dcfce7" });
+        const _fari_rec_120 = _fariBrand("record", { found: true, z: 5, shells: _fari_op_119, core: "", celestial: false, cathedral: false, emblem: false, c0: "#22c55e", c1: "#4ade80", c2: "#dcfce7" });
         _fari_mr_107 = _fari_rec_120;
       }
     }
@@ -3053,7 +3053,7 @@ function lookup_element_plasma(key) {
         _fari_mmatched_108 = true;
         const _fari_seq_121 = [2, 4];
         const _fari_op_122 = _fari_seq_121;
-        const _fari_rec_123 = _fariBrand("record", { found: true, z: 6, shells: _fari_op_122, core: "", celestial: false, cathedral: false, c0: "#2dd4bf", c1: "#38bdf8", c2: "#ccfbf1" });
+        const _fari_rec_123 = _fariBrand("record", { found: true, z: 6, shells: _fari_op_122, core: "", celestial: false, cathedral: false, emblem: false, c0: "#2dd4bf", c1: "#38bdf8", c2: "#ccfbf1" });
         _fari_mr_107 = _fari_rec_123;
       }
     }
@@ -3064,7 +3064,7 @@ function lookup_element_plasma(key) {
         _fari_mmatched_108 = true;
         const _fari_seq_124 = [2, 8];
         const _fari_op_125 = _fari_seq_124;
-        const _fari_rec_126 = _fariBrand("record", { found: true, z: 10, shells: _fari_op_125, core: "", celestial: false, cathedral: false, c0: "#ff5722", c1: "#ff9800", c2: "#fff3c4" });
+        const _fari_rec_126 = _fariBrand("record", { found: true, z: 10, shells: _fari_op_125, core: "", celestial: false, cathedral: false, emblem: false, c0: "#ff5722", c1: "#ff9800", c2: "#fff3c4" });
         _fari_mr_107 = _fari_rec_126;
       }
     }
@@ -3075,7 +3075,7 @@ function lookup_element_plasma(key) {
         _fari_mmatched_108 = true;
         const _fari_seq_127 = [2, 8, 4];
         const _fari_op_128 = _fari_seq_127;
-        const _fari_rec_129 = _fariBrand("record", { found: true, z: 14, shells: _fari_op_128, core: "", celestial: false, cathedral: false, c0: "#93c5fd", c1: "#818cf8", c2: "#eff6ff" });
+        const _fari_rec_129 = _fariBrand("record", { found: true, z: 14, shells: _fari_op_128, core: "", celestial: false, cathedral: false, emblem: false, c0: "#93c5fd", c1: "#818cf8", c2: "#eff6ff" });
         _fari_mr_107 = _fari_rec_129;
       }
     }
@@ -3086,7 +3086,7 @@ function lookup_element_plasma(key) {
         _fari_mmatched_108 = true;
         const _fari_seq_130 = [2, 8, 8];
         const _fari_op_131 = _fari_seq_130;
-        const _fari_rec_132 = _fariBrand("record", { found: true, z: 18, shells: _fari_op_131, core: "", celestial: false, cathedral: false, c0: "#a855f7", c1: "#6366f1", c2: "#f3e8ff" });
+        const _fari_rec_132 = _fariBrand("record", { found: true, z: 18, shells: _fari_op_131, core: "", celestial: false, cathedral: false, emblem: false, c0: "#a855f7", c1: "#6366f1", c2: "#f3e8ff" });
         _fari_mr_107 = _fari_rec_132;
       }
     }
@@ -3097,7 +3097,7 @@ function lookup_element_plasma(key) {
         _fari_mmatched_108 = true;
         const _fari_seq_133 = [2, 8, 10, 2];
         const _fari_op_134 = _fari_seq_133;
-        const _fari_rec_135 = _fariBrand("record", { found: true, z: 22, shells: _fari_op_134, core: "", celestial: false, cathedral: false, c0: "#60a5fa", c1: "#38bdf8", c2: "#f8fafc" });
+        const _fari_rec_135 = _fariBrand("record", { found: true, z: 22, shells: _fari_op_134, core: "", celestial: false, cathedral: false, emblem: false, c0: "#60a5fa", c1: "#38bdf8", c2: "#f8fafc" });
         _fari_mr_107 = _fari_rec_135;
       }
     }
@@ -3108,7 +3108,7 @@ function lookup_element_plasma(key) {
         _fari_mmatched_108 = true;
         const _fari_seq_136 = [2, 8, 18, 3];
         const _fari_op_137 = _fari_seq_136;
-        const _fari_rec_138 = _fariBrand("record", { found: true, z: 31, shells: _fari_op_137, core: "", celestial: false, cathedral: false, c0: "#8b5cf6", c1: "#c084fc", c2: "#ede9fe" });
+        const _fari_rec_138 = _fariBrand("record", { found: true, z: 31, shells: _fari_op_137, core: "", celestial: false, cathedral: false, emblem: false, c0: "#8b5cf6", c1: "#c084fc", c2: "#ede9fe" });
         _fari_mr_107 = _fari_rec_138;
       }
     }
@@ -3119,7 +3119,7 @@ function lookup_element_plasma(key) {
         _fari_mmatched_108 = true;
         const _fari_seq_139 = [2, 8, 18, 8];
         const _fari_op_140 = _fari_seq_139;
-        const _fari_rec_141 = _fariBrand("record", { found: true, z: 36, shells: _fari_op_140, core: "", celestial: false, cathedral: false, c0: "#34d399", c1: "#c084fc", c2: "#f0fdf4" });
+        const _fari_rec_141 = _fariBrand("record", { found: true, z: 36, shells: _fari_op_140, core: "", celestial: false, cathedral: false, emblem: false, c0: "#34d399", c1: "#c084fc", c2: "#f0fdf4" });
         _fari_mr_107 = _fari_rec_141;
       }
     }
@@ -3130,7 +3130,7 @@ function lookup_element_plasma(key) {
         _fari_mmatched_108 = true;
         const _fari_seq_142 = [2, 8, 18, 18, 8];
         const _fari_op_143 = _fari_seq_142;
-        const _fari_rec_144 = _fariBrand("record", { found: true, z: 54, shells: _fari_op_143, core: "", celestial: false, cathedral: false, c0: "#818cf8", c1: "#38bdf8", c2: "#eef2ff" });
+        const _fari_rec_144 = _fariBrand("record", { found: true, z: 54, shells: _fari_op_143, core: "", celestial: false, cathedral: false, emblem: false, c0: "#818cf8", c1: "#38bdf8", c2: "#eef2ff" });
         _fari_mr_107 = _fari_rec_144;
       }
     }
@@ -3141,7 +3141,7 @@ function lookup_element_plasma(key) {
         _fari_mmatched_108 = true;
         const _fari_seq_145 = [4];
         const _fari_op_146 = _fari_seq_145;
-        const _fari_rec_147 = _fariBrand("record", { found: true, z: 4, shells: _fari_op_146, core: "nova", celestial: false, cathedral: false, c0: "#f59e0b", c1: "#fde047", c2: "#fffbeb" });
+        const _fari_rec_147 = _fariBrand("record", { found: true, z: 4, shells: _fari_op_146, core: "nova", celestial: false, cathedral: false, emblem: false, c0: "#f59e0b", c1: "#fde047", c2: "#fffbeb" });
         _fari_mr_107 = _fari_rec_147;
       }
     }
@@ -3152,7 +3152,7 @@ function lookup_element_plasma(key) {
         _fari_mmatched_108 = true;
         const _fari_seq_148 = [5];
         const _fari_op_149 = _fari_seq_148;
-        const _fari_rec_150 = _fariBrand("record", { found: true, z: 5, shells: _fari_op_149, core: "bolt", celestial: false, cathedral: false, c0: "#fb923c", c1: "#fde047", c2: "#fffbeb" });
+        const _fari_rec_150 = _fariBrand("record", { found: true, z: 5, shells: _fari_op_149, core: "bolt", celestial: false, cathedral: false, emblem: false, c0: "#fb923c", c1: "#fde047", c2: "#fffbeb" });
         _fari_mr_107 = _fari_rec_150;
       }
     }
@@ -3163,7 +3163,7 @@ function lookup_element_plasma(key) {
         _fari_mmatched_108 = true;
         const _fari_seq_151 = [1];
         const _fari_op_152 = _fari_seq_151;
-        const _fari_rec_153 = _fariBrand("record", { found: true, z: 1, shells: _fari_op_152, core: "bolt", celestial: false, cathedral: false, c0: "#14b8a6", c1: "#5eead4", c2: "#f0fdfa" });
+        const _fari_rec_153 = _fariBrand("record", { found: true, z: 1, shells: _fari_op_152, core: "bolt", celestial: false, cathedral: false, emblem: false, c0: "#14b8a6", c1: "#5eead4", c2: "#f0fdfa" });
         _fari_mr_107 = _fari_rec_153;
       }
     }
@@ -3174,7 +3174,7 @@ function lookup_element_plasma(key) {
         _fari_mmatched_108 = true;
         const _fari_seq_154 = [6];
         const _fari_op_155 = _fari_seq_154;
-        const _fari_rec_156 = _fariBrand("record", { found: true, z: 6, shells: _fari_op_155, core: "starburst", celestial: false, cathedral: false, c0: "#e07a5f", c1: "#f4a261", c2: "#fff5eb" });
+        const _fari_rec_156 = _fariBrand("record", { found: true, z: 6, shells: _fari_op_155, core: "starburst", celestial: false, cathedral: false, emblem: false, c0: "#94a3b8", c1: "#cbd5e1", c2: "#e2e8f0" });
         _fari_mr_107 = _fari_rec_156;
       }
     }
@@ -3185,7 +3185,7 @@ function lookup_element_plasma(key) {
         _fari_mmatched_108 = true;
         const _fari_seq_157 = [7];
         const _fari_op_158 = _fari_seq_157;
-        const _fari_rec_159 = _fariBrand("record", { found: true, z: 0, shells: _fari_op_158, core: "", celestial: true, cathedral: false, c0: "#38bdf8", c1: "#818cf8", c2: "#e0f2fe" });
+        const _fari_rec_159 = _fariBrand("record", { found: true, z: 0, shells: _fari_op_158, core: "", celestial: true, cathedral: false, emblem: false, c0: "#38bdf8", c1: "#818cf8", c2: "#e0f2fe" });
         _fari_mr_107 = _fari_rec_159;
       }
     }
@@ -3196,7 +3196,7 @@ function lookup_element_plasma(key) {
         _fari_mmatched_108 = true;
         const _fari_seq_160 = [4];
         const _fari_op_161 = _fari_seq_160;
-        const _fari_rec_162 = _fariBrand("record", { found: true, z: 0, shells: _fari_op_161, core: "", celestial: true, cathedral: false, c0: "#fbbf24", c1: "#f97316", c2: "#fef9c3" });
+        const _fari_rec_162 = _fariBrand("record", { found: true, z: 0, shells: _fari_op_161, core: "", celestial: true, cathedral: false, emblem: false, c0: "#fbbf24", c1: "#f97316", c2: "#fef9c3" });
         _fari_mr_107 = _fari_rec_162;
       }
     }
@@ -3207,7 +3207,7 @@ function lookup_element_plasma(key) {
         _fari_mmatched_108 = true;
         const _fari_seq_163 = [1];
         const _fari_op_164 = _fari_seq_163;
-        const _fari_rec_165 = _fariBrand("record", { found: true, z: 0, shells: _fari_op_164, core: "", celestial: true, cathedral: false, c0: "#3b82f6", c1: "#2dd4bf", c2: "#e0f2fe" });
+        const _fari_rec_165 = _fariBrand("record", { found: true, z: 0, shells: _fari_op_164, core: "", celestial: true, cathedral: false, emblem: false, c0: "#3b82f6", c1: "#2dd4bf", c2: "#e0f2fe" });
         _fari_mr_107 = _fari_rec_165;
       }
     }
@@ -3218,7 +3218,7 @@ function lookup_element_plasma(key) {
         _fari_mmatched_108 = true;
         const _fari_seq_166 = [1];
         const _fari_op_167 = _fari_seq_166;
-        const _fari_rec_168 = _fariBrand("record", { found: true, z: 0, shells: _fari_op_167, core: "", celestial: true, cathedral: false, c0: "#94a3b8", c1: "#7dd3fc", c2: "#f8fafc" });
+        const _fari_rec_168 = _fariBrand("record", { found: true, z: 0, shells: _fari_op_167, core: "", celestial: true, cathedral: false, emblem: false, c0: "#94a3b8", c1: "#7dd3fc", c2: "#f8fafc" });
         _fari_mr_107 = _fari_rec_168;
       }
     }
@@ -3229,7 +3229,7 @@ function lookup_element_plasma(key) {
         _fari_mmatched_108 = true;
         const _fari_seq_169 = [8];
         const _fari_op_170 = _fari_seq_169;
-        const _fari_rec_171 = _fariBrand("record", { found: true, z: 0, shells: _fari_op_170, core: "", celestial: false, cathedral: true, c0: "#a855f7", c1: "#facc15", c2: "#fef3c7" });
+        const _fari_rec_171 = _fariBrand("record", { found: true, z: 0, shells: _fari_op_170, core: "", celestial: false, cathedral: true, emblem: false, c0: "#a855f7", c1: "#facc15", c2: "#fef3c7" });
         _fari_mr_107 = _fari_rec_171;
       }
     }
@@ -3240,7 +3240,7 @@ function lookup_element_plasma(key) {
         _fari_mmatched_108 = true;
         const _fari_seq_172 = [12];
         const _fari_op_173 = _fari_seq_172;
-        const _fari_rec_174 = _fariBrand("record", { found: true, z: 0, shells: _fari_op_173, core: "", celestial: false, cathedral: true, c0: "#f97316", c1: "#fbbf24", c2: "#fef3c7" });
+        const _fari_rec_174 = _fariBrand("record", { found: true, z: 0, shells: _fari_op_173, core: "", celestial: false, cathedral: true, emblem: false, c0: "#f97316", c1: "#fbbf24", c2: "#fef3c7" });
         _fari_mr_107 = _fari_rec_174;
       }
     }
@@ -3251,7 +3251,7 @@ function lookup_element_plasma(key) {
         _fari_mmatched_108 = true;
         const _fari_seq_175 = [6];
         const _fari_op_176 = _fari_seq_175;
-        const _fari_rec_177 = _fariBrand("record", { found: true, z: 0, shells: _fari_op_176, core: "", celestial: false, cathedral: true, c0: "#f472b6", c1: "#c084fc", c2: "#fdf2f8" });
+        const _fari_rec_177 = _fariBrand("record", { found: true, z: 0, shells: _fari_op_176, core: "", celestial: false, cathedral: true, emblem: false, c0: "#f472b6", c1: "#c084fc", c2: "#fdf2f8" });
         _fari_mr_107 = _fari_rec_177;
       }
     }
@@ -3262,7 +3262,7 @@ function lookup_element_plasma(key) {
         _fari_mmatched_108 = true;
         const _fari_seq_178 = [3];
         const _fari_op_179 = _fari_seq_178;
-        const _fari_rec_180 = _fariBrand("record", { found: true, z: 0, shells: _fari_op_179, core: "", celestial: false, cathedral: true, c0: "#fb923c", c1: "#fdba74", c2: "#fff7ed" });
+        const _fari_rec_180 = _fariBrand("record", { found: true, z: 0, shells: _fari_op_179, core: "", celestial: false, cathedral: true, emblem: false, c0: "#fb923c", c1: "#fdba74", c2: "#fff7ed" });
         _fari_mr_107 = _fari_rec_180;
       }
     }
@@ -3273,8 +3273,184 @@ function lookup_element_plasma(key) {
         _fari_mmatched_108 = true;
         const _fari_seq_181 = [3];
         const _fari_op_182 = _fari_seq_181;
-        const _fari_rec_183 = _fariBrand("record", { found: true, z: 0, shells: _fari_op_182, core: "", celestial: false, cathedral: true, c0: "#2dd4bf", c1: "#a7f3d0", c2: "#ccfbf1" });
+        const _fari_rec_183 = _fariBrand("record", { found: true, z: 0, shells: _fari_op_182, core: "", celestial: false, cathedral: true, emblem: false, c0: "#2dd4bf", c1: "#a7f3d0", c2: "#ccfbf1" });
         _fari_mr_107 = _fari_rec_183;
+      }
+    }
+  }
+  if (!_fari_mmatched_108) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_106, "grok")) {
+      if (true) {
+        _fari_mmatched_108 = true;
+        const _fari_seq_184 = [1];
+        const _fari_op_185 = _fari_seq_184;
+        const _fari_rec_186 = _fariBrand("record", { found: true, z: 0, shells: _fari_op_185, core: "", celestial: false, cathedral: false, emblem: true, c0: "#e2e8f0", c1: "#cbd5e1", c2: "#ffffff" });
+        _fari_mr_107 = _fari_rec_186;
+      }
+    }
+  }
+  if (!_fari_mmatched_108) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_106, "grok-heavy")) {
+      if (true) {
+        _fari_mmatched_108 = true;
+        const _fari_seq_187 = [2];
+        const _fari_op_188 = _fari_seq_187;
+        const _fari_rec_189 = _fariBrand("record", { found: true, z: 0, shells: _fari_op_188, core: "", celestial: false, cathedral: false, emblem: true, c0: "#c7d2fe", c1: "#a5b4fc", c2: "#ffffff" });
+        _fari_mr_107 = _fari_rec_189;
+      }
+    }
+  }
+  if (!_fari_mmatched_108) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_106, "grok-fast")) {
+      if (true) {
+        _fari_mmatched_108 = true;
+        const _fari_seq_190 = [1];
+        const _fari_op_191 = _fari_seq_190;
+        const _fari_rec_192 = _fariBrand("record", { found: true, z: 0, shells: _fari_op_191, core: "", celestial: false, cathedral: false, emblem: true, c0: "#cbd5e1", c1: "#94a3b8", c2: "#ffffff" });
+        _fari_mr_107 = _fari_rec_192;
+      }
+    }
+  }
+  if (!_fari_mmatched_108) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_106, "composer")) {
+      if (true) {
+        _fari_mmatched_108 = true;
+        const _fari_seq_193 = [3];
+        const _fari_op_194 = _fari_seq_193;
+        const _fari_rec_195 = _fariBrand("record", { found: true, z: 0, shells: _fari_op_194, core: "", celestial: false, cathedral: false, emblem: true, c0: "#93c5fd", c1: "#60a5fa", c2: "#f8fafc" });
+        _fari_mr_107 = _fari_rec_195;
+      }
+    }
+  }
+  if (!_fari_mmatched_108) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_106, "composer-fast")) {
+      if (true) {
+        _fari_mmatched_108 = true;
+        const _fari_seq_196 = [3];
+        const _fari_op_197 = _fari_seq_196;
+        const _fari_rec_198 = _fariBrand("record", { found: true, z: 0, shells: _fari_op_197, core: "", celestial: false, cathedral: false, emblem: true, c0: "#67e8f9", c1: "#22d3ee", c2: "#f8fafc" });
+        _fari_mr_107 = _fari_rec_198;
+      }
+    }
+  }
+  if (!_fari_mmatched_108) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_106, "deepseek")) {
+      if (true) {
+        _fari_mmatched_108 = true;
+        const _fari_seq_199 = [2];
+        const _fari_op_200 = _fari_seq_199;
+        const _fari_rec_201 = _fariBrand("record", { found: true, z: 0, shells: _fari_op_200, core: "", celestial: false, cathedral: false, emblem: true, c0: "#4d6bfe", c1: "#60a5fa", c2: "#bae6fd" });
+        _fari_mr_107 = _fari_rec_201;
+      }
+    }
+  }
+  if (!_fari_mmatched_108) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_106, "deepseek-fast")) {
+      if (true) {
+        _fari_mmatched_108 = true;
+        const _fari_seq_202 = [1];
+        const _fari_op_203 = _fari_seq_202;
+        const _fari_rec_204 = _fariBrand("record", { found: true, z: 0, shells: _fari_op_203, core: "", celestial: false, cathedral: false, emblem: true, c0: "#38bdf8", c1: "#3b82f6", c2: "#bae6fd" });
+        _fari_mr_107 = _fari_rec_204;
+      }
+    }
+  }
+  if (!_fari_mmatched_108) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_106, "qwen")) {
+      if (true) {
+        _fari_mmatched_108 = true;
+        const _fari_seq_205 = [6];
+        const _fari_op_206 = _fari_seq_205;
+        const _fari_rec_207 = _fariBrand("record", { found: true, z: 0, shells: _fari_op_206, core: "", celestial: false, cathedral: false, emblem: true, c0: "#7c6cff", c1: "#a855f7", c2: "#e9d5ff" });
+        _fari_mr_107 = _fari_rec_207;
+      }
+    }
+  }
+  if (!_fari_mmatched_108) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_106, "kimi")) {
+      if (true) {
+        _fari_mmatched_108 = true;
+        const _fari_seq_208 = [1];
+        const _fari_op_209 = _fari_seq_208;
+        const _fari_rec_210 = _fariBrand("record", { found: true, z: 0, shells: _fari_op_209, core: "", celestial: false, cathedral: false, emblem: true, c0: "#38bdf8", c1: "#7dd3fc", c2: "#f1f5f9" });
+        _fari_mr_107 = _fari_rec_210;
+      }
+    }
+  }
+  if (!_fari_mmatched_108) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_106, "glm")) {
+      if (true) {
+        _fari_mmatched_108 = true;
+        const _fari_seq_211 = [3];
+        const _fari_op_212 = _fari_seq_211;
+        const _fari_rec_213 = _fariBrand("record", { found: true, z: 0, shells: _fari_op_212, core: "", celestial: false, cathedral: false, emblem: true, c0: "#10b981", c1: "#6ee7b7", c2: "#ecfdf5" });
+        _fari_mr_107 = _fari_rec_213;
+      }
+    }
+  }
+  if (!_fari_mmatched_108) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_106, "minimax")) {
+      if (true) {
+        _fari_mmatched_108 = true;
+        const _fari_seq_214 = [5];
+        const _fari_op_215 = _fari_seq_214;
+        const _fari_rec_216 = _fariBrand("record", { found: true, z: 0, shells: _fari_op_215, core: "", celestial: false, cathedral: false, emblem: true, c0: "#f43f5e", c1: "#fb7185", c2: "#fecdd3" });
+        _fari_mr_107 = _fari_rec_216;
+      }
+    }
+  }
+  if (!_fari_mmatched_108) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_106, "mistral")) {
+      if (true) {
+        _fari_mmatched_108 = true;
+        const _fari_seq_217 = [5];
+        const _fari_op_218 = _fari_seq_217;
+        const _fari_rec_219 = _fariBrand("record", { found: true, z: 0, shells: _fari_op_218, core: "", celestial: false, cathedral: false, emblem: true, c0: "#ff8205", c1: "#ffaf00", c2: "#fff7ed" });
+        _fari_mr_107 = _fari_rec_219;
+      }
+    }
+  }
+  if (!_fari_mmatched_108) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_106, "llama")) {
+      if (true) {
+        _fari_mmatched_108 = true;
+        const _fari_seq_220 = [2];
+        const _fari_op_221 = _fari_seq_220;
+        const _fari_rec_222 = _fariBrand("record", { found: true, z: 0, shells: _fari_op_221, core: "", celestial: false, cathedral: false, emblem: true, c0: "#0082fb", c1: "#38bdf8", c2: "#e0f2fe" });
+        _fari_mr_107 = _fari_rec_222;
+      }
+    }
+  }
+  if (!_fari_mmatched_108) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_106, "gemma")) {
+      if (true) {
+        _fari_mmatched_108 = true;
+        const _fari_seq_223 = [6];
+        const _fari_op_224 = _fari_seq_223;
+        const _fari_rec_225 = _fariBrand("record", { found: true, z: 0, shells: _fari_op_224, core: "", celestial: false, cathedral: false, emblem: true, c0: "#67e8f9", c1: "#60a5fa", c2: "#f8fafc" });
+        _fari_mr_107 = _fari_rec_225;
+      }
+    }
+  }
+  if (!_fari_mmatched_108) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_106, "gpt-oss")) {
+      if (true) {
+        _fari_mmatched_108 = true;
+        const _fari_seq_226 = [3];
+        const _fari_op_227 = _fari_seq_226;
+        const _fari_rec_228 = _fariBrand("record", { found: true, z: 0, shells: _fari_op_227, core: "", celestial: false, cathedral: false, emblem: true, c0: "#2dd4bf", c1: "#5eead4", c2: "#f8fafc" });
+        _fari_mr_107 = _fari_rec_228;
+      }
+    }
+  }
+  if (!_fari_mmatched_108) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_106, "nemotron")) {
+      if (true) {
+        _fari_mmatched_108 = true;
+        const _fari_seq_229 = [2];
+        const _fari_op_230 = _fari_seq_229;
+        const _fari_rec_231 = _fariBrand("record", { found: true, z: 0, shells: _fari_op_230, core: "", celestial: false, cathedral: false, emblem: true, c0: "#76b900", c1: "#a3e635", c2: "#ecfccb" });
+        _fari_mr_107 = _fari_rec_231;
       }
     }
   }
@@ -3282,10 +3458,10 @@ function lookup_element_plasma(key) {
     if (true) {
       if (true) {
         _fari_mmatched_108 = true;
-        const _fari_seq_184 = [];
-        const _fari_op_185 = _fari_seq_184;
-        const _fari_rec_186 = _fariBrand("record", { found: false, z: 0, shells: _fari_op_185, core: "", celestial: false, cathedral: false, c0: "", c1: "", c2: "" });
-        _fari_mr_107 = _fari_rec_186;
+        const _fari_seq_232 = [];
+        const _fari_op_233 = _fari_seq_232;
+        const _fari_rec_234 = _fariBrand("record", { found: false, z: 0, shells: _fari_op_233, core: "", celestial: false, cathedral: false, emblem: false, c0: "", c1: "", c2: "" });
+        _fari_mr_107 = _fari_rec_234;
       }
     }
   }
@@ -3295,263 +3471,407 @@ function lookup_element_plasma(key) {
 
 function lookup_element_model_entry(key) {
   key = _fariValidate(_FARI_SCH_4, key, "key");
-  const _fari_ms_187 = key;
-  let _fari_mr_188 = undefined;
-  let _fari_mmatched_189 = false;
-  if (!_fari_mmatched_189) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_187, "h")) {
+  const _fari_ms_235 = key;
+  let _fari_mr_236 = undefined;
+  let _fari_mmatched_237 = false;
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "h")) {
       if (true) {
-        _fari_mmatched_189 = true;
-        const _fari_rec_190 = _fariBrand("record", { found: true, key: "h", tone: "h", symbol: "H", atomic_num: "1" });
-        _fari_mr_188 = _fari_rec_190;
+        _fari_mmatched_237 = true;
+        const _fari_rec_238 = _fariBrand("record", { found: true, key: "h", tone: "h", symbol: "H", atomic_num: "1" });
+        _fari_mr_236 = _fari_rec_238;
       }
     }
   }
-  if (!_fari_mmatched_189) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_187, "he")) {
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "he")) {
       if (true) {
-        _fari_mmatched_189 = true;
-        const _fari_rec_191 = _fariBrand("record", { found: true, key: "he", tone: "he", symbol: "He", atomic_num: "2" });
-        _fari_mr_188 = _fari_rec_191;
+        _fari_mmatched_237 = true;
+        const _fari_rec_239 = _fariBrand("record", { found: true, key: "he", tone: "he", symbol: "He", atomic_num: "2" });
+        _fari_mr_236 = _fari_rec_239;
       }
     }
   }
-  if (!_fari_mmatched_189) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_187, "li")) {
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "li")) {
       if (true) {
-        _fari_mmatched_189 = true;
-        const _fari_rec_192 = _fariBrand("record", { found: true, key: "li", tone: "li", symbol: "Li", atomic_num: "3" });
-        _fari_mr_188 = _fari_rec_192;
+        _fari_mmatched_237 = true;
+        const _fari_rec_240 = _fariBrand("record", { found: true, key: "li", tone: "li", symbol: "Li", atomic_num: "3" });
+        _fari_mr_236 = _fari_rec_240;
       }
     }
   }
-  if (!_fari_mmatched_189) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_187, "b")) {
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "b")) {
       if (true) {
-        _fari_mmatched_189 = true;
-        const _fari_rec_193 = _fariBrand("record", { found: true, key: "b", tone: "b", symbol: "B", atomic_num: "5" });
-        _fari_mr_188 = _fari_rec_193;
+        _fari_mmatched_237 = true;
+        const _fari_rec_241 = _fariBrand("record", { found: true, key: "b", tone: "b", symbol: "B", atomic_num: "5" });
+        _fari_mr_236 = _fari_rec_241;
       }
     }
   }
-  if (!_fari_mmatched_189) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_187, "c")) {
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "c")) {
       if (true) {
-        _fari_mmatched_189 = true;
-        const _fari_rec_194 = _fariBrand("record", { found: true, key: "c", tone: "c", symbol: "C", atomic_num: "6" });
-        _fari_mr_188 = _fari_rec_194;
+        _fari_mmatched_237 = true;
+        const _fari_rec_242 = _fariBrand("record", { found: true, key: "c", tone: "c", symbol: "C", atomic_num: "6" });
+        _fari_mr_236 = _fari_rec_242;
       }
     }
   }
-  if (!_fari_mmatched_189) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_187, "ne")) {
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "ne")) {
       if (true) {
-        _fari_mmatched_189 = true;
-        const _fari_rec_195 = _fariBrand("record", { found: true, key: "ne", tone: "ne", symbol: "Ne", atomic_num: "10" });
-        _fari_mr_188 = _fari_rec_195;
+        _fari_mmatched_237 = true;
+        const _fari_rec_243 = _fariBrand("record", { found: true, key: "ne", tone: "ne", symbol: "Ne", atomic_num: "10" });
+        _fari_mr_236 = _fari_rec_243;
       }
     }
   }
-  if (!_fari_mmatched_189) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_187, "si")) {
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "si")) {
       if (true) {
-        _fari_mmatched_189 = true;
-        const _fari_rec_196 = _fariBrand("record", { found: true, key: "si", tone: "si", symbol: "Si", atomic_num: "14" });
-        _fari_mr_188 = _fari_rec_196;
+        _fari_mmatched_237 = true;
+        const _fari_rec_244 = _fariBrand("record", { found: true, key: "si", tone: "si", symbol: "Si", atomic_num: "14" });
+        _fari_mr_236 = _fari_rec_244;
       }
     }
   }
-  if (!_fari_mmatched_189) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_187, "ar")) {
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "ar")) {
       if (true) {
-        _fari_mmatched_189 = true;
-        const _fari_rec_197 = _fariBrand("record", { found: true, key: "ar", tone: "ar", symbol: "Ar", atomic_num: "18" });
-        _fari_mr_188 = _fari_rec_197;
+        _fari_mmatched_237 = true;
+        const _fari_rec_245 = _fariBrand("record", { found: true, key: "ar", tone: "ar", symbol: "Ar", atomic_num: "18" });
+        _fari_mr_236 = _fari_rec_245;
       }
     }
   }
-  if (!_fari_mmatched_189) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_187, "ti")) {
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "ti")) {
       if (true) {
-        _fari_mmatched_189 = true;
-        const _fari_rec_198 = _fariBrand("record", { found: true, key: "ti", tone: "ti", symbol: "Ti", atomic_num: "22" });
-        _fari_mr_188 = _fari_rec_198;
+        _fari_mmatched_237 = true;
+        const _fari_rec_246 = _fariBrand("record", { found: true, key: "ti", tone: "ti", symbol: "Ti", atomic_num: "22" });
+        _fari_mr_236 = _fari_rec_246;
       }
     }
   }
-  if (!_fari_mmatched_189) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_187, "ga")) {
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "ga")) {
       if (true) {
-        _fari_mmatched_189 = true;
-        const _fari_rec_199 = _fariBrand("record", { found: true, key: "ga", tone: "ga", symbol: "Ga", atomic_num: "31" });
-        _fari_mr_188 = _fari_rec_199;
+        _fari_mmatched_237 = true;
+        const _fari_rec_247 = _fariBrand("record", { found: true, key: "ga", tone: "ga", symbol: "Ga", atomic_num: "31" });
+        _fari_mr_236 = _fari_rec_247;
       }
     }
   }
-  if (!_fari_mmatched_189) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_187, "kr")) {
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "kr")) {
       if (true) {
-        _fari_mmatched_189 = true;
-        const _fari_rec_200 = _fariBrand("record", { found: true, key: "kr", tone: "kr", symbol: "Kr", atomic_num: "36" });
-        _fari_mr_188 = _fari_rec_200;
+        _fari_mmatched_237 = true;
+        const _fari_rec_248 = _fariBrand("record", { found: true, key: "kr", tone: "kr", symbol: "Kr", atomic_num: "36" });
+        _fari_mr_236 = _fari_rec_248;
       }
     }
   }
-  if (!_fari_mmatched_189) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_187, "xe")) {
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "xe")) {
       if (true) {
-        _fari_mmatched_189 = true;
-        const _fari_rec_201 = _fariBrand("record", { found: true, key: "xe", tone: "xe", symbol: "Xe", atomic_num: "54" });
-        _fari_mr_188 = _fari_rec_201;
+        _fari_mmatched_237 = true;
+        const _fari_rec_249 = _fariBrand("record", { found: true, key: "xe", tone: "xe", symbol: "Xe", atomic_num: "54" });
+        _fari_mr_236 = _fari_rec_249;
       }
     }
   }
-  if (!_fari_mmatched_189) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_187, "flash-lite")) {
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "flash-lite")) {
       if (true) {
-        _fari_mmatched_189 = true;
-        const _fari_rec_202 = _fariBrand("record", { found: true, key: "flash-next", tone: "lite", symbol: "⚡", atomic_num: "" });
-        _fari_mr_188 = _fari_rec_202;
+        _fari_mmatched_237 = true;
+        const _fari_rec_250 = _fariBrand("record", { found: true, key: "flash-next", tone: "lite", symbol: "⚡", atomic_num: "" });
+        _fari_mr_236 = _fari_rec_250;
       }
     }
   }
-  if (!_fari_mmatched_189) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_187, "flash-next")) {
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "flash-next")) {
       if (true) {
-        _fari_mmatched_189 = true;
-        const _fari_rec_203 = _fariBrand("record", { found: true, key: "flash-next", tone: "flash", symbol: "⚡", atomic_num: "" });
-        _fari_mr_188 = _fari_rec_203;
+        _fari_mmatched_237 = true;
+        const _fari_rec_251 = _fariBrand("record", { found: true, key: "flash-next", tone: "flash", symbol: "⚡", atomic_num: "" });
+        _fari_mr_236 = _fari_rec_251;
       }
     }
   }
-  if (!_fari_mmatched_189) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_187, "flash")) {
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "flash")) {
       if (true) {
-        _fari_mmatched_189 = true;
-        const _fari_rec_204 = _fariBrand("record", { found: true, key: "flash-next", tone: "flash", symbol: "⚡", atomic_num: "" });
-        _fari_mr_188 = _fari_rec_204;
+        _fari_mmatched_237 = true;
+        const _fari_rec_252 = _fariBrand("record", { found: true, key: "flash-next", tone: "flash", symbol: "⚡", atomic_num: "" });
+        _fari_mr_236 = _fari_rec_252;
       }
     }
   }
-  if (!_fari_mmatched_189) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_187, "pro-next")) {
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "pro-next")) {
       if (true) {
-        _fari_mmatched_189 = true;
-        const _fari_rec_205 = _fariBrand("record", { found: true, key: "pro-next", tone: "pro", symbol: "✦", atomic_num: "" });
-        _fari_mr_188 = _fari_rec_205;
+        _fari_mmatched_237 = true;
+        const _fari_rec_253 = _fariBrand("record", { found: true, key: "pro-next", tone: "pro", symbol: "✦", atomic_num: "" });
+        _fari_mr_236 = _fari_rec_253;
       }
     }
   }
-  if (!_fari_mmatched_189) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_187, "pro-max")) {
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "pro-max")) {
       if (true) {
-        _fari_mmatched_189 = true;
-        const _fari_rec_206 = _fariBrand("record", { found: true, key: "pro-next", tone: "pro", symbol: "✦", atomic_num: "" });
-        _fari_mr_188 = _fari_rec_206;
+        _fari_mmatched_237 = true;
+        const _fari_rec_254 = _fariBrand("record", { found: true, key: "pro-next", tone: "pro", symbol: "✦", atomic_num: "" });
+        _fari_mr_236 = _fari_rec_254;
       }
     }
   }
-  if (!_fari_mmatched_189) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_187, "pro")) {
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "pro")) {
       if (true) {
-        _fari_mmatched_189 = true;
-        const _fari_rec_207 = _fariBrand("record", { found: true, key: "pro-next", tone: "pro", symbol: "✦", atomic_num: "" });
-        _fari_mr_188 = _fari_rec_207;
+        _fari_mmatched_237 = true;
+        const _fari_rec_255 = _fariBrand("record", { found: true, key: "pro-next", tone: "pro", symbol: "✦", atomic_num: "" });
+        _fari_mr_236 = _fari_rec_255;
       }
     }
   }
-  if (!_fari_mmatched_189) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_187, "astra")) {
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "astra")) {
       if (true) {
-        _fari_mmatched_189 = true;
-        const _fari_rec_208 = _fariBrand("record", { found: true, key: "astra", tone: "astra", symbol: "✧", atomic_num: "" });
-        _fari_mr_188 = _fari_rec_208;
+        _fari_mmatched_237 = true;
+        const _fari_rec_256 = _fariBrand("record", { found: true, key: "astra", tone: "astra", symbol: "✧", atomic_num: "" });
+        _fari_mr_236 = _fari_rec_256;
       }
     }
   }
-  if (!_fari_mmatched_189) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_187, "sol")) {
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "sol")) {
       if (true) {
-        _fari_mmatched_189 = true;
-        const _fari_rec_209 = _fariBrand("record", { found: true, key: "sol", tone: "sol", symbol: "☉", atomic_num: "" });
-        _fari_mr_188 = _fari_rec_209;
+        _fari_mmatched_237 = true;
+        const _fari_rec_257 = _fariBrand("record", { found: true, key: "sol", tone: "sol", symbol: "☉", atomic_num: "" });
+        _fari_mr_236 = _fari_rec_257;
       }
     }
   }
-  if (!_fari_mmatched_189) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_187, "terra")) {
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "terra")) {
       if (true) {
-        _fari_mmatched_189 = true;
-        const _fari_rec_210 = _fariBrand("record", { found: true, key: "terra", tone: "terra", symbol: "⊕", atomic_num: "" });
-        _fari_mr_188 = _fari_rec_210;
+        _fari_mmatched_237 = true;
+        const _fari_rec_258 = _fariBrand("record", { found: true, key: "terra", tone: "terra", symbol: "⊕", atomic_num: "" });
+        _fari_mr_236 = _fari_rec_258;
       }
     }
   }
-  if (!_fari_mmatched_189) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_187, "luna")) {
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "luna")) {
       if (true) {
-        _fari_mmatched_189 = true;
-        const _fari_rec_211 = _fariBrand("record", { found: true, key: "luna", tone: "luna", symbol: "☾", atomic_num: "" });
-        _fari_mr_188 = _fari_rec_211;
+        _fari_mmatched_237 = true;
+        const _fari_rec_259 = _fariBrand("record", { found: true, key: "luna", tone: "luna", symbol: "☾", atomic_num: "" });
+        _fari_mr_236 = _fari_rec_259;
       }
     }
   }
-  if (!_fari_mmatched_189) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_187, "octagram")) {
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "octagram")) {
       if (true) {
-        _fari_mmatched_189 = true;
-        const _fari_rec_212 = _fariBrand("record", { found: true, key: "octagram", tone: "octagram", symbol: "Oc", atomic_num: "" });
-        _fari_mr_188 = _fari_rec_212;
+        _fari_mmatched_237 = true;
+        const _fari_rec_260 = _fariBrand("record", { found: true, key: "octagram", tone: "octagram", symbol: "Oc", atomic_num: "" });
+        _fari_mr_236 = _fari_rec_260;
       }
     }
   }
-  if (!_fari_mmatched_189) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_187, "opus")) {
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "opus")) {
       if (true) {
-        _fari_mmatched_189 = true;
-        const _fari_rec_213 = _fariBrand("record", { found: true, key: "opus", tone: "opus", symbol: "Op", atomic_num: "" });
-        _fari_mr_188 = _fari_rec_213;
+        _fari_mmatched_237 = true;
+        const _fari_rec_261 = _fariBrand("record", { found: true, key: "opus", tone: "opus", symbol: "Op", atomic_num: "" });
+        _fari_mr_236 = _fari_rec_261;
       }
     }
   }
-  if (!_fari_mmatched_189) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_187, "lancet")) {
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "lancet")) {
       if (true) {
-        _fari_mmatched_189 = true;
-        const _fari_rec_214 = _fariBrand("record", { found: true, key: "lancet", tone: "lancet", symbol: "La", atomic_num: "" });
-        _fari_mr_188 = _fari_rec_214;
+        _fari_mmatched_237 = true;
+        const _fari_rec_262 = _fariBrand("record", { found: true, key: "lancet", tone: "lancet", symbol: "La", atomic_num: "" });
+        _fari_mr_236 = _fari_rec_262;
       }
     }
   }
-  if (!_fari_mmatched_189) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_187, "sonnet")) {
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "sonnet")) {
       if (true) {
-        _fari_mmatched_189 = true;
-        const _fari_rec_215 = _fariBrand("record", { found: true, key: "sonnet", tone: "sonnet", symbol: "So", atomic_num: "" });
-        _fari_mr_188 = _fari_rec_215;
+        _fari_mmatched_237 = true;
+        const _fari_rec_263 = _fariBrand("record", { found: true, key: "sonnet", tone: "sonnet", symbol: "So", atomic_num: "" });
+        _fari_mr_236 = _fari_rec_263;
       }
     }
   }
-  if (!_fari_mmatched_189) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_187, "haiku")) {
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "haiku")) {
       if (true) {
-        _fari_mmatched_189 = true;
-        const _fari_rec_216 = _fariBrand("record", { found: true, key: "haiku", tone: "haiku", symbol: "Ha", atomic_num: "" });
-        _fari_mr_188 = _fari_rec_216;
+        _fari_mmatched_237 = true;
+        const _fari_rec_264 = _fariBrand("record", { found: true, key: "haiku", tone: "haiku", symbol: "Ha", atomic_num: "" });
+        _fari_mr_236 = _fari_rec_264;
       }
     }
   }
-  if (!_fari_mmatched_189) {
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "grok")) {
+      if (true) {
+        _fari_mmatched_237 = true;
+        const _fari_rec_265 = _fariBrand("record", { found: true, key: "grok", tone: "grok", symbol: "Gk", atomic_num: "" });
+        _fari_mr_236 = _fari_rec_265;
+      }
+    }
+  }
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "grok-heavy")) {
+      if (true) {
+        _fari_mmatched_237 = true;
+        const _fari_rec_266 = _fariBrand("record", { found: true, key: "grok-heavy", tone: "grok-heavy", symbol: "GH", atomic_num: "" });
+        _fari_mr_236 = _fari_rec_266;
+      }
+    }
+  }
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "grok-fast")) {
+      if (true) {
+        _fari_mmatched_237 = true;
+        const _fari_rec_267 = _fariBrand("record", { found: true, key: "grok-fast", tone: "grok-fast", symbol: "Gf", atomic_num: "" });
+        _fari_mr_236 = _fari_rec_267;
+      }
+    }
+  }
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "composer")) {
+      if (true) {
+        _fari_mmatched_237 = true;
+        const _fari_rec_268 = _fariBrand("record", { found: true, key: "composer", tone: "composer", symbol: "Cm", atomic_num: "" });
+        _fari_mr_236 = _fari_rec_268;
+      }
+    }
+  }
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "composer-fast")) {
+      if (true) {
+        _fari_mmatched_237 = true;
+        const _fari_rec_269 = _fariBrand("record", { found: true, key: "composer-fast", tone: "composer-fast", symbol: "Cf", atomic_num: "" });
+        _fari_mr_236 = _fari_rec_269;
+      }
+    }
+  }
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "deepseek")) {
+      if (true) {
+        _fari_mmatched_237 = true;
+        const _fari_rec_270 = _fariBrand("record", { found: true, key: "deepseek", tone: "deepseek", symbol: "DS", atomic_num: "" });
+        _fari_mr_236 = _fari_rec_270;
+      }
+    }
+  }
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "deepseek-fast")) {
+      if (true) {
+        _fari_mmatched_237 = true;
+        const _fari_rec_271 = _fariBrand("record", { found: true, key: "deepseek-fast", tone: "deepseek-fast", symbol: "DF", atomic_num: "" });
+        _fari_mr_236 = _fari_rec_271;
+      }
+    }
+  }
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "qwen")) {
+      if (true) {
+        _fari_mmatched_237 = true;
+        const _fari_rec_272 = _fariBrand("record", { found: true, key: "qwen", tone: "qwen", symbol: "Qw", atomic_num: "" });
+        _fari_mr_236 = _fari_rec_272;
+      }
+    }
+  }
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "kimi")) {
+      if (true) {
+        _fari_mmatched_237 = true;
+        const _fari_rec_273 = _fariBrand("record", { found: true, key: "kimi", tone: "kimi", symbol: "Km", atomic_num: "" });
+        _fari_mr_236 = _fari_rec_273;
+      }
+    }
+  }
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "glm")) {
+      if (true) {
+        _fari_mmatched_237 = true;
+        const _fari_rec_274 = _fariBrand("record", { found: true, key: "glm", tone: "glm", symbol: "Gl", atomic_num: "" });
+        _fari_mr_236 = _fari_rec_274;
+      }
+    }
+  }
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "minimax")) {
+      if (true) {
+        _fari_mmatched_237 = true;
+        const _fari_rec_275 = _fariBrand("record", { found: true, key: "minimax", tone: "minimax", symbol: "MM", atomic_num: "" });
+        _fari_mr_236 = _fari_rec_275;
+      }
+    }
+  }
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "mistral")) {
+      if (true) {
+        _fari_mmatched_237 = true;
+        const _fari_rec_276 = _fariBrand("record", { found: true, key: "mistral", tone: "mistral", symbol: "Mi", atomic_num: "" });
+        _fari_mr_236 = _fari_rec_276;
+      }
+    }
+  }
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "llama")) {
+      if (true) {
+        _fari_mmatched_237 = true;
+        const _fari_rec_277 = _fariBrand("record", { found: true, key: "llama", tone: "llama", symbol: "Ll", atomic_num: "" });
+        _fari_mr_236 = _fari_rec_277;
+      }
+    }
+  }
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "gemma")) {
+      if (true) {
+        _fari_mmatched_237 = true;
+        const _fari_rec_278 = _fariBrand("record", { found: true, key: "gemma", tone: "gemma", symbol: "Gm", atomic_num: "" });
+        _fari_mr_236 = _fari_rec_278;
+      }
+    }
+  }
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "gpt-oss")) {
+      if (true) {
+        _fari_mmatched_237 = true;
+        const _fari_rec_279 = _fariBrand("record", { found: true, key: "gpt-oss", tone: "gpt-oss", symbol: "GO", atomic_num: "" });
+        _fari_mr_236 = _fari_rec_279;
+      }
+    }
+  }
+  if (!_fari_mmatched_237) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_235, "nemotron")) {
+      if (true) {
+        _fari_mmatched_237 = true;
+        const _fari_rec_280 = _fariBrand("record", { found: true, key: "nemotron", tone: "nemotron", symbol: "Nm", atomic_num: "" });
+        _fari_mr_236 = _fari_rec_280;
+      }
+    }
+  }
+  if (!_fari_mmatched_237) {
     if (true) {
       if (true) {
-        _fari_mmatched_189 = true;
-        const _fari_rec_217 = _fariBrand("record", { found: false, key: "", tone: "", symbol: "", atomic_num: "" });
-        _fari_mr_188 = _fari_rec_217;
+        _fari_mmatched_237 = true;
+        const _fari_rec_281 = _fariBrand("record", { found: false, key: "", tone: "", symbol: "", atomic_num: "" });
+        _fari_mr_236 = _fari_rec_281;
       }
     }
   }
-  if (!_fari_mmatched_189) _fariFail("F5-COVER", "non-exhaustive match at runtime");
-  return _fari_mr_188;
+  if (!_fari_mmatched_237) _fariFail("F5-COVER", "non-exhaustive match at runtime");
+  return _fari_mr_236;
 }
 
 function third_party_symbol(hay_lower) {
@@ -3571,23 +3891,44 @@ function third_party_symbol(hay_lower) {
   if (_fariRegexMatch("\\bcodex\\b", hay_lower, 512, 1024)) {
     return "Cx";
   }
+  if (_fariRegexMatch("\\bgpt[\\u{9}-\\u{a}\\u{c}-\\u{d} ]+oss\\b", hay_lower, 512, 1024)) {
+    return "GO";
+  }
   if (_fariRegexMatch("\\bgpt\\b|\\bopenai\\b|\\bo[13-4](?:-|\\b)", hay_lower, 512, 1024)) {
     return "GP";
   }
-  if (_fariRegexMatch("\\bllama\\b", hay_lower, 512, 1024)) {
-    return "Ll";
+  if (_fariRegexMatch("\\bcomposer[0-9]*\\b", hay_lower, 512, 1024)) {
+    return "Cm";
   }
-  if (_fariRegexMatch("\\bmistral\\b", hay_lower, 512, 1024)) {
-    return "Mi";
+  if (_fariRegexMatch("\\bgrok[0-9]*\\b", hay_lower, 512, 1024)) {
+    return "Gk";
   }
-  if (_fariRegexMatch("\\bqwen\\b", hay_lower, 512, 1024)) {
-    return "Qw";
-  }
-  if (_fariRegexMatch("\\bdeepseek\\b", hay_lower, 512, 1024)) {
+  if (_fariRegexMatch("\\bdeepseek[0-9]*\\b", hay_lower, 512, 1024)) {
     return "DS";
   }
-  if (_fariRegexMatch("\\bgrok\\b", hay_lower, 512, 1024)) {
-    return "Gk";
+  if (_fariRegexMatch("\\bqwen[0-9]*\\b", hay_lower, 512, 1024)) {
+    return "Qw";
+  }
+  if (_fariRegexMatch("\\bkimi[0-9]*\\b|\\bmoonshot\\b", hay_lower, 512, 1024)) {
+    return "Km";
+  }
+  if (_fariRegexMatch("\\bglm[0-9]*\\b|\\bchatglm[0-9]*\\b|\\bzhipu\\b|\\bz\\.ai\\b", hay_lower, 512, 1024)) {
+    return "Gl";
+  }
+  if (_fariRegexMatch("\\bminimax[0-9]*\\b", hay_lower, 512, 1024)) {
+    return "MM";
+  }
+  if (_fariRegexMatch("\\b(?:mi(?:stral|xtral)|codestral|devstral|m(?:agistral|inistral))[0-9]*\\b", hay_lower, 512, 1024)) {
+    return "Mi";
+  }
+  if (_fariRegexMatch("\\b(?:code)?llama[0-9]*\\b", hay_lower, 512, 1024)) {
+    return "Ll";
+  }
+  if (_fariRegexMatch("\\b(?:code)?gemma[0-9]*\\b", hay_lower, 512, 1024)) {
+    return "Gm";
+  }
+  if (_fariRegexMatch("\\bnemotron[0-9]*\\b", hay_lower, 512, 1024)) {
+    return "Nm";
   }
   return "3P";
 }
@@ -3595,53 +3936,117 @@ function third_party_symbol(hay_lower) {
 function match_known_model_entry(hay_lower) {
   hay_lower = _fariValidate(_FARI_SCH_5, hay_lower, "hay_lower");
   if (_fariRegexMatch("\\bastra\\b", hay_lower, 512, 1024)) {
-    const _fari_call_218 = lookup_element_model_entry("astra");
-    return _fari_call_218;
+    const _fari_call_282 = lookup_element_model_entry("astra");
+    return _fari_call_282;
   }
   if (_fariRegexMatch("\\bsol\\b", hay_lower, 512, 1024)) {
-    const _fari_call_219 = lookup_element_model_entry("sol");
-    return _fari_call_219;
+    const _fari_call_283 = lookup_element_model_entry("sol");
+    return _fari_call_283;
   }
   if (_fariRegexMatch("\\bterra\\b", hay_lower, 512, 1024)) {
-    const _fari_call_220 = lookup_element_model_entry("terra");
-    return _fari_call_220;
+    const _fari_call_284 = lookup_element_model_entry("terra");
+    return _fari_call_284;
   }
   if (_fariRegexMatch("\\bluna\\b", hay_lower, 512, 1024)) {
-    const _fari_call_221 = lookup_element_model_entry("luna");
-    return _fari_call_221;
+    const _fari_call_285 = lookup_element_model_entry("luna");
+    return _fari_call_285;
   }
   if (_fariRegexMatch("\\bopus\\b", hay_lower, 512, 1024)) {
-    const _fari_call_222 = lookup_element_model_entry("opus");
-    return _fari_call_222;
+    const _fari_call_286 = lookup_element_model_entry("opus");
+    return _fari_call_286;
   }
   if (_fariRegexMatch("\\bsonnet\\b", hay_lower, 512, 1024)) {
-    const _fari_call_223 = lookup_element_model_entry("sonnet");
-    return _fari_call_223;
+    const _fari_call_287 = lookup_element_model_entry("sonnet");
+    return _fari_call_287;
   }
   if (_fariRegexMatch("\\bhaiku\\b", hay_lower, 512, 1024)) {
-    const _fari_call_224 = lookup_element_model_entry("haiku");
-    return _fari_call_224;
+    const _fari_call_288 = lookup_element_model_entry("haiku");
+    return _fari_call_288;
   }
-  if (_fariRegexMatch("\\b(?:claude|anthropic|openai|gpt|codex|llama|mistral|qwen|deepseek|grok|3p)\\b|\\bo[13-4](?:-|\\b)", hay_lower, 512, 1024)) {
-    const _fari_call_225 = third_party_symbol(hay_lower);
-    const _fari_op_226 = _fari_call_225;
-    const _fari_rec_227 = _fariBrand("record", { found: true, key: "3p", tone: "3p", symbol: _fari_op_226, atomic_num: "" });
-    return _fari_rec_227;
+  if (_fariRegexMatch("\\bcomposer[0-9]*\\b", hay_lower, 512, 1024)) {
+    if (_fariRegexMatch("\\b(?:fast|mini|lite|turbo)\\b", hay_lower, 512, 1024)) {
+      const _fari_call_289 = lookup_element_model_entry("composer-fast");
+      return _fari_call_289;
+    }
+    const _fari_call_290 = lookup_element_model_entry("composer");
+    return _fari_call_290;
+  }
+  if (_fariRegexMatch("\\bgrok[0-9]*\\b", hay_lower, 512, 1024)) {
+    if (_fariRegexMatch("\\b(?:heavy|max|ultra)\\b", hay_lower, 512, 1024)) {
+      const _fari_call_291 = lookup_element_model_entry("grok-heavy");
+      return _fari_call_291;
+    }
+    if (_fariRegexMatch("\\b(?:fast|mini|lite|turbo|flash)\\b", hay_lower, 512, 1024)) {
+      const _fari_call_292 = lookup_element_model_entry("grok-fast");
+      return _fari_call_292;
+    }
+    const _fari_call_293 = lookup_element_model_entry("grok");
+    return _fari_call_293;
+  }
+  if (_fariRegexMatch("\\bdeepseek[0-9]*\\b", hay_lower, 512, 1024)) {
+    if (_fariRegexMatch("\\b(?:f(?:ast|lash)|lite|mini|turbo)\\b", hay_lower, 512, 1024)) {
+      const _fari_call_294 = lookup_element_model_entry("deepseek-fast");
+      return _fari_call_294;
+    }
+    const _fari_call_295 = lookup_element_model_entry("deepseek");
+    return _fari_call_295;
+  }
+  if (_fariRegexMatch("\\bgpt[\\u{9}-\\u{a}\\u{c}-\\u{d} ]+oss\\b", hay_lower, 512, 1024)) {
+    const _fari_call_296 = lookup_element_model_entry("gpt-oss");
+    return _fari_call_296;
+  }
+  if (_fariRegexMatch("\\bqwen[0-9]*\\b", hay_lower, 512, 1024)) {
+    const _fari_call_297 = lookup_element_model_entry("qwen");
+    return _fari_call_297;
+  }
+  if (_fariRegexMatch("\\bkimi[0-9]*\\b|\\bmoonshot\\b", hay_lower, 512, 1024)) {
+    const _fari_call_298 = lookup_element_model_entry("kimi");
+    return _fari_call_298;
+  }
+  if (_fariRegexMatch("\\bglm[0-9]*\\b|\\bchatglm[0-9]*\\b|\\bzhipu\\b", hay_lower, 512, 1024)) {
+    const _fari_call_299 = lookup_element_model_entry("glm");
+    return _fari_call_299;
+  }
+  if (_fariRegexMatch("\\bminimax[0-9]*\\b", hay_lower, 512, 1024)) {
+    const _fari_call_300 = lookup_element_model_entry("minimax");
+    return _fari_call_300;
+  }
+  if (_fariRegexMatch("\\b(?:mi(?:stral|xtral)|codestral|devstral|m(?:agistral|inistral))[0-9]*\\b", hay_lower, 512, 1024)) {
+    const _fari_call_301 = lookup_element_model_entry("mistral");
+    return _fari_call_301;
+  }
+  if (_fariRegexMatch("\\b(?:code)?llama[0-9]*\\b", hay_lower, 512, 1024)) {
+    const _fari_call_302 = lookup_element_model_entry("llama");
+    return _fari_call_302;
+  }
+  if (_fariRegexMatch("\\b(?:code)?gemma[0-9]*\\b", hay_lower, 512, 1024)) {
+    const _fari_call_303 = lookup_element_model_entry("gemma");
+    return _fari_call_303;
+  }
+  if (_fariRegexMatch("\\bnemotron[0-9]*\\b", hay_lower, 512, 1024)) {
+    const _fari_call_304 = lookup_element_model_entry("nemotron");
+    return _fari_call_304;
+  }
+  if (_fariRegexMatch("\\b(?:claude|anthropic|openai|gpt|codex|xai|ollama|lmstudio|3p)\\b|\\bo[13-4](?:-|\\b)", hay_lower, 512, 1024)) {
+    const _fari_call_305 = third_party_symbol(hay_lower);
+    const _fari_op_306 = _fari_call_305;
+    const _fari_rec_307 = _fariBrand("record", { found: true, key: "3p", tone: "3p", symbol: _fari_op_306, atomic_num: "" });
+    return _fari_rec_307;
   }
   if (_fariRegexMatch("\\b(?:flash[\\u{9}-\\u{a}\\u{c}-\\u{d} ]*)?lite\\b|\\btrivial\\b", hay_lower, 512, 1024)) {
-    const _fari_call_228 = lookup_element_model_entry("flash-lite");
-    return _fari_call_228;
+    const _fari_call_308 = lookup_element_model_entry("flash-lite");
+    return _fari_call_308;
   }
   if (_fariRegexMatch("\\bpro[\\u{9}-\\u{a}\\u{c}-\\u{d} ]*(?:max|next|high|ultra)?\\b|\\bcritical\\b", hay_lower, 512, 1024)) {
-    const _fari_call_229 = lookup_element_model_entry("pro-next");
-    return _fari_call_229;
+    const _fari_call_309 = lookup_element_model_entry("pro-next");
+    return _fari_call_309;
   }
   if (_fariRegexMatch("\\bflash(?:[\\u{9}-\\u{a}\\u{c}-\\u{d} ]*(?:next|high|standard))?\\b|\\bstandard\\b", hay_lower, 512, 1024)) {
-    const _fari_call_230 = lookup_element_model_entry("flash-next");
-    return _fari_call_230;
+    const _fari_call_310 = lookup_element_model_entry("flash-next");
+    return _fari_call_310;
   }
-  const _fari_rec_231 = _fariBrand("record", { found: false, key: "", tone: "", symbol: "", atomic_num: "" });
-  return _fari_rec_231;
+  const _fari_rec_311 = _fariBrand("record", { found: false, key: "", tone: "", symbol: "", atomic_num: "" });
+  return _fari_rec_311;
 }
 
 function compact_model_tag_rule(norm_lower) {
@@ -3657,6 +4062,54 @@ function compact_model_tag_rule(norm_lower) {
   }
   if (_fariRegexMatch("\\bluna\\b", norm_lower, 512, 1024)) {
     return "luna";
+  }
+  if (_fariRegexMatch("\\bcomposer[0-9]*\\b", norm_lower, 512, 1024)) {
+    if (_fariRegexMatch("\\b(?:fast|mini|lite|turbo)\\b", norm_lower, 512, 1024)) {
+      return "comp-f";
+    }
+    return "comp";
+  }
+  if (_fariRegexMatch("\\bgrok[0-9]*\\b", norm_lower, 512, 1024)) {
+    if (_fariRegexMatch("\\b(?:heavy|max|ultra)\\b", norm_lower, 512, 1024)) {
+      return "grok-h";
+    }
+    if (_fariRegexMatch("\\b(?:fast|mini|lite|turbo|flash)\\b", norm_lower, 512, 1024)) {
+      return "grok-f";
+    }
+    return "grok";
+  }
+  if (_fariRegexMatch("\\bdeepseek[0-9]*\\b", norm_lower, 512, 1024)) {
+    if (_fariRegexMatch("\\b(?:f(?:ast|lash)|lite|mini|turbo)\\b", norm_lower, 512, 1024)) {
+      return "ds-fast";
+    }
+    return "ds";
+  }
+  if (_fariRegexMatch("\\bgpt[\\u{9}-\\u{a}\\u{c}-\\u{d} ]+oss\\b", norm_lower, 512, 1024)) {
+    return "gpt-oss";
+  }
+  if (_fariRegexMatch("\\bqwen[0-9]*\\b", norm_lower, 512, 1024)) {
+    return "qwen";
+  }
+  if (_fariRegexMatch("\\bkimi[0-9]*\\b|\\bmoonshot\\b", norm_lower, 512, 1024)) {
+    return "kimi";
+  }
+  if (_fariRegexMatch("\\bglm[0-9]*\\b|\\bchatglm[0-9]*\\b|\\bzhipu\\b", norm_lower, 512, 1024)) {
+    return "glm";
+  }
+  if (_fariRegexMatch("\\bminimax[0-9]*\\b", norm_lower, 512, 1024)) {
+    return "minimax";
+  }
+  if (_fariRegexMatch("\\b(?:mi(?:stral|xtral)|codestral|devstral|m(?:agistral|inistral))[0-9]*\\b", norm_lower, 512, 1024)) {
+    return "mistral";
+  }
+  if (_fariRegexMatch("\\b(?:code)?llama[0-9]*\\b", norm_lower, 512, 1024)) {
+    return "llama";
+  }
+  if (_fariRegexMatch("\\b(?:code)?gemma[0-9]*\\b", norm_lower, 512, 1024)) {
+    return "gemma";
+  }
+  if (_fariRegexMatch("\\bnemotron[0-9]*\\b", norm_lower, 512, 1024)) {
+    return "nemo";
   }
   if (_fariRegexMatch("\\b(?:flash[\\u{9}-\\u{a}\\u{c}-\\u{d} ]*)?lite\\b", norm_lower, 512, 1024)) {
     return "lite";
@@ -3691,334 +4144,334 @@ function hash_palette_key(stem_lower) {
   const n = _fariCastNumeric(BigInt(bs.length), "UInt64", "Int32", 0, 0, "half_even", "checked", "reject", "reject");
   let i = 0;
   let h = 2166136261n;
-  let _fari_rep_res_232 = null;
-  let _fari_rep_brk_233 = false;
-  _fari_rep_1: for (let _fari_rit_234 = 0n; _fari_rit_234 < 260n; _fari_rit_234++) {
-    const _fari_op_235 = i;
-    if ((_fariCmpTyped(_FARI_SCH_1, _fari_op_235, n) >= 0)) {
-      _fari_rep_res_232 = h;
-      _fari_rep_brk_233 = true;
+  let _fari_rep_res_312 = null;
+  let _fari_rep_brk_313 = false;
+  _fari_rep_1: for (let _fari_rit_314 = 0n; _fari_rit_314 < 260n; _fari_rit_314++) {
+    const _fari_op_315 = i;
+    if ((_fariCmpTyped(_FARI_SCH_1, _fari_op_315, n) >= 0)) {
+      _fari_rep_res_312 = h;
+      _fari_rep_brk_313 = true;
       break _fari_rep_1;
     }
-    const _fari_op_236 = bs;
-    const _fari_op_237 = _fariBytesAt(_fari_op_236, _fariCastNumeric(i, "Int32", "UInt64", 0, 0, "half_even", "checked", "reject", "reject"), "option", null);
-    let _fari_uwo_238;
-    if (_fari_op_237 && (_fariBrandOf(_fari_op_237) === "option" || _fariBrandOf(_fari_op_237) === undefined) && _fari_op_237.tag === "some") {
-      _fari_uwo_238 = _fari_op_237.value;
+    const _fari_op_316 = bs;
+    const _fari_op_317 = _fariBytesAt(_fari_op_316, _fariCastNumeric(i, "Int32", "UInt64", 0, 0, "half_even", "checked", "reject", "reject"), "option", null);
+    let _fari_uwo_318;
+    if (_fari_op_317 && (_fariBrandOf(_fari_op_317) === "option" || _fariBrandOf(_fari_op_317) === undefined) && _fari_op_317.tag === "some") {
+      _fari_uwo_318 = _fari_op_317.value;
     } else {
-      _fari_uwo_238 = 0;
+      _fari_uwo_318 = 0;
     }
-    const c = _fariCastNumeric(_fari_uwo_238, "UInt8", "UInt64", 0, 0, "half_even", "checked", "reject", "reject");
-    const _fari_op_239 = h;
-    const _fari_op_240 = _fariBitXor("UInt64", _fari_op_239, c);
-    const _fari_op_241 = _fariIntMul("UInt64", _fari_op_240, 16777619n, "checked");
-    const next_h = _fariBitAnd("UInt64", _fari_op_241, 4294967295n);
-    const _fari_op_242 = i;
-    const _fari_cont_243 = _fariIntAdd("Int32", _fari_op_242, 1, "checked");
-    const _fari_cont_244 = next_h;
-    i = _fari_cont_243;
-    h = _fari_cont_244;
+    const c = _fariCastNumeric(_fari_uwo_318, "UInt8", "UInt64", 0, 0, "half_even", "checked", "reject", "reject");
+    const _fari_op_319 = h;
+    const _fari_op_320 = _fariBitXor("UInt64", _fari_op_319, c);
+    const _fari_op_321 = _fariIntMul("UInt64", _fari_op_320, 16777619n, "checked");
+    const next_h = _fariBitAnd("UInt64", _fari_op_321, 4294967295n);
+    const _fari_op_322 = i;
+    const _fari_cont_323 = _fariIntAdd("Int32", _fari_op_322, 1, "checked");
+    const _fari_cont_324 = next_h;
+    i = _fari_cont_323;
+    h = _fari_cont_324;
     continue _fari_rep_1;
   }
-  if (!_fari_rep_brk_233) _fariFail("F5-BOUND", "repeat exited after MaxIters without break value");
-  const h_final = _fari_rep_res_232;
-  const _fari_op_245 = h_final;
-  const idx = _fariCastNumeric(_fariIntMod("UInt64", _fari_op_245, 12n, "checked"), "UInt64", "Int32", 0, 0, "half_even", "checked", "reject", "reject");
-  const _fari_ms_246 = idx;
-  let _fari_mr_247 = undefined;
-  let _fari_mmatched_248 = false;
-  if (!_fari_mmatched_248) {
-    if (_fariEqTyped(_FARI_SCH_1, _fari_ms_246, 0)) {
+  if (!_fari_rep_brk_313) _fariFail("F5-BOUND", "repeat exited after MaxIters without break value");
+  const h_final = _fari_rep_res_312;
+  const _fari_op_325 = h_final;
+  const idx = _fariCastNumeric(_fariIntMod("UInt64", _fari_op_325, 12n, "checked"), "UInt64", "Int32", 0, 0, "half_even", "checked", "reject", "reject");
+  const _fari_ms_326 = idx;
+  let _fari_mr_327 = undefined;
+  let _fari_mmatched_328 = false;
+  if (!_fari_mmatched_328) {
+    if (_fariEqTyped(_FARI_SCH_1, _fari_ms_326, 0)) {
       if (true) {
-        _fari_mmatched_248 = true;
-        _fari_mr_247 = "ti";
+        _fari_mmatched_328 = true;
+        _fari_mr_327 = "ti";
       }
     }
   }
-  if (!_fari_mmatched_248) {
-    if (_fariEqTyped(_FARI_SCH_1, _fari_ms_246, 1)) {
+  if (!_fari_mmatched_328) {
+    if (_fariEqTyped(_FARI_SCH_1, _fari_ms_326, 1)) {
       if (true) {
-        _fari_mmatched_248 = true;
-        _fari_mr_247 = "kr";
+        _fari_mmatched_328 = true;
+        _fari_mr_327 = "kr";
       }
     }
   }
-  if (!_fari_mmatched_248) {
-    if (_fariEqTyped(_FARI_SCH_1, _fari_ms_246, 2)) {
+  if (!_fari_mmatched_328) {
+    if (_fariEqTyped(_FARI_SCH_1, _fari_ms_326, 2)) {
       if (true) {
-        _fari_mmatched_248 = true;
-        _fari_mr_247 = "ar";
+        _fari_mmatched_328 = true;
+        _fari_mr_327 = "ar";
       }
     }
   }
-  if (!_fari_mmatched_248) {
-    if (_fariEqTyped(_FARI_SCH_1, _fari_ms_246, 3)) {
+  if (!_fari_mmatched_328) {
+    if (_fariEqTyped(_FARI_SCH_1, _fari_ms_326, 3)) {
       if (true) {
-        _fari_mmatched_248 = true;
-        _fari_mr_247 = "xe";
+        _fari_mmatched_328 = true;
+        _fari_mr_327 = "xe";
       }
     }
   }
-  if (!_fari_mmatched_248) {
-    if (_fariEqTyped(_FARI_SCH_1, _fari_ms_246, 4)) {
+  if (!_fari_mmatched_328) {
+    if (_fariEqTyped(_FARI_SCH_1, _fari_ms_326, 4)) {
       if (true) {
-        _fari_mmatched_248 = true;
-        _fari_mr_247 = "c";
+        _fari_mmatched_328 = true;
+        _fari_mr_327 = "c";
       }
     }
   }
-  if (!_fari_mmatched_248) {
-    if (_fariEqTyped(_FARI_SCH_1, _fari_ms_246, 5)) {
+  if (!_fari_mmatched_328) {
+    if (_fariEqTyped(_FARI_SCH_1, _fari_ms_326, 5)) {
       if (true) {
-        _fari_mmatched_248 = true;
-        _fari_mr_247 = "b";
+        _fari_mmatched_328 = true;
+        _fari_mr_327 = "b";
       }
     }
   }
-  if (!_fari_mmatched_248) {
-    if (_fariEqTyped(_FARI_SCH_1, _fari_ms_246, 6)) {
+  if (!_fari_mmatched_328) {
+    if (_fariEqTyped(_FARI_SCH_1, _fari_ms_326, 6)) {
       if (true) {
-        _fari_mmatched_248 = true;
-        _fari_mr_247 = "si";
+        _fari_mmatched_328 = true;
+        _fari_mr_327 = "si";
       }
     }
   }
-  if (!_fari_mmatched_248) {
-    if (_fariEqTyped(_FARI_SCH_1, _fari_ms_246, 7)) {
+  if (!_fari_mmatched_328) {
+    if (_fariEqTyped(_FARI_SCH_1, _fari_ms_326, 7)) {
       if (true) {
-        _fari_mmatched_248 = true;
-        _fari_mr_247 = "ga";
+        _fari_mmatched_328 = true;
+        _fari_mr_327 = "ga";
       }
     }
   }
-  if (!_fari_mmatched_248) {
-    if (_fariEqTyped(_FARI_SCH_1, _fari_ms_246, 8)) {
+  if (!_fari_mmatched_328) {
+    if (_fariEqTyped(_FARI_SCH_1, _fari_ms_326, 8)) {
       if (true) {
-        _fari_mmatched_248 = true;
-        _fari_mr_247 = "he";
+        _fari_mmatched_328 = true;
+        _fari_mr_327 = "he";
       }
     }
   }
-  if (!_fari_mmatched_248) {
-    if (_fariEqTyped(_FARI_SCH_1, _fari_ms_246, 9)) {
+  if (!_fari_mmatched_328) {
+    if (_fariEqTyped(_FARI_SCH_1, _fari_ms_326, 9)) {
       if (true) {
-        _fari_mmatched_248 = true;
-        _fari_mr_247 = "li";
+        _fari_mmatched_328 = true;
+        _fari_mr_327 = "li";
       }
     }
   }
-  if (!_fari_mmatched_248) {
-    if (_fariEqTyped(_FARI_SCH_1, _fari_ms_246, 10)) {
+  if (!_fari_mmatched_328) {
+    if (_fariEqTyped(_FARI_SCH_1, _fari_ms_326, 10)) {
       if (true) {
-        _fari_mmatched_248 = true;
-        _fari_mr_247 = "h";
+        _fari_mmatched_328 = true;
+        _fari_mr_327 = "h";
       }
     }
   }
-  if (!_fari_mmatched_248) {
+  if (!_fari_mmatched_328) {
     if (true) {
       if (true) {
-        _fari_mmatched_248 = true;
-        _fari_mr_247 = "ne";
+        _fari_mmatched_328 = true;
+        _fari_mr_327 = "ne";
       }
     }
   }
-  if (!_fari_mmatched_248) _fariFail("F5-COVER", "non-exhaustive match at runtime");
-  return _fari_mr_247;
+  if (!_fari_mmatched_328) _fariFail("F5-COVER", "non-exhaustive match at runtime");
+  return _fari_mr_327;
 }
 
 function resolve_gyro_key(key, tone, is_next) {
   key = _fariValidate(_FARI_SCH_4, key, "key");
   tone = _fariValidate(_FARI_SCH_4, tone, "tone");
   is_next = _fariValidate(_FARI_SCH_3, is_next, "is_next");
-  const _fari_op_249 = key;
-  let _fari_and_250 = false;
-  if (_fariEqTyped(_FARI_SCH_4, _fari_op_249, "flash-next")) {
-    const _fari_op_251 = tone;
-    _fari_and_250 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_251, "lite"));
+  const _fari_op_329 = key;
+  let _fari_and_330 = false;
+  if (_fariEqTyped(_FARI_SCH_4, _fari_op_329, "flash-next")) {
+    const _fari_op_331 = tone;
+    _fari_and_330 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_331, "lite"));
   }
-  let _fari_if_252;
-  if (_fari_and_250) {
-    _fari_if_252 = "flash-lite";
+  let _fari_if_332;
+  if (_fari_and_330) {
+    _fari_if_332 = "flash-lite";
   } else {
-    _fari_if_252 = key;
+    _fari_if_332 = key;
   }
-  const base = _fari_if_252;
-  const _fari_op_253 = base;
-  if (_fariEqTyped(_FARI_SCH_4, _fari_op_253, "")) {
+  const base = _fari_if_332;
+  const _fari_op_333 = base;
+  if (_fariEqTyped(_FARI_SCH_4, _fari_op_333, "")) {
     return "";
   }
   if (is_next) {
-    const _fari_op_254 = base;
-    return _fariStrConcat(_fari_op_254, ":next", 0, 64, "plain", null);
+    const _fari_op_334 = base;
+    return _fariStrConcat(_fari_op_334, ":next", 0, 64, "plain", null);
   }
   return base;
 }
 
 function short_bucket_label(raw_lower) {
   raw_lower = _fariValidate(_FARI_SCH_6, raw_lower, "raw_lower");
-  const _fari_op_255 = raw_lower;
-  if (_fariEqTyped(_FARI_SCH_6, _fari_op_255, "")) {
+  const _fari_op_335 = raw_lower;
+  if (_fariEqTyped(_FARI_SCH_6, _fari_op_335, "")) {
     return "";
   }
-  const _fari_op_256 = raw_lower;
-  if (_fari_op_256.startsWith("cluster:")) {
+  const _fari_op_336 = raw_lower;
+  if (_fari_op_336.startsWith("cluster:")) {
     return "cluster";
   }
-  const _fari_op_257 = raw_lower;
-  if (_fari_op_257.startsWith("unmapped:")) {
+  const _fari_op_337 = raw_lower;
+  if (_fari_op_337.startsWith("unmapped:")) {
     const segs_opt = _fariRegexCapture("^unmapped:[^\\n]*?:([\\u{0}-9;-\\u{d7ff}\\u{e000}-\\u{10ffff}]+):*$", raw_lower, 256, 512, 32, 256, true, false, "plain", null);
-    const _fari_ms_258 = segs_opt;
-    let _fari_mr_259 = undefined;
-    let _fari_mmatched_260 = false;
-    if (!_fari_mmatched_260) {
-      if (_fari_ms_258 && (_fariBrandOf(_fari_ms_258) === "option" || _fariBrandOf(_fari_ms_258) === undefined) && _fari_ms_258.tag === "some") {
-        const segs = _fari_ms_258.value;
+    const _fari_ms_338 = segs_opt;
+    let _fari_mr_339 = undefined;
+    let _fari_mmatched_340 = false;
+    if (!_fari_mmatched_340) {
+      if (_fari_ms_338 && (_fariBrandOf(_fari_ms_338) === "option" || _fariBrandOf(_fari_ms_338) === undefined) && _fari_ms_338.tag === "some") {
+        const segs = _fari_ms_338.value;
         if (true) {
-          _fari_mmatched_260 = true;
-          const _fari_op_261 = BigInt(segs.length);
-          let _fari_if_262;
-          if ((_fariCmpTyped(_FARI_SCH_7, _fari_op_261, 1n) > 0)) {
-            const _fari_op_263 = segs;
-            const _fari_op_264 = _fariSeqGet(_fari_op_263, 1n, "option", null);
-            let _fari_uwo_265;
-            if (_fari_op_264 && (_fariBrandOf(_fari_op_264) === "option" || _fariBrandOf(_fari_op_264) === undefined) && _fari_op_264.tag === "some") {
-              _fari_uwo_265 = _fari_op_264.value;
+          _fari_mmatched_340 = true;
+          const _fari_op_341 = BigInt(segs.length);
+          let _fari_if_342;
+          if ((_fariCmpTyped(_FARI_SCH_7, _fari_op_341, 1n) > 0)) {
+            const _fari_op_343 = segs;
+            const _fari_op_344 = _fariSeqGet(_fari_op_343, 1n, "option", null);
+            let _fari_uwo_345;
+            if (_fari_op_344 && (_fariBrandOf(_fari_op_344) === "option" || _fariBrandOf(_fari_op_344) === undefined) && _fari_op_344.tag === "some") {
+              _fari_uwo_345 = _fari_op_344.value;
             } else {
-              _fari_uwo_265 = "unmapped";
+              _fari_uwo_345 = "unmapped";
             }
-            const s0 = _fari_uwo_265;
-            const _fari_op_266 = s0;
-            _fari_if_262 = _fariStrConcat(_fari_op_266, "", 0, 512, "plain", null);
+            const s0 = _fari_uwo_345;
+            const _fari_op_346 = s0;
+            _fari_if_342 = _fariStrConcat(_fari_op_346, "", 0, 512, "plain", null);
           } else {
-            _fari_if_262 = "unmapped";
+            _fari_if_342 = "unmapped";
           }
-          _fari_mr_259 = _fari_if_262;
+          _fari_mr_339 = _fari_if_342;
         }
       }
     }
-    if (!_fari_mmatched_260) {
-      if (_fari_ms_258 && (_fariBrandOf(_fari_ms_258) === "option" || _fariBrandOf(_fari_ms_258) === undefined) && _fari_ms_258.tag === "none") {
+    if (!_fari_mmatched_340) {
+      if (_fari_ms_338 && (_fariBrandOf(_fari_ms_338) === "option" || _fariBrandOf(_fari_ms_338) === undefined) && _fari_ms_338.tag === "none") {
         if (true) {
-          _fari_mmatched_260 = true;
-          _fari_mr_259 = "unmapped";
+          _fari_mmatched_340 = true;
+          _fari_mr_339 = "unmapped";
         }
       }
     }
-    if (!_fari_mmatched_260) _fariFail("F5-COVER", "non-exhaustive match at runtime");
-    return _fari_mr_259;
+    if (!_fari_mmatched_340) _fariFail("F5-COVER", "non-exhaustive match at runtime");
+    return _fari_mr_339;
   }
-  const _fari_op_267 = raw_lower;
-  const s1 = _fariRegexReplace("^(?:g(?:oogle|emini)|anthropic|openai)-", _fari_op_267, "", 256, 512, 513, "plain", null);
-  const _fari_op_268 = s1;
-  const s2 = _fariRegexReplace("-(?:d(?:aily|ropdown|ynamic)|v[0-9]+)$", _fari_op_268, "", 513, 1024, 1027, "plain", null);
-  const _fari_op_269 = s2;
-  if (_fariEqTyped(_FARI_SCH_8, _fari_op_269, "")) {
+  const _fari_op_347 = raw_lower;
+  const s1 = _fariRegexReplace("^(?:g(?:oogle|emini)|anthropic|openai)-", _fari_op_347, "", 256, 512, 513, "plain", null);
+  const _fari_op_348 = s1;
+  const s2 = _fariRegexReplace("-(?:d(?:aily|ropdown|ynamic)|v[0-9]+)$", _fari_op_348, "", 513, 1024, 1027, "plain", null);
+  const _fari_op_349 = s2;
+  if (_fariEqTyped(_FARI_SCH_8, _fari_op_349, "")) {
     return raw_lower;
   }
-  const _fari_op_270 = s2;
-  return _fariStrByteSlice(_fari_op_270, 0n, 512n, 0, 512, "plain", null);
+  const _fari_op_350 = s2;
+  return _fariStrByteSlice(_fari_op_350, 0n, 512n, 0, 512, "plain", null);
 }
 
 function format_tokens_parts(num) {
   num = _fariValidate(_FARI_SCH_0, num, "num");
-  const _fari_op_271 = num;
-  if (_fariFloatRel(">=", _fari_op_271, _fariFloatGuard(1e+07, "canonical", "reject"), "canonical")) {
-    const _fari_op_272 = num;
-    const _fari_call_273 = round_pos_i32(_fariFloatDiv(_fari_op_272, _fariFloatGuard(100000, "canonical", "reject"), "canonical", "reject"));
-    const tenths = _fari_call_273;
-    const _fari_op_274 = tenths;
-    const _fari_op_275 = _fariIntDiv("Int32", _fari_op_274, 10, "checked");
-    const _fari_op_276 = tenths;
-    const _fari_op_277 = _fariIntMod("Int32", _fari_op_276, 10, "checked");
-    const _fari_rec_278 = _fariBrand("record", { formatted: true, major: _fari_op_275, minor: _fari_op_277, minor_digits: 1, suffix: "M" });
-    return _fari_rec_278;
+  const _fari_op_351 = num;
+  if (_fariFloatRel(">=", _fari_op_351, _fariFloatGuard(1e+07, "canonical", "reject"), "canonical")) {
+    const _fari_op_352 = num;
+    const _fari_call_353 = round_pos_i32(_fariFloatDiv(_fari_op_352, _fariFloatGuard(100000, "canonical", "reject"), "canonical", "reject"));
+    const tenths = _fari_call_353;
+    const _fari_op_354 = tenths;
+    const _fari_op_355 = _fariIntDiv("Int32", _fari_op_354, 10, "checked");
+    const _fari_op_356 = tenths;
+    const _fari_op_357 = _fariIntMod("Int32", _fari_op_356, 10, "checked");
+    const _fari_rec_358 = _fariBrand("record", { formatted: true, major: _fari_op_355, minor: _fari_op_357, minor_digits: 1, suffix: "M" });
+    return _fari_rec_358;
   }
-  const _fari_op_279 = num;
-  if (_fariFloatRel(">=", _fari_op_279, _fariFloatGuard(1e+06, "canonical", "reject"), "canonical")) {
-    const _fari_op_280 = num;
-    const _fari_call_281 = round_pos_i32(_fariFloatDiv(_fari_op_280, _fariFloatGuard(10000, "canonical", "reject"), "canonical", "reject"));
-    const hundredths = _fari_call_281;
-    const _fari_op_282 = hundredths;
-    const _fari_op_283 = _fariIntDiv("Int32", _fari_op_282, 100, "checked");
-    const _fari_op_284 = hundredths;
-    const _fari_op_285 = _fariIntMod("Int32", _fari_op_284, 100, "checked");
-    const _fari_rec_286 = _fariBrand("record", { formatted: true, major: _fari_op_283, minor: _fari_op_285, minor_digits: 2, suffix: "M" });
-    return _fari_rec_286;
+  const _fari_op_359 = num;
+  if (_fariFloatRel(">=", _fari_op_359, _fariFloatGuard(1e+06, "canonical", "reject"), "canonical")) {
+    const _fari_op_360 = num;
+    const _fari_call_361 = round_pos_i32(_fariFloatDiv(_fari_op_360, _fariFloatGuard(10000, "canonical", "reject"), "canonical", "reject"));
+    const hundredths = _fari_call_361;
+    const _fari_op_362 = hundredths;
+    const _fari_op_363 = _fariIntDiv("Int32", _fari_op_362, 100, "checked");
+    const _fari_op_364 = hundredths;
+    const _fari_op_365 = _fariIntMod("Int32", _fari_op_364, 100, "checked");
+    const _fari_rec_366 = _fariBrand("record", { formatted: true, major: _fari_op_363, minor: _fari_op_365, minor_digits: 2, suffix: "M" });
+    return _fari_rec_366;
   }
-  const _fari_op_287 = num;
-  if (_fariFloatRel(">=", _fari_op_287, _fariFloatGuard(100000, "canonical", "reject"), "canonical")) {
-    const _fari_op_288 = num;
-    const _fari_call_289 = round_pos_i32(_fariFloatDiv(_fari_op_288, _fariFloatGuard(1000, "canonical", "reject"), "canonical", "reject"));
-    const ks = _fari_call_289;
-    const _fari_op_290 = ks;
-    const _fari_rec_291 = _fariBrand("record", { formatted: true, major: _fari_op_290, minor: 0, minor_digits: 0, suffix: "k" });
-    return _fari_rec_291;
+  const _fari_op_367 = num;
+  if (_fariFloatRel(">=", _fari_op_367, _fariFloatGuard(100000, "canonical", "reject"), "canonical")) {
+    const _fari_op_368 = num;
+    const _fari_call_369 = round_pos_i32(_fariFloatDiv(_fari_op_368, _fariFloatGuard(1000, "canonical", "reject"), "canonical", "reject"));
+    const ks = _fari_call_369;
+    const _fari_op_370 = ks;
+    const _fari_rec_371 = _fariBrand("record", { formatted: true, major: _fari_op_370, minor: 0, minor_digits: 0, suffix: "k" });
+    return _fari_rec_371;
   }
-  const _fari_op_292 = num;
-  if (_fariFloatRel(">=", _fari_op_292, _fariFloatGuard(1000, "canonical", "reject"), "canonical")) {
-    const _fari_op_293 = num;
-    const _fari_call_294 = round_pos_i32(_fariFloatDiv(_fari_op_293, _fariFloatGuard(100, "canonical", "reject"), "canonical", "reject"));
-    const kt = _fari_call_294;
-    const _fari_op_295 = kt;
-    const _fari_op_296 = _fariIntDiv("Int32", _fari_op_295, 10, "checked");
-    const _fari_op_297 = kt;
-    const _fari_op_298 = _fariIntMod("Int32", _fari_op_297, 10, "checked");
-    const _fari_rec_299 = _fariBrand("record", { formatted: true, major: _fari_op_296, minor: _fari_op_298, minor_digits: 1, suffix: "k" });
-    return _fari_rec_299;
+  const _fari_op_372 = num;
+  if (_fariFloatRel(">=", _fari_op_372, _fariFloatGuard(1000, "canonical", "reject"), "canonical")) {
+    const _fari_op_373 = num;
+    const _fari_call_374 = round_pos_i32(_fariFloatDiv(_fari_op_373, _fariFloatGuard(100, "canonical", "reject"), "canonical", "reject"));
+    const kt = _fari_call_374;
+    const _fari_op_375 = kt;
+    const _fari_op_376 = _fariIntDiv("Int32", _fari_op_375, 10, "checked");
+    const _fari_op_377 = kt;
+    const _fari_op_378 = _fariIntMod("Int32", _fari_op_377, 10, "checked");
+    const _fari_rec_379 = _fariBrand("record", { formatted: true, major: _fari_op_376, minor: _fari_op_378, minor_digits: 1, suffix: "k" });
+    return _fari_rec_379;
   }
-  const _fari_rec_300 = _fariBrand("record", { formatted: false, major: 0, minor: 0, minor_digits: 0, suffix: "" });
-  return _fari_rec_300;
+  const _fari_rec_380 = _fariBrand("record", { formatted: false, major: 0, minor: 0, minor_digits: 0, suffix: "" });
+  return _fari_rec_380;
 }
 
 function glyph_inner_svg(glyph_id) {
   glyph_id = _fariValidate(_FARI_SCH_2, glyph_id, "glyph_id");
-  const _fari_ms_301 = glyph_id;
-  let _fari_mr_302 = undefined;
-  let _fari_mmatched_303 = false;
-  if (!_fari_mmatched_303) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_301, "g-running")) {
+  const _fari_ms_381 = glyph_id;
+  let _fari_mr_382 = undefined;
+  let _fari_mmatched_383 = false;
+  if (!_fari_mmatched_383) {
+    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_381, "g-running")) {
       if (true) {
-        _fari_mmatched_303 = true;
-        _fari_mr_302 = "<circle cx=\"6\" cy=\"6\" r=\"4.1\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.35\" opacity=\"0.24\"/><path class=\"glyph-spinner-arc\" d=\"M6 1.9A4.1 4.1 0 1 1 2.2 7.5\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\"/><circle class=\"glyph-spinner-static\" cx=\"6\" cy=\"6\" r=\"1.8\" fill=\"currentColor\"/>";
+        _fari_mmatched_383 = true;
+        _fari_mr_382 = "<circle cx=\"6\" cy=\"6\" r=\"4.1\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.35\" opacity=\"0.24\"/><path class=\"glyph-spinner-arc\" d=\"M6 1.9A4.1 4.1 0 1 1 2.2 7.5\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\"/><circle class=\"glyph-spinner-static\" cx=\"6\" cy=\"6\" r=\"1.8\" fill=\"currentColor\"/>";
       }
     }
   }
-  if (!_fari_mmatched_303) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_301, "g-superseded")) {
+  if (!_fari_mmatched_383) {
+    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_381, "g-superseded")) {
       if (true) {
-        _fari_mmatched_303 = true;
-        _fari_mr_302 = "<path d=\"M2.5 3.2V6.6C2.5 7.4 3.1 8 3.9 8H9.2\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.45\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M7.1 5.8L9.5 8L7.1 10.2\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.45\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>";
+        _fari_mmatched_383 = true;
+        _fari_mr_382 = "<path d=\"M2.5 3.2V6.6C2.5 7.4 3.1 8 3.9 8H9.2\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.45\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M7.1 5.8L9.5 8L7.1 10.2\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.45\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>";
       }
     }
   }
-  if (!_fari_mmatched_303) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_301, "g-hold")) {
+  if (!_fari_mmatched_383) {
+    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_381, "g-hold")) {
       if (true) {
-        _fari_mmatched_303 = true;
-        _fari_mr_302 = "<circle cx=\"6\" cy=\"6\" r=\"4.3\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.25\" opacity=\"0.55\"/><line x1=\"4.6\" y1=\"4.1\" x2=\"4.6\" y2=\"7.9\" stroke=\"currentColor\" stroke-width=\"1.45\" stroke-linecap=\"round\"/><line x1=\"7.4\" y1=\"4.1\" x2=\"7.4\" y2=\"7.9\" stroke=\"currentColor\" stroke-width=\"1.45\" stroke-linecap=\"round\"/>";
+        _fari_mmatched_383 = true;
+        _fari_mr_382 = "<circle cx=\"6\" cy=\"6\" r=\"4.3\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.25\" opacity=\"0.55\"/><line x1=\"4.6\" y1=\"4.1\" x2=\"4.6\" y2=\"7.9\" stroke=\"currentColor\" stroke-width=\"1.45\" stroke-linecap=\"round\"/><line x1=\"7.4\" y1=\"4.1\" x2=\"7.4\" y2=\"7.9\" stroke=\"currentColor\" stroke-width=\"1.45\" stroke-linecap=\"round\"/>";
       }
     }
   }
-  if (!_fari_mmatched_303) {
-    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_301, "g-pause")) {
+  if (!_fari_mmatched_383) {
+    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_381, "g-pause")) {
       if (true) {
-        _fari_mmatched_303 = true;
-        _fari_mr_302 = "<circle cx=\"6\" cy=\"6\" r=\"4.3\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.25\" opacity=\"0.55\"/><line x1=\"4.6\" y1=\"4.1\" x2=\"4.6\" y2=\"7.9\" stroke=\"currentColor\" stroke-width=\"1.45\" stroke-linecap=\"round\"/><line x1=\"7.4\" y1=\"4.1\" x2=\"7.4\" y2=\"7.9\" stroke=\"currentColor\" stroke-width=\"1.45\" stroke-linecap=\"round\"/>";
+        _fari_mmatched_383 = true;
+        _fari_mr_382 = "<circle cx=\"6\" cy=\"6\" r=\"4.3\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.25\" opacity=\"0.55\"/><line x1=\"4.6\" y1=\"4.1\" x2=\"4.6\" y2=\"7.9\" stroke=\"currentColor\" stroke-width=\"1.45\" stroke-linecap=\"round\"/><line x1=\"7.4\" y1=\"4.1\" x2=\"7.4\" y2=\"7.9\" stroke=\"currentColor\" stroke-width=\"1.45\" stroke-linecap=\"round\"/>";
       }
     }
   }
-  if (!_fari_mmatched_303) {
+  if (!_fari_mmatched_383) {
     if (true) {
       if (true) {
-        _fari_mmatched_303 = true;
-        const _fari_op_304 = _fariStrConcat("<use href=\"#", glyph_id, 0, 76, "plain", null);
-        _fari_mr_302 = _fariStrConcat(_fari_op_304, "\"/>", 0, 512, "plain", null);
+        _fari_mmatched_383 = true;
+        const _fari_op_384 = _fariStrConcat("<use href=\"#", glyph_id, 0, 76, "plain", null);
+        _fari_mr_382 = _fariStrConcat(_fari_op_384, "\"/>", 0, 512, "plain", null);
       }
     }
   }
-  if (!_fari_mmatched_303) _fariFail("F5-COVER", "non-exhaustive match at runtime");
-  return _fari_mr_302;
+  if (!_fari_mmatched_383) _fariFail("F5-COVER", "non-exhaustive match at runtime");
+  return _fari_mr_382;
 }
 
 function classify_model_status_tag(disabled, frozen, verifier_res, cong_lower, cong_stale) {
@@ -4027,61 +4480,61 @@ function classify_model_status_tag(disabled, frozen, verifier_res, cong_lower, c
   verifier_res = _fariValidate(_FARI_SCH_3, verifier_res, "verifier_res");
   cong_lower = _fariValidate(_FARI_SCH_4, cong_lower, "cong_lower");
   cong_stale = _fariValidate(_FARI_SCH_3, cong_stale, "cong_stale");
-  let _fari_if_305;
+  let _fari_if_385;
   if (disabled) {
-    _fari_if_305 = "DISABLED";
+    _fari_if_385 = "DISABLED";
   } else {
-    let _fari_if_306;
+    let _fari_if_386;
     if (frozen) {
-      _fari_if_306 = "FROZEN";
+      _fari_if_386 = "FROZEN";
     } else {
-      let _fari_if_307;
+      let _fari_if_387;
       if (verifier_res) {
-        _fari_if_307 = "40% RES";
+        _fari_if_387 = "40% RES";
       } else {
-        _fari_if_307 = "";
+        _fari_if_387 = "";
       }
-      _fari_if_306 = _fari_if_307;
+      _fari_if_386 = _fari_if_387;
     }
-    _fari_if_305 = _fari_if_306;
+    _fari_if_385 = _fari_if_386;
   }
-  const st = _fari_if_305;
-  let _fari_and_308 = false;
+  const st = _fari_if_385;
+  let _fari_and_388 = false;
   if ((!(cong_stale))) {
-    const _fari_op_309 = cong_lower;
-    let _fari_or_310 = true;
-    if (!(_fariEqTyped(_FARI_SCH_4, _fari_op_309, "degraded"))) {
-      const _fari_op_311 = cong_lower;
-      _fari_or_310 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_311, "slow"));
+    const _fari_op_389 = cong_lower;
+    let _fari_or_390 = true;
+    if (!(_fariEqTyped(_FARI_SCH_4, _fari_op_389, "degraded"))) {
+      const _fari_op_391 = cong_lower;
+      _fari_or_390 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_391, "slow"));
     }
-    _fari_and_308 = Boolean(_fari_or_310);
+    _fari_and_388 = Boolean(_fari_or_390);
   }
-  let _fari_if_312;
-  if (_fari_and_308) {
-    _fari_if_312 = cong_lower;
+  let _fari_if_392;
+  if (_fari_and_388) {
+    _fari_if_392 = cong_lower;
   } else {
-    _fari_if_312 = "";
+    _fari_if_392 = "";
   }
-  const cg = _fari_if_312;
-  const _fari_op_313 = st;
-  const _fari_tup_314 = [_fari_op_313, cg];
-  return _fari_tup_314;
+  const cg = _fari_if_392;
+  const _fari_op_393 = st;
+  const _fari_tup_394 = [_fari_op_393, cg];
+  return _fari_tup_394;
 }
 
 function format_model_unit_label(bucket_label, unit_upper) {
   bucket_label = _fariValidate(_FARI_SCH_9, bucket_label, "bucket_label");
   unit_upper = _fariValidate(_FARI_SCH_4, unit_upper, "unit_upper");
-  const _fari_op_315 = bucket_label;
-  if (!_fariEqTyped(_FARI_SCH_9, _fari_op_315, "")) {
-    const _fari_op_316 = unit_upper;
-    if (_fariEqTyped(_FARI_SCH_4, _fari_op_316, "WTU")) {
-      const _fari_op_317 = bucket_label;
-      return _fariStrConcat(_fari_op_317, " WTU", 0, 256, "plain", null);
+  const _fari_op_395 = bucket_label;
+  if (!_fariEqTyped(_FARI_SCH_9, _fari_op_395, "")) {
+    const _fari_op_396 = unit_upper;
+    if (_fariEqTyped(_FARI_SCH_4, _fari_op_396, "WTU")) {
+      const _fari_op_397 = bucket_label;
+      return _fariStrConcat(_fari_op_397, " WTU", 0, 256, "plain", null);
     }
     return bucket_label;
   }
-  const _fari_op_318 = unit_upper;
-  if (_fariEqTyped(_FARI_SCH_4, _fari_op_318, "WTU")) {
+  const _fari_op_398 = unit_upper;
+  if (_fariEqTyped(_FARI_SCH_4, _fari_op_398, "WTU")) {
     return "WTU";
   }
   return "";
@@ -4094,684 +4547,684 @@ function is_default_model_text(lower) {
 
 function is_tier_token(lower) {
   lower = _fariValidate(_FARI_SCH_4, lower, "lower");
-  const _fari_op_319 = lower;
-  let _fari_or_320 = true;
-  if (!(_fariEqTyped(_FARI_SCH_4, _fari_op_319, "low"))) {
-    const _fari_op_321 = lower;
-    _fari_or_320 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_321, "medium"));
+  const _fari_op_399 = lower;
+  let _fari_or_400 = true;
+  if (!(_fariEqTyped(_FARI_SCH_4, _fari_op_399, "low"))) {
+    const _fari_op_401 = lower;
+    _fari_or_400 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_401, "medium"));
   }
-  let _fari_or_322 = true;
-  if (!(_fari_or_320)) {
-    const _fari_op_323 = lower;
-    _fari_or_322 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_323, "med"));
+  let _fari_or_402 = true;
+  if (!(_fari_or_400)) {
+    const _fari_op_403 = lower;
+    _fari_or_402 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_403, "med"));
   }
-  let _fari_or_324 = true;
-  if (!(_fari_or_322)) {
-    const _fari_op_325 = lower;
-    _fari_or_324 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_325, "high"));
+  let _fari_or_404 = true;
+  if (!(_fari_or_402)) {
+    const _fari_op_405 = lower;
+    _fari_or_404 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_405, "high"));
   }
-  let _fari_or_326 = true;
-  if (!(_fari_or_324)) {
-    const _fari_op_327 = lower;
-    _fari_or_326 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_327, "xhigh"));
+  let _fari_or_406 = true;
+  if (!(_fari_or_404)) {
+    const _fari_op_407 = lower;
+    _fari_or_406 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_407, "xhigh"));
   }
-  let _fari_or_328 = true;
-  if (!(_fari_or_326)) {
-    const _fari_op_329 = lower;
-    _fari_or_328 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_329, "max"));
+  let _fari_or_408 = true;
+  if (!(_fari_or_406)) {
+    const _fari_op_409 = lower;
+    _fari_or_408 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_409, "max"));
   }
-  let _fari_or_330 = true;
-  if (!(_fari_or_328)) {
-    const _fari_op_331 = lower;
-    _fari_or_330 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_331, "highest"));
+  let _fari_or_410 = true;
+  if (!(_fari_or_408)) {
+    const _fari_op_411 = lower;
+    _fari_or_410 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_411, "highest"));
   }
-  return _fari_or_330;
+  return _fari_or_410;
 }
 
 function format_tier_label(lower) {
   lower = _fariValidate(_FARI_SCH_4, lower, "lower");
-  const _fari_ms_332 = lower;
-  let _fari_mr_333 = undefined;
-  let _fari_mmatched_334 = false;
-  if (!_fari_mmatched_334) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_332, "xhigh")) {
+  const _fari_ms_412 = lower;
+  let _fari_mr_413 = undefined;
+  let _fari_mmatched_414 = false;
+  if (!_fari_mmatched_414) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_412, "xhigh")) {
       if (true) {
-        _fari_mmatched_334 = true;
-        _fari_mr_333 = "XHigh";
+        _fari_mmatched_414 = true;
+        _fari_mr_413 = "XHigh";
       }
     }
   }
-  if (!_fari_mmatched_334) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_332, "med")) {
+  if (!_fari_mmatched_414) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_412, "med")) {
       if (true) {
-        _fari_mmatched_334 = true;
-        _fari_mr_333 = "Medium";
+        _fari_mmatched_414 = true;
+        _fari_mr_413 = "Medium";
       }
     }
   }
-  if (!_fari_mmatched_334) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_332, "low")) {
+  if (!_fari_mmatched_414) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_412, "low")) {
       if (true) {
-        _fari_mmatched_334 = true;
-        _fari_mr_333 = "Low";
+        _fari_mmatched_414 = true;
+        _fari_mr_413 = "Low";
       }
     }
   }
-  if (!_fari_mmatched_334) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_332, "medium")) {
+  if (!_fari_mmatched_414) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_412, "medium")) {
       if (true) {
-        _fari_mmatched_334 = true;
-        _fari_mr_333 = "Medium";
+        _fari_mmatched_414 = true;
+        _fari_mr_413 = "Medium";
       }
     }
   }
-  if (!_fari_mmatched_334) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_332, "high")) {
+  if (!_fari_mmatched_414) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_412, "high")) {
       if (true) {
-        _fari_mmatched_334 = true;
-        _fari_mr_333 = "High";
+        _fari_mmatched_414 = true;
+        _fari_mr_413 = "High";
       }
     }
   }
-  if (!_fari_mmatched_334) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_332, "max")) {
+  if (!_fari_mmatched_414) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_412, "max")) {
       if (true) {
-        _fari_mmatched_334 = true;
-        _fari_mr_333 = "Max";
+        _fari_mmatched_414 = true;
+        _fari_mr_413 = "Max";
       }
     }
   }
-  if (!_fari_mmatched_334) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_332, "highest")) {
+  if (!_fari_mmatched_414) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_412, "highest")) {
       if (true) {
-        _fari_mmatched_334 = true;
-        _fari_mr_333 = "Highest";
+        _fari_mmatched_414 = true;
+        _fari_mr_413 = "Highest";
       }
     }
   }
-  if (!_fari_mmatched_334) {
+  if (!_fari_mmatched_414) {
     if (true) {
       if (true) {
-        _fari_mmatched_334 = true;
-        _fari_mr_333 = lower;
+        _fari_mmatched_414 = true;
+        _fari_mr_413 = lower;
       }
     }
   }
-  if (!_fari_mmatched_334) _fariFail("F5-COVER", "non-exhaustive match at runtime");
-  return _fari_mr_333;
+  if (!_fari_mmatched_414) _fariFail("F5-COVER", "non-exhaustive match at runtime");
+  return _fari_mr_413;
 }
 
 function is_acronym_token(lower) {
   lower = _fariValidate(_FARI_SCH_4, lower, "lower");
-  const _fari_op_335 = lower;
-  let _fari_or_336 = true;
-  if (!(_fariEqTyped(_FARI_SCH_4, _fari_op_335, "gpt"))) {
-    const _fari_op_337 = lower;
-    _fari_or_336 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_337, "ai"));
+  const _fari_op_415 = lower;
+  let _fari_or_416 = true;
+  if (!(_fariEqTyped(_FARI_SCH_4, _fari_op_415, "gpt"))) {
+    const _fari_op_417 = lower;
+    _fari_or_416 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_417, "ai"));
   }
-  let _fari_or_338 = true;
-  if (!(_fari_or_336)) {
-    const _fari_op_339 = lower;
-    _fari_or_338 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_339, "v2"));
+  let _fari_or_418 = true;
+  if (!(_fari_or_416)) {
+    const _fari_op_419 = lower;
+    _fari_or_418 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_419, "v2"));
   }
-  let _fari_or_340 = true;
-  if (!(_fari_or_338)) {
-    const _fari_op_341 = lower;
-    _fari_or_340 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_341, "v3"));
+  let _fari_or_420 = true;
+  if (!(_fari_or_418)) {
+    const _fari_op_421 = lower;
+    _fari_or_420 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_421, "v3"));
   }
-  return _fari_or_340;
+  return _fari_or_420;
 }
 
 function redact_workspace_uris(raw) {
   raw = _fariValidate(_FARI_SCH_10, raw, "raw");
-  const _fari_op_342 = raw;
-  return _fariRegexReplace("\\/[\\--.0-9A-Z_a-z]+\\/src\\/cloud\\/[\\u{0}-\\u{8}\\u{b}\\u{e}-\\u{1f}!#-&(*-+\\--9;-\\u{d7ff}\\u{e000}-\\u{10ffff}]+", _fari_op_342, "…", 4096, 8192, 16387, "plain", null);
+  const _fari_op_422 = raw;
+  return _fariRegexReplace("\\/[\\--.0-9A-Z_a-z]+\\/src\\/cloud\\/[\\u{0}-\\u{8}\\u{b}\\u{e}-\\u{1f}!#-&(*-+\\--9;-\\u{d7ff}\\u{e000}-\\u{10ffff}]+", _fari_op_422, "…", 4096, 8192, 16387, "plain", null);
 }
 
 function normalize_model_icon_pack(clean) {
   clean = _fariValidate(_FARI_SCH_4, clean, "clean");
-  const _fari_ms_343 = clean;
-  let _fari_mr_344 = undefined;
-  let _fari_mmatched_345 = false;
-  if (!_fari_mmatched_345) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_343, "elements")) {
+  const _fari_ms_423 = clean;
+  let _fari_mr_424 = undefined;
+  let _fari_mmatched_425 = false;
+  if (!_fari_mmatched_425) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_423, "elements")) {
       if (true) {
-        _fari_mmatched_345 = true;
-        _fari_mr_344 = "elements";
+        _fari_mmatched_425 = true;
+        _fari_mr_424 = "elements";
       }
     }
   }
-  if (!_fari_mmatched_345) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_343, "physics")) {
+  if (!_fari_mmatched_425) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_423, "physics")) {
       if (true) {
-        _fari_mmatched_345 = true;
-        _fari_mr_344 = "physics";
+        _fari_mmatched_425 = true;
+        _fari_mr_424 = "physics";
       }
     }
   }
-  if (!_fari_mmatched_345) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_343, "text")) {
+  if (!_fari_mmatched_425) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_423, "text")) {
       if (true) {
-        _fari_mmatched_345 = true;
-        _fari_mr_344 = "text";
+        _fari_mmatched_425 = true;
+        _fari_mr_424 = "text";
       }
     }
   }
-  if (!_fari_mmatched_345) {
+  if (!_fari_mmatched_425) {
     if (true) {
       if (true) {
-        _fari_mmatched_345 = true;
-        _fari_mr_344 = "physics";
+        _fari_mmatched_425 = true;
+        _fari_mr_424 = "physics";
       }
     }
   }
-  if (!_fari_mmatched_345) _fariFail("F5-COVER", "non-exhaustive match at runtime");
-  return _fari_mr_344;
+  if (!_fari_mmatched_425) _fariFail("F5-COVER", "non-exhaustive match at runtime");
+  return _fari_mr_424;
 }
 
 function normalize_mesh_placement_policy(clean) {
   clean = _fariValidate(_FARI_SCH_4, clean, "clean");
-  const _fari_ms_346 = clean;
-  let _fari_mr_347 = undefined;
-  let _fari_mmatched_348 = false;
-  if (!_fari_mmatched_348) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_346, "auto_resource")) {
+  const _fari_ms_426 = clean;
+  let _fari_mr_427 = undefined;
+  let _fari_mmatched_428 = false;
+  if (!_fari_mmatched_428) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_426, "auto_resource")) {
       if (true) {
-        _fari_mmatched_348 = true;
-        _fari_mr_347 = "auto_resource";
+        _fari_mmatched_428 = true;
+        _fari_mr_427 = "auto_resource";
       }
     }
   }
-  if (!_fari_mmatched_348) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_346, "prefer_mesh")) {
+  if (!_fari_mmatched_428) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_426, "prefer_mesh")) {
       if (true) {
-        _fari_mmatched_348 = true;
-        _fari_mr_347 = "prefer_mesh";
+        _fari_mmatched_428 = true;
+        _fari_mr_427 = "prefer_mesh";
       }
     }
   }
-  if (!_fari_mmatched_348) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_346, "local_only")) {
+  if (!_fari_mmatched_428) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_426, "local_only")) {
       if (true) {
-        _fari_mmatched_348 = true;
-        _fari_mr_347 = "local_only";
+        _fari_mmatched_428 = true;
+        _fari_mr_427 = "local_only";
       }
     }
   }
-  if (!_fari_mmatched_348) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_346, "mesh_only")) {
+  if (!_fari_mmatched_428) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_426, "mesh_only")) {
       if (true) {
-        _fari_mmatched_348 = true;
-        _fari_mr_347 = "mesh_only";
+        _fari_mmatched_428 = true;
+        _fari_mr_427 = "mesh_only";
       }
     }
   }
-  if (!_fari_mmatched_348) {
+  if (!_fari_mmatched_428) {
     if (true) {
       if (true) {
-        _fari_mmatched_348 = true;
-        _fari_mr_347 = "";
+        _fari_mmatched_428 = true;
+        _fari_mr_427 = "";
       }
     }
   }
-  if (!_fari_mmatched_348) _fariFail("F5-COVER", "non-exhaustive match at runtime");
-  return _fari_mr_347;
+  if (!_fari_mmatched_428) _fariFail("F5-COVER", "non-exhaustive match at runtime");
+  return _fari_mr_427;
 }
 
 function effective_mesh_placement_policy(clean) {
   clean = _fariValidate(_FARI_SCH_4, clean, "clean");
-  const _fari_call_349 = normalize_mesh_placement_policy(clean);
-  const norm = _fari_call_349;
-  const _fari_op_350 = norm;
-  let _fari_if_351;
-  if (_fariEqTyped(_FARI_SCH_11, _fari_op_350, "")) {
-    _fari_if_351 = "auto_resource";
+  const _fari_call_429 = normalize_mesh_placement_policy(clean);
+  const norm = _fari_call_429;
+  const _fari_op_430 = norm;
+  let _fari_if_431;
+  if (_fariEqTyped(_FARI_SCH_11, _fari_op_430, "")) {
+    _fari_if_431 = "auto_resource";
   } else {
-    _fari_if_351 = norm;
+    _fari_if_431 = norm;
   }
-  return _fari_if_351;
+  return _fari_if_431;
 }
 
 function normalize_graph_orientation(upper) {
   upper = _fariValidate(_FARI_SCH_11, upper, "upper");
-  const _fari_op_352 = upper;
-  let _fari_if_353;
-  if (_fariEqTyped(_FARI_SCH_11, _fari_op_352, "LR")) {
-    _fari_if_353 = "LR";
+  const _fari_op_432 = upper;
+  let _fari_if_433;
+  if (_fariEqTyped(_FARI_SCH_11, _fari_op_432, "LR")) {
+    _fari_if_433 = "LR";
   } else {
-    _fari_if_353 = "TD";
+    _fari_if_433 = "TD";
   }
-  return _fari_if_353;
+  return _fari_if_433;
 }
 
 function normalize_progress_style(clean) {
   clean = _fariValidate(_FARI_SCH_4, clean, "clean");
-  const _fari_ms_354 = clean;
-  let _fari_mr_355 = undefined;
-  let _fari_mmatched_356 = false;
-  if (!_fari_mmatched_356) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_354, "studio")) {
+  const _fari_ms_434 = clean;
+  let _fari_mr_435 = undefined;
+  let _fari_mmatched_436 = false;
+  if (!_fari_mmatched_436) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_434, "studio")) {
       if (true) {
-        _fari_mmatched_356 = true;
-        _fari_mr_355 = "studio";
+        _fari_mmatched_436 = true;
+        _fari_mr_435 = "studio";
       }
     }
   }
-  if (!_fari_mmatched_356) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_354, "breakout")) {
+  if (!_fari_mmatched_436) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_434, "breakout")) {
       if (true) {
-        _fari_mmatched_356 = true;
-        _fari_mr_355 = "breakout";
+        _fari_mmatched_436 = true;
+        _fari_mr_435 = "breakout";
       }
     }
   }
-  if (!_fari_mmatched_356) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_354, "pulse")) {
+  if (!_fari_mmatched_436) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_434, "pulse")) {
       if (true) {
-        _fari_mmatched_356 = true;
-        _fari_mr_355 = "pulse";
+        _fari_mmatched_436 = true;
+        _fari_mr_435 = "pulse";
       }
     }
   }
-  if (!_fari_mmatched_356) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_354, "equalizer")) {
+  if (!_fari_mmatched_436) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_434, "equalizer")) {
       if (true) {
-        _fari_mmatched_356 = true;
-        _fari_mr_355 = "equalizer";
+        _fari_mmatched_436 = true;
+        _fari_mr_435 = "equalizer";
       }
     }
   }
-  if (!_fari_mmatched_356) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_354, "hatch")) {
+  if (!_fari_mmatched_436) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_434, "hatch")) {
       if (true) {
-        _fari_mmatched_356 = true;
-        _fari_mr_355 = "hatch";
+        _fari_mmatched_436 = true;
+        _fari_mr_435 = "hatch";
       }
     }
   }
-  if (!_fari_mmatched_356) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_354, "charge")) {
+  if (!_fari_mmatched_436) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_434, "charge")) {
       if (true) {
-        _fari_mmatched_356 = true;
-        _fari_mr_355 = "charge";
+        _fari_mmatched_436 = true;
+        _fari_mr_435 = "charge";
       }
     }
   }
-  if (!_fari_mmatched_356) {
+  if (!_fari_mmatched_436) {
     if (true) {
       if (true) {
-        _fari_mmatched_356 = true;
-        _fari_mr_355 = "breakout";
+        _fari_mmatched_436 = true;
+        _fari_mr_435 = "breakout";
       }
     }
   }
-  if (!_fari_mmatched_356) _fariFail("F5-COVER", "non-exhaustive match at runtime");
-  return _fari_mr_355;
+  if (!_fari_mmatched_436) _fariFail("F5-COVER", "non-exhaustive match at runtime");
+  return _fari_mr_435;
 }
 
 function normalize_graph_bg_theme(clean) {
   clean = _fariValidate(_FARI_SCH_4, clean, "clean");
-  const _fari_ms_357 = clean;
-  let _fari_mr_358 = undefined;
-  let _fari_mmatched_359 = false;
-  if (!_fari_mmatched_359) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_357, "kr")) {
+  const _fari_ms_437 = clean;
+  let _fari_mr_438 = undefined;
+  let _fari_mmatched_439 = false;
+  if (!_fari_mmatched_439) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_437, "kr")) {
       if (true) {
-        _fari_mmatched_359 = true;
-        _fari_mr_358 = "krypton";
+        _fari_mmatched_439 = true;
+        _fari_mr_438 = "krypton";
       }
     }
   }
-  if (!_fari_mmatched_359) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_357, "krypton")) {
+  if (!_fari_mmatched_439) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_437, "krypton")) {
       if (true) {
-        _fari_mmatched_359 = true;
-        _fari_mr_358 = "krypton";
+        _fari_mmatched_439 = true;
+        _fari_mr_438 = "krypton";
       }
     }
   }
-  if (!_fari_mmatched_359) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_357, "h")) {
+  if (!_fari_mmatched_439) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_437, "h")) {
       if (true) {
-        _fari_mmatched_359 = true;
-        _fari_mr_358 = "hydrogen";
+        _fari_mmatched_439 = true;
+        _fari_mr_438 = "hydrogen";
       }
     }
   }
-  if (!_fari_mmatched_359) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_357, "hydrogen")) {
+  if (!_fari_mmatched_439) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_437, "hydrogen")) {
       if (true) {
-        _fari_mmatched_359 = true;
-        _fari_mr_358 = "hydrogen";
+        _fari_mmatched_439 = true;
+        _fari_mr_438 = "hydrogen";
       }
     }
   }
-  if (!_fari_mmatched_359) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_357, "he")) {
+  if (!_fari_mmatched_439) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_437, "he")) {
       if (true) {
-        _fari_mmatched_359 = true;
-        _fari_mr_358 = "helium";
+        _fari_mmatched_439 = true;
+        _fari_mr_438 = "helium";
       }
     }
   }
-  if (!_fari_mmatched_359) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_357, "helium")) {
+  if (!_fari_mmatched_439) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_437, "helium")) {
       if (true) {
-        _fari_mmatched_359 = true;
-        _fari_mr_358 = "helium";
+        _fari_mmatched_439 = true;
+        _fari_mr_438 = "helium";
       }
     }
   }
-  if (!_fari_mmatched_359) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_357, "ne")) {
+  if (!_fari_mmatched_439) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_437, "ne")) {
       if (true) {
-        _fari_mmatched_359 = true;
-        _fari_mr_358 = "neon";
+        _fari_mmatched_439 = true;
+        _fari_mr_438 = "neon";
       }
     }
   }
-  if (!_fari_mmatched_359) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_357, "neon")) {
+  if (!_fari_mmatched_439) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_437, "neon")) {
       if (true) {
-        _fari_mmatched_359 = true;
-        _fari_mr_358 = "neon";
+        _fari_mmatched_439 = true;
+        _fari_mr_438 = "neon";
       }
     }
   }
-  if (!_fari_mmatched_359) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_357, "ti")) {
+  if (!_fari_mmatched_439) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_437, "ti")) {
       if (true) {
-        _fari_mmatched_359 = true;
-        _fari_mr_358 = "titanium";
+        _fari_mmatched_439 = true;
+        _fari_mr_438 = "titanium";
       }
     }
   }
-  if (!_fari_mmatched_359) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_357, "titanium")) {
+  if (!_fari_mmatched_439) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_437, "titanium")) {
       if (true) {
-        _fari_mmatched_359 = true;
-        _fari_mr_358 = "titanium";
+        _fari_mmatched_439 = true;
+        _fari_mr_438 = "titanium";
       }
     }
   }
-  if (!_fari_mmatched_359) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_357, "ar")) {
+  if (!_fari_mmatched_439) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_437, "ar")) {
       if (true) {
-        _fari_mmatched_359 = true;
-        _fari_mr_358 = "argon";
+        _fari_mmatched_439 = true;
+        _fari_mr_438 = "argon";
       }
     }
   }
-  if (!_fari_mmatched_359) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_357, "argon")) {
+  if (!_fari_mmatched_439) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_437, "argon")) {
       if (true) {
-        _fari_mmatched_359 = true;
-        _fari_mr_358 = "argon";
+        _fari_mmatched_439 = true;
+        _fari_mr_438 = "argon";
       }
     }
   }
-  if (!_fari_mmatched_359) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_357, "off")) {
+  if (!_fari_mmatched_439) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_437, "off")) {
       if (true) {
-        _fari_mmatched_359 = true;
-        _fari_mr_358 = "off";
+        _fari_mmatched_439 = true;
+        _fari_mr_438 = "off";
       }
     }
   }
-  if (!_fari_mmatched_359) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_357, "static")) {
+  if (!_fari_mmatched_439) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_437, "static")) {
       if (true) {
-        _fari_mmatched_359 = true;
-        _fari_mr_358 = "off";
+        _fari_mmatched_439 = true;
+        _fari_mr_438 = "off";
       }
     }
   }
-  if (!_fari_mmatched_359) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_357, "none")) {
+  if (!_fari_mmatched_439) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_437, "none")) {
       if (true) {
-        _fari_mmatched_359 = true;
-        _fari_mr_358 = "off";
+        _fari_mmatched_439 = true;
+        _fari_mr_438 = "off";
       }
     }
   }
-  if (!_fari_mmatched_359) {
+  if (!_fari_mmatched_439) {
     if (true) {
       if (true) {
-        _fari_mmatched_359 = true;
-        _fari_mr_358 = "titanium";
+        _fari_mmatched_439 = true;
+        _fari_mr_438 = "titanium";
       }
     }
   }
-  if (!_fari_mmatched_359) _fariFail("F5-COVER", "non-exhaustive match at runtime");
-  return _fari_mr_358;
+  if (!_fari_mmatched_439) _fariFail("F5-COVER", "non-exhaustive match at runtime");
+  return _fari_mr_438;
 }
 
 function normalize_graph_bg_texture(clean) {
   clean = _fariValidate(_FARI_SCH_4, clean, "clean");
-  const _fari_ms_360 = clean;
-  let _fari_mr_361 = undefined;
-  let _fari_mmatched_362 = false;
-  if (!_fari_mmatched_362) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_360, "strokes")) {
+  const _fari_ms_440 = clean;
+  let _fari_mr_441 = undefined;
+  let _fari_mmatched_442 = false;
+  if (!_fari_mmatched_442) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_440, "strokes")) {
       if (true) {
-        _fari_mmatched_362 = true;
-        _fari_mr_361 = "strokes";
+        _fari_mmatched_442 = true;
+        _fari_mr_441 = "strokes";
       }
     }
   }
-  if (!_fari_mmatched_362) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_360, "default")) {
+  if (!_fari_mmatched_442) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_440, "default")) {
       if (true) {
-        _fari_mmatched_362 = true;
-        _fari_mr_361 = "strokes";
+        _fari_mmatched_442 = true;
+        _fari_mr_441 = "strokes";
       }
     }
   }
-  if (!_fari_mmatched_362) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_360, "flow")) {
+  if (!_fari_mmatched_442) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_440, "flow")) {
       if (true) {
-        _fari_mmatched_362 = true;
-        _fari_mr_361 = "strokes";
+        _fari_mmatched_442 = true;
+        _fari_mr_441 = "strokes";
       }
     }
   }
-  if (!_fari_mmatched_362) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_360, "ascii")) {
+  if (!_fari_mmatched_442) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_440, "ascii")) {
       if (true) {
-        _fari_mmatched_362 = true;
-        _fari_mr_361 = "ascii";
+        _fari_mmatched_442 = true;
+        _fari_mr_441 = "ascii";
       }
     }
   }
-  if (!_fari_mmatched_362) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_360, "braille")) {
+  if (!_fari_mmatched_442) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_440, "braille")) {
       if (true) {
-        _fari_mmatched_362 = true;
-        _fari_mr_361 = "braille";
+        _fari_mmatched_442 = true;
+        _fari_mr_441 = "braille";
       }
     }
   }
-  if (!_fari_mmatched_362) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_360, "hex")) {
+  if (!_fari_mmatched_442) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_440, "hex")) {
       if (true) {
-        _fari_mmatched_362 = true;
-        _fari_mr_361 = "hex";
+        _fari_mmatched_442 = true;
+        _fari_mr_441 = "hex";
       }
     }
   }
-  if (!_fari_mmatched_362) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_360, "binary")) {
+  if (!_fari_mmatched_442) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_440, "binary")) {
       if (true) {
-        _fari_mmatched_362 = true;
-        _fari_mr_361 = "hex";
+        _fari_mmatched_442 = true;
+        _fari_mr_441 = "hex";
       }
     }
   }
-  if (!_fari_mmatched_362) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_360, "katakana")) {
+  if (!_fari_mmatched_442) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_440, "katakana")) {
       if (true) {
-        _fari_mmatched_362 = true;
-        _fari_mr_361 = "katakana";
+        _fari_mmatched_442 = true;
+        _fari_mr_441 = "katakana";
       }
     }
   }
-  if (!_fari_mmatched_362) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_360, "matrix")) {
+  if (!_fari_mmatched_442) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_440, "matrix")) {
       if (true) {
-        _fari_mmatched_362 = true;
-        _fari_mr_361 = "katakana";
+        _fari_mmatched_442 = true;
+        _fari_mr_441 = "katakana";
       }
     }
   }
-  if (!_fari_mmatched_362) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_360, "circuit")) {
+  if (!_fari_mmatched_442) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_440, "circuit")) {
       if (true) {
-        _fari_mmatched_362 = true;
-        _fari_mr_361 = "circuit";
+        _fari_mmatched_442 = true;
+        _fari_mr_441 = "circuit";
       }
     }
   }
-  if (!_fari_mmatched_362) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_360, "halftone")) {
+  if (!_fari_mmatched_442) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_440, "halftone")) {
       if (true) {
-        _fari_mmatched_362 = true;
-        _fari_mr_361 = "halftone";
+        _fari_mmatched_442 = true;
+        _fari_mr_441 = "halftone";
       }
     }
   }
-  if (!_fari_mmatched_362) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_360, "dots")) {
+  if (!_fari_mmatched_442) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_440, "dots")) {
       if (true) {
-        _fari_mmatched_362 = true;
-        _fari_mr_361 = "halftone";
+        _fari_mmatched_442 = true;
+        _fari_mr_441 = "halftone";
       }
     }
   }
-  if (!_fari_mmatched_362) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_360, "blocks")) {
+  if (!_fari_mmatched_442) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_440, "blocks")) {
       if (true) {
-        _fari_mmatched_362 = true;
-        _fari_mr_361 = "blocks";
+        _fari_mmatched_442 = true;
+        _fari_mr_441 = "blocks";
       }
     }
   }
-  if (!_fari_mmatched_362) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_360, "runes")) {
+  if (!_fari_mmatched_442) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_440, "runes")) {
       if (true) {
-        _fari_mmatched_362 = true;
-        _fari_mr_361 = "runes";
+        _fari_mmatched_442 = true;
+        _fari_mr_441 = "runes";
       }
     }
   }
-  if (!_fari_mmatched_362) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_360, "topo")) {
+  if (!_fari_mmatched_442) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_440, "topo")) {
       if (true) {
-        _fari_mmatched_362 = true;
-        _fari_mr_361 = "topo";
+        _fari_mmatched_442 = true;
+        _fari_mr_441 = "topo";
       }
     }
   }
-  if (!_fari_mmatched_362) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_360, "contour")) {
+  if (!_fari_mmatched_442) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_440, "contour")) {
       if (true) {
-        _fari_mmatched_362 = true;
-        _fari_mr_361 = "topo";
+        _fari_mmatched_442 = true;
+        _fari_mr_441 = "topo";
       }
     }
   }
-  if (!_fari_mmatched_362) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_360, "contours")) {
+  if (!_fari_mmatched_442) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_440, "contours")) {
       if (true) {
-        _fari_mmatched_362 = true;
-        _fari_mr_361 = "topo";
+        _fari_mmatched_442 = true;
+        _fari_mr_441 = "topo";
       }
     }
   }
-  if (!_fari_mmatched_362) {
+  if (!_fari_mmatched_442) {
     if (true) {
       if (true) {
-        _fari_mmatched_362 = true;
-        _fari_mr_361 = "ascii";
+        _fari_mmatched_442 = true;
+        _fari_mr_441 = "ascii";
       }
     }
   }
-  if (!_fari_mmatched_362) _fariFail("F5-COVER", "non-exhaustive match at runtime");
-  return _fari_mr_361;
+  if (!_fari_mmatched_442) _fariFail("F5-COVER", "non-exhaustive match at runtime");
+  return _fari_mr_441;
 }
 
 function normalize_graph_state_pools(clean) {
   clean = _fariValidate(_FARI_SCH_11, clean, "clean");
-  const _fari_ms_363 = clean;
-  let _fari_mr_364 = undefined;
-  let _fari_mmatched_365 = false;
-  if (!_fari_mmatched_365) {
-    if (_fariEqTyped(_FARI_SCH_11, _fari_ms_363, "false")) {
+  const _fari_ms_443 = clean;
+  let _fari_mr_444 = undefined;
+  let _fari_mmatched_445 = false;
+  if (!_fari_mmatched_445) {
+    if (_fariEqTyped(_FARI_SCH_11, _fari_ms_443, "false")) {
       if (true) {
-        _fari_mmatched_365 = true;
-        _fari_mr_364 = false;
+        _fari_mmatched_445 = true;
+        _fari_mr_444 = false;
       }
     }
   }
-  if (!_fari_mmatched_365) {
-    if (_fariEqTyped(_FARI_SCH_11, _fari_ms_363, "0")) {
+  if (!_fari_mmatched_445) {
+    if (_fariEqTyped(_FARI_SCH_11, _fari_ms_443, "0")) {
       if (true) {
-        _fari_mmatched_365 = true;
-        _fari_mr_364 = false;
+        _fari_mmatched_445 = true;
+        _fari_mr_444 = false;
       }
     }
   }
-  if (!_fari_mmatched_365) {
-    if (_fariEqTyped(_FARI_SCH_11, _fari_ms_363, "off")) {
+  if (!_fari_mmatched_445) {
+    if (_fariEqTyped(_FARI_SCH_11, _fari_ms_443, "off")) {
       if (true) {
-        _fari_mmatched_365 = true;
-        _fari_mr_364 = false;
+        _fari_mmatched_445 = true;
+        _fari_mr_444 = false;
       }
     }
   }
-  if (!_fari_mmatched_365) {
-    if (_fariEqTyped(_FARI_SCH_11, _fari_ms_363, "no")) {
+  if (!_fari_mmatched_445) {
+    if (_fariEqTyped(_FARI_SCH_11, _fari_ms_443, "no")) {
       if (true) {
-        _fari_mmatched_365 = true;
-        _fari_mr_364 = false;
+        _fari_mmatched_445 = true;
+        _fari_mr_444 = false;
       }
     }
   }
-  if (!_fari_mmatched_365) {
+  if (!_fari_mmatched_445) {
     if (true) {
       if (true) {
-        _fari_mmatched_365 = true;
-        _fari_mr_364 = true;
+        _fari_mmatched_445 = true;
+        _fari_mr_444 = true;
       }
     }
   }
-  if (!_fari_mmatched_365) _fariFail("F5-COVER", "non-exhaustive match at runtime");
-  return _fari_mr_364;
+  if (!_fari_mmatched_445) _fariFail("F5-COVER", "non-exhaustive match at runtime");
+  return _fari_mr_444;
 }
 
 function normalize_plasma_brightness(has_val, n, finite) {
   has_val = _fariValidate(_FARI_SCH_3, has_val, "has_val");
   n = _fariValidate(_FARI_SCH_0, n, "n");
   finite = _fariValidate(_FARI_SCH_3, finite, "finite");
-  let _fari_or_366 = true;
+  let _fari_or_446 = true;
   if (!((!(has_val)))) {
-    _fari_or_366 = Boolean((!(finite)));
+    _fari_or_446 = Boolean((!(finite)));
   }
-  let _fari_or_367 = true;
-  if (!(_fari_or_366)) {
-    const _fari_op_368 = n;
-    _fari_or_367 = Boolean(_fariFloatRel("<=", _fari_op_368, _fariFloatGuard(0, "canonical", "reject"), "canonical"));
+  let _fari_or_447 = true;
+  if (!(_fari_or_446)) {
+    const _fari_op_448 = n;
+    _fari_or_447 = Boolean(_fariFloatRel("<=", _fari_op_448, _fariFloatGuard(0, "canonical", "reject"), "canonical"));
   }
-  if (_fari_or_367) {
+  if (_fari_or_447) {
     return 100;
   }
-  const _fari_call_369 = round_pos_i32(n);
-  const r = _fari_call_369;
-  const _fari_op_370 = r;
-  if ((_fariCmpTyped(_FARI_SCH_1, _fari_op_370, 20) < 0)) {
+  const _fari_call_449 = round_pos_i32(n);
+  const r = _fari_call_449;
+  const _fari_op_450 = r;
+  if ((_fariCmpTyped(_FARI_SCH_1, _fari_op_450, 20) < 0)) {
     return 20;
   }
-  const _fari_op_371 = r;
-  if ((_fariCmpTyped(_FARI_SCH_1, _fari_op_371, 200) > 0)) {
+  const _fari_op_451 = r;
+  if ((_fariCmpTyped(_FARI_SCH_1, _fari_op_451, 200) > 0)) {
     return 200;
   }
   return r;
@@ -4779,192 +5232,192 @@ function normalize_plasma_brightness(has_val, n, finite) {
 
 function normalize_ui_scale(clean) {
   clean = _fariValidate(_FARI_SCH_4, clean, "clean");
-  const _fari_op_372 = clean;
-  let _fari_or_373 = true;
-  if (!(_fariEqTyped(_FARI_SCH_4, _fari_op_372, "100"))) {
-    const _fari_op_374 = clean;
-    _fari_or_373 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_374, "125"));
+  const _fari_op_452 = clean;
+  let _fari_or_453 = true;
+  if (!(_fariEqTyped(_FARI_SCH_4, _fari_op_452, "100"))) {
+    const _fari_op_454 = clean;
+    _fari_or_453 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_454, "125"));
   }
-  let _fari_or_375 = true;
-  if (!(_fari_or_373)) {
-    const _fari_op_376 = clean;
-    _fari_or_375 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_376, "150"));
+  let _fari_or_455 = true;
+  if (!(_fari_or_453)) {
+    const _fari_op_456 = clean;
+    _fari_or_455 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_456, "150"));
   }
-  if (_fari_or_375) {
-    const _fari_op_377 = clean;
-    return _fariStrByteSlice(_fari_op_377, 0n, 16n, 0, 16, "plain", null);
+  if (_fari_or_455) {
+    const _fari_op_457 = clean;
+    return _fariStrByteSlice(_fari_op_457, 0n, 16n, 0, 16, "plain", null);
   }
   return "auto";
 }
 
 function graph_bg_slider_hue(clean) {
   clean = _fariValidate(_FARI_SCH_4, clean, "clean");
-  const _fari_ms_378 = clean;
-  let _fari_mr_379 = undefined;
-  let _fari_mmatched_380 = false;
-  if (!_fari_mmatched_380) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_378, "krypton")) {
+  const _fari_ms_458 = clean;
+  let _fari_mr_459 = undefined;
+  let _fari_mmatched_460 = false;
+  if (!_fari_mmatched_460) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_458, "krypton")) {
       if (true) {
-        _fari_mmatched_380 = true;
-        _fari_mr_379 = "#34d399";
+        _fari_mmatched_460 = true;
+        _fari_mr_459 = "#34d399";
       }
     }
   }
-  if (!_fari_mmatched_380) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_378, "hydrogen")) {
+  if (!_fari_mmatched_460) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_458, "hydrogen")) {
       if (true) {
-        _fari_mmatched_380 = true;
-        _fari_mr_379 = "#f43f5e";
+        _fari_mmatched_460 = true;
+        _fari_mr_459 = "#f43f5e";
       }
     }
   }
-  if (!_fari_mmatched_380) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_378, "helium")) {
+  if (!_fari_mmatched_460) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_458, "helium")) {
       if (true) {
-        _fari_mmatched_380 = true;
-        _fari_mr_379 = "#fbbf24";
+        _fari_mmatched_460 = true;
+        _fari_mr_459 = "#fbbf24";
       }
     }
   }
-  if (!_fari_mmatched_380) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_378, "neon")) {
+  if (!_fari_mmatched_460) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_458, "neon")) {
       if (true) {
-        _fari_mmatched_380 = true;
-        _fari_mr_379 = "#ff5722";
+        _fari_mmatched_460 = true;
+        _fari_mr_459 = "#ff5722";
       }
     }
   }
-  if (!_fari_mmatched_380) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_378, "titanium")) {
+  if (!_fari_mmatched_460) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_458, "titanium")) {
       if (true) {
-        _fari_mmatched_380 = true;
-        _fari_mr_379 = "#60a5fa";
+        _fari_mmatched_460 = true;
+        _fari_mr_459 = "#60a5fa";
       }
     }
   }
-  if (!_fari_mmatched_380) {
-    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_378, "argon")) {
+  if (!_fari_mmatched_460) {
+    if (_fariEqTyped(_FARI_SCH_4, _fari_ms_458, "argon")) {
       if (true) {
-        _fari_mmatched_380 = true;
-        _fari_mr_379 = "#a855f7";
+        _fari_mmatched_460 = true;
+        _fari_mr_459 = "#a855f7";
       }
     }
   }
-  if (!_fari_mmatched_380) {
+  if (!_fari_mmatched_460) {
     if (true) {
       if (true) {
-        _fari_mmatched_380 = true;
-        _fari_mr_379 = "";
+        _fari_mmatched_460 = true;
+        _fari_mr_459 = "";
       }
     }
   }
-  if (!_fari_mmatched_380) _fariFail("F5-COVER", "non-exhaustive match at runtime");
-  return _fari_mr_379;
+  if (!_fari_mmatched_460) _fariFail("F5-COVER", "non-exhaustive match at runtime");
+  return _fari_mr_459;
 }
 
 function compute_plasma_dom_vars(pct) {
   pct = _fariValidate(_FARI_SCH_1, pct, "pct");
-  const _fari_op_381 = _fariCastNumeric(pct, "Int32", "Float64", 0, 0, "half_even", "checked", "canonical", "reject");
-  const b = _fariFloatDiv(_fari_op_381, _fariFloatGuard(100, "canonical", "reject"), "canonical", "reject");
-  const _fari_op_382 = b;
-  let _fari_if_383;
-  if (_fariFloatRel("<=", _fari_op_382, _fariFloatGuard(1, "canonical", "reject"), "canonical")) {
-    const _fari_op_384 = _fariFloatGuard(0.45, "canonical", "reject");
-    const _fari_op_385 = _fariFloatGuard(0.55, "canonical", "reject");
-    _fari_if_383 = _fariFloatGuard((_fari_op_384) + (_fariFloatGuard((_fari_op_385) * (b), "canonical", "reject")), "canonical", "reject");
+  const _fari_op_461 = _fariCastNumeric(pct, "Int32", "Float64", 0, 0, "half_even", "checked", "canonical", "reject");
+  const b = _fariFloatDiv(_fari_op_461, _fariFloatGuard(100, "canonical", "reject"), "canonical", "reject");
+  const _fari_op_462 = b;
+  let _fari_if_463;
+  if (_fariFloatRel("<=", _fari_op_462, _fariFloatGuard(1, "canonical", "reject"), "canonical")) {
+    const _fari_op_464 = _fariFloatGuard(0.45, "canonical", "reject");
+    const _fari_op_465 = _fariFloatGuard(0.55, "canonical", "reject");
+    _fari_if_463 = _fariFloatGuard((_fari_op_464) + (_fariFloatGuard((_fari_op_465) * (b), "canonical", "reject")), "canonical", "reject");
   } else {
-    const _fari_op_386 = _fariFloatGuard(1, "canonical", "reject");
-    const _fari_op_387 = b;
-    const _fari_op_388 = _fariFloatGuard((_fari_op_387) - (_fariFloatGuard(1, "canonical", "reject")), "canonical", "reject");
-    _fari_if_383 = _fariFloatGuard((_fari_op_386) + (_fariFloatGuard((_fari_op_388) * (_fariFloatGuard(0.48, "canonical", "reject")), "canonical", "reject")), "canonical", "reject");
+    const _fari_op_466 = _fariFloatGuard(1, "canonical", "reject");
+    const _fari_op_467 = b;
+    const _fari_op_468 = _fariFloatGuard((_fari_op_467) - (_fariFloatGuard(1, "canonical", "reject")), "canonical", "reject");
+    _fari_if_463 = _fariFloatGuard((_fari_op_466) + (_fariFloatGuard((_fari_op_468) * (_fariFloatGuard(0.48, "canonical", "reject")), "canonical", "reject")), "canonical", "reject");
   }
-  const badge_bright = _fari_if_383;
-  const _fari_op_389 = b;
-  let _fari_if_390;
-  if (_fariFloatRel("<=", _fari_op_389, _fariFloatGuard(1, "canonical", "reject"), "canonical")) {
-    const _fari_op_391 = _fariFloatGuard(0.25, "canonical", "reject");
-    const _fari_op_392 = _fariFloatGuard(0.75, "canonical", "reject");
-    _fari_if_390 = _fariFloatGuard((_fari_op_391) + (_fariFloatGuard((_fari_op_392) * (b), "canonical", "reject")), "canonical", "reject");
+  const badge_bright = _fari_if_463;
+  const _fari_op_469 = b;
+  let _fari_if_470;
+  if (_fariFloatRel("<=", _fari_op_469, _fariFloatGuard(1, "canonical", "reject"), "canonical")) {
+    const _fari_op_471 = _fariFloatGuard(0.25, "canonical", "reject");
+    const _fari_op_472 = _fariFloatGuard(0.75, "canonical", "reject");
+    _fari_if_470 = _fariFloatGuard((_fari_op_471) + (_fariFloatGuard((_fari_op_472) * (b), "canonical", "reject")), "canonical", "reject");
   } else {
-    const _fari_op_393 = _fariFloatGuard(1, "canonical", "reject");
-    const _fari_op_394 = b;
-    const _fari_op_395 = _fariFloatGuard((_fari_op_394) - (_fariFloatGuard(1, "canonical", "reject")), "canonical", "reject");
-    _fari_if_390 = _fariFloatGuard((_fari_op_393) + (_fariFloatGuard((_fari_op_395) * (_fariFloatGuard(0.65, "canonical", "reject")), "canonical", "reject")), "canonical", "reject");
+    const _fari_op_473 = _fariFloatGuard(1, "canonical", "reject");
+    const _fari_op_474 = b;
+    const _fari_op_475 = _fariFloatGuard((_fari_op_474) - (_fariFloatGuard(1, "canonical", "reject")), "canonical", "reject");
+    _fari_if_470 = _fariFloatGuard((_fari_op_473) + (_fariFloatGuard((_fari_op_475) * (_fariFloatGuard(0.65, "canonical", "reject")), "canonical", "reject")), "canonical", "reject");
   }
-  const badge_sat = _fari_if_390;
-  const _fari_op_396 = b;
-  const hi_raw = _fariFloatGuard((_fari_op_396) - (_fariFloatGuard(1, "canonical", "reject")), "canonical", "reject");
-  const _fari_op_397 = hi_raw;
-  let _fari_if_398;
-  if (_fariFloatRel(">", _fari_op_397, _fariFloatGuard(0, "canonical", "reject"), "canonical")) {
-    _fari_if_398 = hi_raw;
+  const badge_sat = _fari_if_470;
+  const _fari_op_476 = b;
+  const hi_raw = _fariFloatGuard((_fari_op_476) - (_fariFloatGuard(1, "canonical", "reject")), "canonical", "reject");
+  const _fari_op_477 = hi_raw;
+  let _fari_if_478;
+  if (_fariFloatRel(">", _fari_op_477, _fariFloatGuard(0, "canonical", "reject"), "canonical")) {
+    _fari_if_478 = hi_raw;
   } else {
-    _fari_if_398 = _fariFloatGuard(0, "canonical", "reject");
+    _fari_if_478 = _fariFloatGuard(0, "canonical", "reject");
   }
-  const hi = _fari_if_398;
-  const _fari_op_399 = hi;
-  const glow_active = _fariFloatRel(">", _fari_op_399, _fariFloatGuard(0.01, "canonical", "reject"), "canonical");
-  const _fari_op_400 = b;
-  let _fari_if_401;
-  if (_fariFloatRel("<=", _fari_op_400, _fariFloatGuard(1, "canonical", "reject"), "canonical")) {
-    const _fari_op_402 = _fariFloatGuard(0.25, "canonical", "reject");
-    const _fari_op_403 = _fariFloatGuard(0.75, "canonical", "reject");
-    _fari_if_401 = _fariFloatGuard((_fari_op_402) + (_fariFloatGuard((_fari_op_403) * (b), "canonical", "reject")), "canonical", "reject");
+  const hi = _fari_if_478;
+  const _fari_op_479 = hi;
+  const glow_active = _fariFloatRel(">", _fari_op_479, _fariFloatGuard(0.01, "canonical", "reject"), "canonical");
+  const _fari_op_480 = b;
+  let _fari_if_481;
+  if (_fariFloatRel("<=", _fari_op_480, _fariFloatGuard(1, "canonical", "reject"), "canonical")) {
+    const _fari_op_482 = _fariFloatGuard(0.25, "canonical", "reject");
+    const _fari_op_483 = _fariFloatGuard(0.75, "canonical", "reject");
+    _fari_if_481 = _fariFloatGuard((_fari_op_482) + (_fariFloatGuard((_fari_op_483) * (b), "canonical", "reject")), "canonical", "reject");
   } else {
-    const _fari_op_404 = _fariFloatGuard(1, "canonical", "reject");
-    const _fari_op_405 = hi;
-    _fari_if_401 = _fariFloatGuard((_fari_op_404) + (_fariFloatGuard((_fari_op_405) * (_fariFloatGuard(0.65, "canonical", "reject")), "canonical", "reject")), "canonical", "reject");
+    const _fari_op_484 = _fariFloatGuard(1, "canonical", "reject");
+    const _fari_op_485 = hi;
+    _fari_if_481 = _fariFloatGuard((_fari_op_484) + (_fariFloatGuard((_fari_op_485) * (_fariFloatGuard(0.65, "canonical", "reject")), "canonical", "reject")), "canonical", "reject");
   }
-  const mist_raw = _fari_if_401;
-  const _fari_op_406 = mist_raw;
-  let _fari_if_407;
-  if (_fariFloatRel(">", _fari_op_406, _fariFloatGuard(0.25, "canonical", "reject"), "canonical")) {
-    _fari_if_407 = mist_raw;
+  const mist_raw = _fari_if_481;
+  const _fari_op_486 = mist_raw;
+  let _fari_if_487;
+  if (_fariFloatRel(">", _fari_op_486, _fariFloatGuard(0.25, "canonical", "reject"), "canonical")) {
+    _fari_if_487 = mist_raw;
   } else {
-    _fari_if_407 = _fariFloatGuard(0.25, "canonical", "reject");
+    _fari_if_487 = _fariFloatGuard(0.25, "canonical", "reject");
   }
-  const mist_c0 = _fari_if_407;
-  const _fari_op_408 = mist_c0;
-  let _fari_if_409;
-  if (_fariFloatRel("<", _fari_op_408, _fariFloatGuard(1.65, "canonical", "reject"), "canonical")) {
-    _fari_if_409 = mist_c0;
+  const mist_c0 = _fari_if_487;
+  const _fari_op_488 = mist_c0;
+  let _fari_if_489;
+  if (_fariFloatRel("<", _fari_op_488, _fariFloatGuard(1.65, "canonical", "reject"), "canonical")) {
+    _fari_if_489 = mist_c0;
   } else {
-    _fari_if_409 = _fariFloatGuard(1.65, "canonical", "reject");
+    _fari_if_489 = _fariFloatGuard(1.65, "canonical", "reject");
   }
-  const mist_op = _fari_if_409;
-  const _fari_op_410 = b;
-  const _fari_op_411 = badge_bright;
-  const _fari_op_412 = badge_sat;
-  const _fari_op_413 = glow_active;
-  let _fari_if_414;
+  const mist_op = _fari_if_489;
+  const _fari_op_490 = b;
+  const _fari_op_491 = badge_bright;
+  const _fari_op_492 = badge_sat;
+  const _fari_op_493 = glow_active;
+  let _fari_if_494;
   if (glow_active) {
-    const _fari_op_415 = hi;
-    const _fari_op_416 = _fariFloatGuard((_fari_op_415) * (_fariFloatGuard(7.5, "canonical", "reject")), "canonical", "reject");
-    const _fari_call_417 = round_pos_i32(_fariFloatGuard((_fari_op_416) * (_fariFloatGuard(100, "canonical", "reject")), "canonical", "reject"));
-    _fari_if_414 = _fari_call_417;
+    const _fari_op_495 = hi;
+    const _fari_op_496 = _fariFloatGuard((_fari_op_495) * (_fariFloatGuard(7.5, "canonical", "reject")), "canonical", "reject");
+    const _fari_call_497 = round_pos_i32(_fariFloatGuard((_fari_op_496) * (_fariFloatGuard(100, "canonical", "reject")), "canonical", "reject"));
+    _fari_if_494 = _fari_call_497;
   } else {
-    _fari_if_414 = 0;
+    _fari_if_494 = 0;
   }
-  const _fari_op_418 = _fari_if_414;
-  let _fari_if_419;
+  const _fari_op_498 = _fari_if_494;
+  let _fari_if_499;
   if (glow_active) {
-    const _fari_op_420 = hi;
-    const _fari_call_421 = round_pos_i32(_fariFloatGuard((_fari_op_420) * (_fariFloatGuard(58, "canonical", "reject")), "canonical", "reject"));
-    _fari_if_419 = _fari_call_421;
+    const _fari_op_500 = hi;
+    const _fari_call_501 = round_pos_i32(_fariFloatGuard((_fari_op_500) * (_fariFloatGuard(58, "canonical", "reject")), "canonical", "reject"));
+    _fari_if_499 = _fari_call_501;
   } else {
-    _fari_if_419 = 0;
+    _fari_if_499 = 0;
   }
-  const _fari_op_422 = _fari_if_419;
-  const _fari_op_423 = mist_op;
-  const _fari_op_424 = pct;
-  const _fari_rec_425 = _fariBrand("record", { brightness: _fari_op_410, badge_bright: _fari_op_411, badge_sat: _fari_op_412, glow_active: _fari_op_413, glow_blur_x100: _fari_op_418, glow_mix_pct: _fari_op_422, mist_op: _fari_op_423, boost: !_fariEqTyped(_FARI_SCH_1, _fari_op_424, 100) });
-  return _fari_rec_425;
+  const _fari_op_502 = _fari_if_499;
+  const _fari_op_503 = mist_op;
+  const _fari_op_504 = pct;
+  const _fari_rec_505 = _fariBrand("record", { brightness: _fari_op_490, badge_bright: _fari_op_491, badge_sat: _fari_op_492, glow_active: _fari_op_493, glow_blur_x100: _fari_op_498, glow_mix_pct: _fari_op_502, mist_op: _fari_op_503, boost: !_fariEqTyped(_FARI_SCH_1, _fari_op_504, 100) });
+  return _fari_rec_505;
 }
 
 function is_credential_error_text(text) {
   text = _fariValidate(_FARI_SCH_5, text, "text");
-  const _fari_op_426 = text;
-  if (_fariEqTyped(_FARI_SCH_5, _fari_op_426, "")) {
+  const _fari_op_506 = text;
+  if (_fariEqTyped(_FARI_SCH_5, _fari_op_506, "")) {
     return false;
   }
   return _fariRegexMatch("[Aa][Uu][Tt][Hh][\\-_]?[Ee][Rr][Rr]|[Uu][Nn][Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz]|[Cc][Rr][Ee][Dd]|[Tt][Oo][Kk\\u{212a}][Ee][Nn]|[Cc][Ee][Rr][Tt]|[Ee][Xx][Pp][Ii][Rr][Ee][Dd]|[Hh][Ee][Ll][Ll][Oo]_[Uu][Nn][Vv][Ee][Rr][Ii][Ff][Ii][Ee][Dd]|[Pp][Ee][Rr][Mm][Ii][Ss\\u{17f}][Ss\\u{17f}][Ii][Oo][Nn][\\u{9}-\\u{a}\\u{c}-\\u{d} ]*[Dd][Ee][Nn][Ii][Ee][Dd]|\\b401\\b|\\b403\\b", text, 512, 1024);
@@ -4973,12 +5426,12 @@ function is_credential_error_text(text) {
 function is_peer_online(online, state_lower) {
   online = _fariValidate(_FARI_SCH_3, online, "online");
   state_lower = _fariValidate(_FARI_SCH_2, state_lower, "state_lower");
-  let _fari_or_427 = true;
+  let _fari_or_507 = true;
   if (!(online)) {
-    const _fari_op_428 = state_lower;
-    _fari_or_427 = Boolean(_fariEqTyped(_FARI_SCH_2, _fari_op_428, "online"));
+    const _fari_op_508 = state_lower;
+    _fari_or_507 = Boolean(_fariEqTyped(_FARI_SCH_2, _fari_op_508, "online"));
   }
-  return _fari_or_427;
+  return _fari_or_507;
 }
 
 function is_peer_auth_error(online, hello_verified, state, reason, err) {
@@ -4987,25 +5440,25 @@ function is_peer_auth_error(online, hello_verified, state, reason, err) {
   state = _fariValidate(_FARI_SCH_6, state, "state");
   reason = _fariValidate(_FARI_SCH_6, reason, "reason");
   err = _fariValidate(_FARI_SCH_6, err, "err");
-  const _fari_call_429 = is_credential_error_text(state);
-  let _fari_or_430 = true;
-  if (!(_fari_call_429)) {
-    const _fari_call_431 = is_credential_error_text(reason);
-    _fari_or_430 = Boolean(_fari_call_431);
+  const _fari_call_509 = is_credential_error_text(state);
+  let _fari_or_510 = true;
+  if (!(_fari_call_509)) {
+    const _fari_call_511 = is_credential_error_text(reason);
+    _fari_or_510 = Boolean(_fari_call_511);
   }
-  let _fari_or_432 = true;
-  if (!(_fari_or_430)) {
-    const _fari_call_433 = is_credential_error_text(err);
-    _fari_or_432 = Boolean(_fari_call_433);
+  let _fari_or_512 = true;
+  if (!(_fari_or_510)) {
+    const _fari_call_513 = is_credential_error_text(err);
+    _fari_or_512 = Boolean(_fari_call_513);
   }
-  if (_fari_or_432) {
+  if (_fari_or_512) {
     return true;
   }
-  let _fari_and_434 = false;
+  let _fari_and_514 = false;
   if (online) {
-    _fari_and_434 = Boolean((!(hello_verified)));
+    _fari_and_514 = Boolean((!(hello_verified)));
   }
-  return _fari_and_434;
+  return _fari_and_514;
 }
 
 function is_peer_degraded(online, has_auth_err, state_lower, reason_lower) {
@@ -5013,116 +5466,116 @@ function is_peer_degraded(online, has_auth_err, state_lower, reason_lower) {
   has_auth_err = _fariValidate(_FARI_SCH_3, has_auth_err, "has_auth_err");
   state_lower = _fariValidate(_FARI_SCH_2, state_lower, "state_lower");
   reason_lower = _fariValidate(_FARI_SCH_2, reason_lower, "reason_lower");
-  let _fari_or_435 = true;
+  let _fari_or_515 = true;
   if (!((!(online)))) {
-    _fari_or_435 = Boolean(has_auth_err);
+    _fari_or_515 = Boolean(has_auth_err);
   }
-  if (_fari_or_435) {
+  if (_fari_or_515) {
     return true;
   }
-  const _fari_op_436 = state_lower;
-  let _fari_and_437 = false;
-  if (!_fariEqTyped(_FARI_SCH_2, _fari_op_436, "")) {
-    const _fari_op_438 = state_lower;
-    _fari_and_437 = Boolean(!_fariEqTyped(_FARI_SCH_2, _fari_op_438, "online"));
+  const _fari_op_516 = state_lower;
+  let _fari_and_517 = false;
+  if (!_fariEqTyped(_FARI_SCH_2, _fari_op_516, "")) {
+    const _fari_op_518 = state_lower;
+    _fari_and_517 = Boolean(!_fariEqTyped(_FARI_SCH_2, _fari_op_518, "online"));
   }
-  if (_fari_and_437) {
+  if (_fari_and_517) {
     return true;
   }
-  const _fari_op_439 = reason_lower;
-  let _fari_or_440 = true;
-  if (!(_fariEqTyped(_FARI_SCH_2, _fari_op_439, "stale_capacity"))) {
-    const _fari_op_441 = reason_lower;
-    _fari_or_440 = Boolean(_fariEqTyped(_FARI_SCH_2, _fari_op_441, "hello_unverified"));
+  const _fari_op_519 = reason_lower;
+  let _fari_or_520 = true;
+  if (!(_fariEqTyped(_FARI_SCH_2, _fari_op_519, "stale_capacity"))) {
+    const _fari_op_521 = reason_lower;
+    _fari_or_520 = Boolean(_fariEqTyped(_FARI_SCH_2, _fari_op_521, "hello_unverified"));
   }
-  let _fari_or_442 = true;
-  if (!(_fari_or_440)) {
-    const _fari_op_443 = reason_lower;
-    _fari_or_442 = Boolean(_fariEqTyped(_FARI_SCH_2, _fari_op_443, "no_circuit"));
+  let _fari_or_522 = true;
+  if (!(_fari_or_520)) {
+    const _fari_op_523 = reason_lower;
+    _fari_or_522 = Boolean(_fariEqTyped(_FARI_SCH_2, _fari_op_523, "no_circuit"));
   }
-  let _fari_or_444 = true;
-  if (!(_fari_or_442)) {
-    const _fari_op_445 = reason_lower;
-    _fari_or_444 = Boolean(_fariEqTyped(_FARI_SCH_2, _fari_op_445, "inbound_unallowlisted"));
+  let _fari_or_524 = true;
+  if (!(_fari_or_522)) {
+    const _fari_op_525 = reason_lower;
+    _fari_or_524 = Boolean(_fariEqTyped(_FARI_SCH_2, _fari_op_525, "inbound_unallowlisted"));
   }
-  let _fari_or_446 = true;
-  if (!(_fari_or_444)) {
-    const _fari_op_447 = reason_lower;
-    _fari_or_446 = Boolean(_fariEqTyped(_FARI_SCH_2, _fari_op_447, "workspace_only_peer"));
+  let _fari_or_526 = true;
+  if (!(_fari_or_524)) {
+    const _fari_op_527 = reason_lower;
+    _fari_or_526 = Boolean(_fariEqTyped(_FARI_SCH_2, _fari_op_527, "workspace_only_peer"));
   }
-  let _fari_or_448 = true;
-  if (!(_fari_or_446)) {
-    const _fari_op_449 = reason_lower;
-    _fari_or_448 = Boolean(_fariEqTyped(_FARI_SCH_2, _fari_op_449, "peer_rejects_self"));
+  let _fari_or_528 = true;
+  if (!(_fari_or_526)) {
+    const _fari_op_529 = reason_lower;
+    _fari_or_528 = Boolean(_fariEqTyped(_FARI_SCH_2, _fari_op_529, "peer_rejects_self"));
   }
-  if (_fari_or_448) {
+  if (_fari_or_528) {
     return true;
   }
-  const _fari_op_450 = reason_lower;
-  let _fari_or_451 = true;
-  if (!(_fari_op_450.startsWith("circuit_"))) {
-    const _fari_op_452 = reason_lower;
-    _fari_or_451 = Boolean(_fari_op_452.startsWith("proto_"));
+  const _fari_op_530 = reason_lower;
+  let _fari_or_531 = true;
+  if (!(_fari_op_530.startsWith("circuit_"))) {
+    const _fari_op_532 = reason_lower;
+    _fari_or_531 = Boolean(_fari_op_532.startsWith("proto_"));
   }
-  return _fari_or_451;
+  return _fari_or_531;
 }
 
 function format_bytes_compact_parts(raw) {
   raw = _fariValidate(_FARI_SCH_0, raw, "raw");
-  const _fari_op_453 = raw;
-  if (_fariFloatRel("<=", _fari_op_453, _fariFloatGuard(0, "canonical", "reject"), "canonical")) {
-    const _fari_rec_454 = _fariBrand("record", { unit: "B", val_tenths: 0, use_tenths: false });
-    return _fari_rec_454;
+  const _fari_op_533 = raw;
+  if (_fariFloatRel("<=", _fari_op_533, _fariFloatGuard(0, "canonical", "reject"), "canonical")) {
+    const _fari_rec_534 = _fariBrand("record", { unit: "B", val_tenths: 0, use_tenths: false });
+    return _fari_rec_534;
   }
   const gib = _fariFloatGuard(1.073741824e+09, "canonical", "reject");
   const mib = _fariFloatGuard(1.048576e+06, "canonical", "reject");
-  const _fari_op_455 = raw;
-  const _fari_op_456 = _fariFloatGuard(10, "canonical", "reject");
-  if (_fariFloatRel(">=", _fari_op_455, _fariFloatGuard((_fari_op_456) * (gib), "canonical", "reject"), "canonical")) {
-    const _fari_op_457 = raw;
-    const _fari_call_458 = round_pos_i32(_fariFloatDiv(_fari_op_457, gib, "canonical", "reject"));
-    const _fari_op_459 = _fari_call_458;
-    const _fari_rec_460 = _fariBrand("record", { unit: "G", val_tenths: _fari_op_459, use_tenths: false });
-    return _fari_rec_460;
+  const _fari_op_535 = raw;
+  const _fari_op_536 = _fariFloatGuard(10, "canonical", "reject");
+  if (_fariFloatRel(">=", _fari_op_535, _fariFloatGuard((_fari_op_536) * (gib), "canonical", "reject"), "canonical")) {
+    const _fari_op_537 = raw;
+    const _fari_call_538 = round_pos_i32(_fariFloatDiv(_fari_op_537, gib, "canonical", "reject"));
+    const _fari_op_539 = _fari_call_538;
+    const _fari_rec_540 = _fariBrand("record", { unit: "G", val_tenths: _fari_op_539, use_tenths: false });
+    return _fari_rec_540;
   }
-  const _fari_op_461 = raw;
-  if (_fariFloatRel(">=", _fari_op_461, gib, "canonical")) {
-    const _fari_op_462 = raw;
-    const _fari_op_463 = _fariFloatGuard((_fari_op_462) * (_fariFloatGuard(10, "canonical", "reject")), "canonical", "reject");
-    const _fari_call_464 = round_pos_i32(_fariFloatDiv(_fari_op_463, gib, "canonical", "reject"));
-    const _fari_op_465 = _fari_call_464;
-    const _fari_rec_466 = _fariBrand("record", { unit: "G", val_tenths: _fari_op_465, use_tenths: true });
-    return _fari_rec_466;
+  const _fari_op_541 = raw;
+  if (_fariFloatRel(">=", _fari_op_541, gib, "canonical")) {
+    const _fari_op_542 = raw;
+    const _fari_op_543 = _fariFloatGuard((_fari_op_542) * (_fariFloatGuard(10, "canonical", "reject")), "canonical", "reject");
+    const _fari_call_544 = round_pos_i32(_fariFloatDiv(_fari_op_543, gib, "canonical", "reject"));
+    const _fari_op_545 = _fari_call_544;
+    const _fari_rec_546 = _fariBrand("record", { unit: "G", val_tenths: _fari_op_545, use_tenths: true });
+    return _fari_rec_546;
   }
-  const _fari_op_467 = raw;
-  if (_fariFloatRel(">=", _fari_op_467, mib, "canonical")) {
-    const _fari_op_468 = raw;
-    const _fari_call_469 = round_pos_i32(_fariFloatDiv(_fari_op_468, mib, "canonical", "reject"));
-    const _fari_op_470 = _fari_call_469;
-    const _fari_rec_471 = _fariBrand("record", { unit: "M", val_tenths: _fari_op_470, use_tenths: false });
-    return _fari_rec_471;
+  const _fari_op_547 = raw;
+  if (_fariFloatRel(">=", _fari_op_547, mib, "canonical")) {
+    const _fari_op_548 = raw;
+    const _fari_call_549 = round_pos_i32(_fariFloatDiv(_fari_op_548, mib, "canonical", "reject"));
+    const _fari_op_550 = _fari_call_549;
+    const _fari_rec_551 = _fariBrand("record", { unit: "M", val_tenths: _fari_op_550, use_tenths: false });
+    return _fari_rec_551;
   }
-  const _fari_op_472 = raw;
-  const _fari_call_473 = round_pos_i32(_fariFloatDiv(_fari_op_472, _fariFloatGuard(1024, "canonical", "reject"), "canonical", "reject"));
-  const _fari_op_474 = _fari_call_473;
-  const _fari_rec_475 = _fariBrand("record", { unit: "K", val_tenths: _fari_op_474, use_tenths: false });
-  return _fari_rec_475;
+  const _fari_op_552 = raw;
+  const _fari_call_553 = round_pos_i32(_fariFloatDiv(_fari_op_552, _fariFloatGuard(1024, "canonical", "reject"), "canonical", "reject"));
+  const _fari_op_554 = _fari_call_553;
+  const _fari_rec_555 = _fariBrand("record", { unit: "K", val_tenths: _fari_op_554, use_tenths: false });
+  return _fari_rec_555;
 }
 
 function is_bridge_lifecycle_state(st) {
   st = _fariValidate(_FARI_SCH_4, st, "st");
-  const _fari_op_476 = st;
-  let _fari_or_477 = true;
-  if (!(_fariEqTyped(_FARI_SCH_4, _fari_op_476, "connecting"))) {
-    const _fari_op_478 = st;
-    _fari_or_477 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_478, "reconnecting"));
+  const _fari_op_556 = st;
+  let _fari_or_557 = true;
+  if (!(_fariEqTyped(_FARI_SCH_4, _fari_op_556, "connecting"))) {
+    const _fari_op_558 = st;
+    _fari_or_557 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_558, "reconnecting"));
   }
-  let _fari_or_479 = true;
-  if (!(_fari_or_477)) {
-    const _fari_op_480 = st;
-    _fari_or_479 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_480, "unavailable"));
+  let _fari_or_559 = true;
+  if (!(_fari_or_557)) {
+    const _fari_op_560 = st;
+    _fari_or_559 = Boolean(_fariEqTyped(_FARI_SCH_4, _fari_op_560, "unavailable"));
   }
-  return _fari_or_479;
+  return _fari_or_559;
 }
 
 function classify_federation_flags(configured, auth_expired, bridge_state, total_count, online_count, eligible_count, degraded_len, has_peer_auth_err, err_text, last_err) {
@@ -5136,103 +5589,103 @@ function classify_federation_flags(configured, auth_expired, bridge_state, total
   has_peer_auth_err = _fariValidate(_FARI_SCH_3, has_peer_auth_err, "has_peer_auth_err");
   err_text = _fariValidate(_FARI_SCH_6, err_text, "err_text");
   last_err = _fariValidate(_FARI_SCH_6, last_err, "last_err");
-  const _fari_op_481 = bridge_state;
-  const is_conn = _fariEqTyped(_FARI_SCH_4, _fari_op_481, "connecting");
-  const _fari_op_482 = bridge_state;
-  const is_reconn = _fariEqTyped(_FARI_SCH_4, _fari_op_482, "reconnecting");
-  const _fari_op_483 = bridge_state;
-  const is_unavail = _fariEqTyped(_FARI_SCH_4, _fari_op_483, "unavailable");
-  const _fari_call_484 = is_credential_error_text(err_text);
-  let _fari_or_485 = true;
-  if (!(_fari_call_484)) {
-    const _fari_call_486 = is_credential_error_text(last_err);
-    _fari_or_485 = Boolean(_fari_call_486);
+  const _fari_op_561 = bridge_state;
+  const is_conn = _fariEqTyped(_FARI_SCH_4, _fari_op_561, "connecting");
+  const _fari_op_562 = bridge_state;
+  const is_reconn = _fariEqTyped(_FARI_SCH_4, _fari_op_562, "reconnecting");
+  const _fari_op_563 = bridge_state;
+  const is_unavail = _fariEqTyped(_FARI_SCH_4, _fari_op_563, "unavailable");
+  const _fari_call_564 = is_credential_error_text(err_text);
+  let _fari_or_565 = true;
+  if (!(_fari_call_564)) {
+    const _fari_call_566 = is_credential_error_text(last_err);
+    _fari_or_565 = Boolean(_fari_call_566);
   }
-  let _fari_or_487 = true;
-  if (!(_fari_or_485)) {
-    _fari_or_487 = Boolean(has_peer_auth_err);
+  let _fari_or_567 = true;
+  if (!(_fari_or_565)) {
+    _fari_or_567 = Boolean(has_peer_auth_err);
   }
-  const has_auth = _fari_or_487;
-  let _fari_and_488 = false;
+  const has_auth = _fari_or_567;
+  let _fari_and_568 = false;
   if (configured) {
-    const _fari_op_489 = online_count;
-    _fari_and_488 = Boolean((_fariCmpTyped(_FARI_SCH_1, _fari_op_489, 0) > 0));
+    const _fari_op_569 = online_count;
+    _fari_and_568 = Boolean((_fariCmpTyped(_FARI_SCH_1, _fari_op_569, 0) > 0));
   }
-  let _fari_and_490 = false;
-  if (_fari_and_488) {
-    const _fari_op_491 = eligible_count;
-    _fari_and_490 = Boolean((_fariCmpTyped(_FARI_SCH_1, _fari_op_491, online_count) < 0));
+  let _fari_and_570 = false;
+  if (_fari_and_568) {
+    const _fari_op_571 = eligible_count;
+    _fari_and_570 = Boolean((_fariCmpTyped(_FARI_SCH_1, _fari_op_571, online_count) < 0));
   }
-  const has_in = _fari_and_490;
-  let _fari_and_492 = false;
+  const has_in = _fari_and_570;
+  let _fari_and_572 = false;
   if (configured) {
-    const _fari_op_493 = total_count;
-    let _fari_and_494 = false;
-    if ((_fariCmpTyped(_FARI_SCH_1, _fari_op_493, 0) > 0)) {
-      const _fari_op_495 = online_count;
-      _fari_and_494 = Boolean((_fariCmpTyped(_FARI_SCH_1, _fari_op_495, total_count) < 0));
+    const _fari_op_573 = total_count;
+    let _fari_and_574 = false;
+    if ((_fariCmpTyped(_FARI_SCH_1, _fari_op_573, 0) > 0)) {
+      const _fari_op_575 = online_count;
+      _fari_and_574 = Boolean((_fariCmpTyped(_FARI_SCH_1, _fari_op_575, total_count) < 0));
     }
-    let _fari_or_496 = true;
-    if (!(_fari_and_494)) {
-      const _fari_op_497 = degraded_len;
-      _fari_or_496 = Boolean((_fariCmpTyped(_FARI_SCH_1, _fari_op_497, 0) > 0));
+    let _fari_or_576 = true;
+    if (!(_fari_and_574)) {
+      const _fari_op_577 = degraded_len;
+      _fari_or_576 = Boolean((_fariCmpTyped(_FARI_SCH_1, _fari_op_577, 0) > 0));
     }
-    let _fari_or_498 = true;
-    if (!(_fari_or_496)) {
-      _fari_or_498 = Boolean(has_in);
+    let _fari_or_578 = true;
+    if (!(_fari_or_576)) {
+      _fari_or_578 = Boolean(has_in);
     }
-    _fari_and_492 = Boolean(_fari_or_498);
+    _fari_and_572 = Boolean(_fari_or_578);
   }
-  const has_off = _fari_and_492;
-  let _fari_and_499 = false;
+  const has_off = _fari_and_572;
+  let _fari_and_579 = false;
   if (configured) {
-    let _fari_or_500 = true;
+    let _fari_or_580 = true;
     if (!(has_auth)) {
-      _fari_or_500 = Boolean(has_off);
+      _fari_or_580 = Boolean(has_off);
     }
-    let _fari_or_501 = true;
-    if (!(_fari_or_500)) {
-      const _fari_op_502 = err_text;
-      _fari_or_501 = Boolean(!_fariEqTyped(_FARI_SCH_6, _fari_op_502, ""));
+    let _fari_or_581 = true;
+    if (!(_fari_or_580)) {
+      const _fari_op_582 = err_text;
+      _fari_or_581 = Boolean(!_fariEqTyped(_FARI_SCH_6, _fari_op_582, ""));
     }
-    let _fari_or_503 = true;
-    if (!(_fari_or_501)) {
-      _fari_or_503 = Boolean(is_reconn);
+    let _fari_or_583 = true;
+    if (!(_fari_or_581)) {
+      _fari_or_583 = Boolean(is_reconn);
     }
-    let _fari_or_504 = true;
-    if (!(_fari_or_503)) {
-      _fari_or_504 = Boolean(is_unavail);
+    let _fari_or_584 = true;
+    if (!(_fari_or_583)) {
+      _fari_or_584 = Boolean(is_unavail);
     }
-    _fari_and_499 = Boolean(_fari_or_504);
+    _fari_and_579 = Boolean(_fari_or_584);
   }
-  const deg = _fari_and_499;
-  let _fari_or_505 = true;
+  const deg = _fari_and_579;
+  let _fari_or_585 = true;
   if (!(auth_expired)) {
-    let _fari_and_506 = false;
+    let _fari_and_586 = false;
     if (configured) {
-      _fari_and_506 = Boolean(has_auth);
+      _fari_and_586 = Boolean(has_auth);
     }
-    _fari_or_505 = Boolean(_fari_and_506);
+    _fari_or_585 = Boolean(_fari_and_586);
   }
-  let _fari_or_507 = true;
-  if (!(_fari_or_505)) {
-    let _fari_and_508 = false;
+  let _fari_or_587 = true;
+  if (!(_fari_or_585)) {
+    let _fari_and_588 = false;
     if ((!(configured))) {
-      const _fari_call_509 = is_credential_error_text(err_text);
-      _fari_and_508 = Boolean(_fari_call_509);
+      const _fari_call_589 = is_credential_error_text(err_text);
+      _fari_and_588 = Boolean(_fari_call_589);
     }
-    _fari_or_507 = Boolean(_fari_and_508);
+    _fari_or_587 = Boolean(_fari_and_588);
   }
-  const need_cred = _fari_or_507;
-  const _fari_op_510 = is_conn;
-  const _fari_op_511 = is_reconn;
-  const _fari_op_512 = is_unavail;
-  const _fari_op_513 = has_auth;
-  const _fari_op_514 = has_in;
-  const _fari_op_515 = has_off;
-  const _fari_op_516 = deg;
-  const _fari_rec_517 = _fariBrand("record", { is_connecting: _fari_op_510, is_reconnecting: _fari_op_511, is_unavailable: _fari_op_512, has_auth_error: _fari_op_513, has_ineligible_online: _fari_op_514, has_offline_or_degraded: _fari_op_515, degraded: _fari_op_516, needs_cred_refresh: need_cred });
-  return _fari_rec_517;
+  const need_cred = _fari_or_587;
+  const _fari_op_590 = is_conn;
+  const _fari_op_591 = is_reconn;
+  const _fari_op_592 = is_unavail;
+  const _fari_op_593 = has_auth;
+  const _fari_op_594 = has_in;
+  const _fari_op_595 = has_off;
+  const _fari_op_596 = deg;
+  const _fari_rec_597 = _fariBrand("record", { is_connecting: _fari_op_590, is_reconnecting: _fari_op_591, is_unavailable: _fari_op_592, has_auth_error: _fari_op_593, has_ineligible_online: _fari_op_594, has_offline_or_degraded: _fari_op_595, degraded: _fari_op_596, needs_cred_refresh: need_cred });
+  return _fari_rec_597;
 }
 
 globalScope["__nectereFormatPolicy"] = Object.freeze({
@@ -5359,17 +5812,23 @@ globalScope["__nectereFormatPolicy"] = Object.freeze({
     return `${p.major}.${minStr}${p.suffix}`;
   }
   const shortModelLabel = (label) => String(label || 'Default')
-    .replace(/^(?:Gemini|Claude|Anthropic|OpenAI)\s+(?:\d+(?:\.\d+)?\s+)?/i, '').trim();
+    .replace(/^(?:Gemini|Claude|Anthropic|OpenAI|xAI|Meta|Alibaba|Moonshot|Zhipu|NVIDIA)\s+(?:\d+(?:\.\d+)?\s+)?/i, '').trim();
 
   const PLASMA_KEYS = [
     'h', 'he', 'li', 'b', 'c', 'ne', 'si', 'ar', 'ti', 'ga', 'kr', 'xe',
     'pro-next', 'flash-next', 'flash-lite', '3p', 'astra', 'sol', 'terra', 'luna',
     'octagram', 'opus', 'lancet', 'sonnet', 'haiku',
+    'grok', 'grok-heavy', 'grok-fast', 'composer', 'composer-fast',
+    'deepseek', 'deepseek-fast', 'qwen', 'kimi', 'glm', 'minimax',
+    'mistral', 'llama', 'gemma', 'gpt-oss', 'nemotron',
   ];
   const MODEL_MAP_KEYS = [
     'h', 'he', 'li', 'b', 'c', 'ne', 'si', 'ar', 'ti', 'ga', 'kr', 'xe',
     'flash-lite', 'flash-next', 'flash', 'pro-next', 'pro-max', 'pro',
     'astra', 'sol', 'terra', 'luna', 'octagram', 'opus', 'lancet', 'sonnet', 'haiku',
+    'grok', 'grok-heavy', 'grok-fast', 'composer', 'composer-fast',
+    'deepseek', 'deepseek-fast', 'qwen', 'kimi', 'glm', 'minimax',
+    'mistral', 'llama', 'gemma', 'gpt-oss', 'nemotron',
   ];
   const ELEMENT_PLASMA = Object.freeze(Object.fromEntries(PLASMA_KEYS.map((k) => {
     const sp = P.lookup_element_plasma(k);
@@ -5377,6 +5836,7 @@ globalScope["__nectereFormatPolicy"] = Object.freeze({
     if (sp.core) rec.core = sp.core;
     if (sp.celestial) rec.celestial = true;
     if (sp.cathedral) rec.cathedral = true;
+    if (sp.emblem) rec.emblem = true;
     return [k, Object.freeze(rec)];
   })));
   const ELEMENT_MODEL_MAP = Object.freeze(Object.fromEntries(MODEL_MAP_KEYS.map((k) => {
@@ -5417,7 +5877,8 @@ globalScope["__nectereFormatPolicy"] = Object.freeze({
   };
   const isArtworkIconKey = (raw) => {
     const clean = String(raw ?? '').trim().toLowerCase();
-    return Boolean(clean && canonicalIconKey(clean));
+    const k = clean ? canonicalIconKey(clean) : '';
+    return Boolean(k && !ELEMENT_PLASMA[k]?.emblem);
   };
   let modelIconAliases = Object.create(null);
   function getModelIconAliases() { return Object.assign({}, modelIconAliases); }
@@ -5505,35 +5966,74 @@ globalScope["__nectereFormatPolicy"] = Object.freeze({
     if (stem && ELEMENT_MODEL_MAP[stem]?.atomicNum) return ELEMENT_MODEL_MAP[stem];
     return threePill(hay);
   }
+  const EMBLEM_DEFAULT_PROVIDER = Object.freeze({
+    grok: 'xai', 'grok-heavy': 'xai', 'grok-fast': 'xai',
+    composer: 'xai', 'composer-fast': 'xai',
+    deepseek: 'deepseek', 'deepseek-fast': 'deepseek',
+    qwen: 'qwen', kimi: 'kimi', glm: 'glm', minimax: 'minimax',
+    mistral: 'mistral', llama: 'meta', gemma: 'gemini',
+    'gpt-oss': 'openai', nemotron: 'nvidia',
+  });
   function matchProviderText(raw) {
     const s = normTokens(raw);
     if (!s) return '';
+    if (/\b(?:composer[0-9]*|grok[0-9]*|xai)\b|\bx\.ai\b/.test(s)) return 'xai';
+    if (/\bdeepseek[0-9]*\b/.test(s)) return 'deepseek';
+    if (/\bqwen[0-9]*\b/.test(s)) return 'qwen';
+    if (/\b(?:kimi[0-9]*|moonshot)\b/.test(s)) return 'kimi';
+    if (/\b(?:glm[0-9]*|chatglm[0-9]*|zhipu)\b|\bz\.ai\b/.test(s)) return 'glm';
+    if (/\bminimax[0-9]*\b/.test(s)) return 'minimax';
+    if (/\b(?:mistral|mixtral|codestral|devstral|magistral|ministral)[0-9]*\b/.test(s)) return 'mistral';
+    if (/\b(?:code)?llama[0-9]*\b/.test(s)) return 'meta';
+    if (/\b(?:code)?gemma[0-9]*\b/.test(s)) return 'gemini';
+    if (/\bnemotron[0-9]*\b/.test(s)) return 'nvidia';
     if (/\b(?:claude|anthropic)\b/.test(s)) return 'claude';
     if (/\b(?:openai|gpt\d*|codex|chatgpt|o[134])\b/.test(s)) return 'openai';
     if (/\b(?:gemini|google)\b/.test(s)) return 'gemini';
+    if (/\bmeta\b/.test(s)) return 'meta';
+    if (/\balibaba\b/.test(s)) return 'qwen';
+    if (/\bnvidia\b/.test(s)) return 'nvidia';
+    if (/\b(?:ollama|lmstudio|lm\s+studio)\b/.test(s)) return 'local';
     return '';
   }
   function resolveModelProvider(modelDisplay, fullLabel, enumHint, meta, key) {
     const explicit = (modelDisplay && typeof modelDisplay === 'object')
       ? [modelDisplay.provider_family, modelDisplay.model_family, meta?.provider_family, modelDisplay.bucket_id, meta?.bucket_id]
       : [meta?.provider_family, meta?.bucket_id];
+    let fallbackLocal = '';
     for (let i = 0; i < explicit.length; i += 1) {
       const hit = matchProviderText(explicit[i]);
-      if (hit) return hit;
+      if (hit && hit !== 'local') return hit;
+      if (hit === 'local' && !fallbackLocal) fallbackLocal = hit;
     }
     const fromText = matchProviderText(`${fullLabel || ''} ${enumHint || ''}`);
     if (fromText) return fromText;
     const k = String(key || '').trim().toLowerCase();
-    if (!k) return '';
-    if (ELEMENT_PLASMA[k]?.cathedral) return 'claude';
-    if (ELEMENT_PLASMA[k]?.celestial) return 'openai';
-    if (k === 'pro-next' || k === 'flash-next') return 'gemini';
-    return '';
+    if (k) {
+      if (ELEMENT_PLASMA[k]?.cathedral) return 'claude';
+      if (ELEMENT_PLASMA[k]?.celestial) return 'openai';
+      if (ELEMENT_PLASMA[k]?.emblem) {
+        const mapped = N._graphProviders?.defaultProviderForKey?.(k) || EMBLEM_DEFAULT_PROVIDER[k];
+        if (mapped) return mapped;
+      }
+      if (k === 'pro-next' || k === 'flash-next') return 'gemini';
+    }
+    return fallbackLocal;
   }
   function providerLabel(provider) {
     if (provider === 'gemini') return 'Gemini';
     if (provider === 'claude') return 'Claude';
     if (provider === 'openai') return 'OpenAI';
+    if (provider === 'xai') return 'xAI';
+    if (provider === 'deepseek') return 'DeepSeek';
+    if (provider === 'qwen') return 'Qwen';
+    if (provider === 'kimi') return 'Kimi';
+    if (provider === 'glm') return 'Z.ai';
+    if (provider === 'minimax') return 'MiniMax';
+    if (provider === 'mistral') return 'Mistral';
+    if (provider === 'meta') return 'Meta';
+    if (provider === 'nvidia') return 'NVIDIA';
+    if (provider === 'local') return 'Local';
     return '';
   }
   function splitModelEffort(fullLabel) {
@@ -5577,6 +6077,75 @@ globalScope["__nectereFormatPolicy"] = Object.freeze({
         + '<path d="M6.8 10.2 L9.1 6.2 C10 4.7 11.9 4.2 13.4 5.1 L13.4 10.5"/>'
         + '</g></svg>';
     }
+    if (provider === 'xai') {
+      return `<svg class="provider-chit-mark is-xai" width="${s}" height="${s}" viewBox="0 0 24 24" aria-hidden="true">`
+        + '<polygon points="16.9,2.6 20.8,2.6 7.1,21.4 3.2,21.4" fill="#f8fafc"/>'
+        + '<polygon points="3.2,7.6 7.1,7.6 9.9,11.5 8.0,14.1" fill="#f8fafc"/>'
+        + '<polygon points="12.2,16.5 14.1,13.9 19.6,21.4 15.6,21.4" fill="#f8fafc"/>'
+        + '</svg>';
+    }
+    if (provider === 'deepseek') {
+      return `<svg class="provider-chit-mark is-deepseek" width="${s}" height="${s}" viewBox="0 0 24 24" aria-hidden="true">`
+        + '<path d="M20.2,11.7 C20.2,16.5 16.2,19.2 11.4,19.2 C7.4,19.2 4.6,16.8 4.4,13.6 C2.8,13.2 2.0,11.7 2.4,10.2 C3.4,10.9 4.5,10.9 5.3,10.4 C5.0,9.0 5.9,7.6 7.2,7.1 C7.1,8.3 7.7,9.1 8.6,9.5 C10.0,7.1 12.8,5.9 15.7,6.3 C18.5,6.8 20.2,8.9 20.2,11.7 Z" fill="#4d6bfe"/>'
+        + '<circle cx="15.5" cy="10.9" r="1.25" fill="#e0f2fe"/>'
+        + '<path d="M11.6,15.6 C13.9,16.0 15.9,15.2 17.2,13.8" fill="none" stroke="#93c5fd" stroke-width="1.35" stroke-linecap="round"/>'
+        + '</svg>';
+    }
+    if (provider === 'qwen') {
+      return `<svg class="provider-chit-mark is-qwen" width="${s}" height="${s}" viewBox="0 0 24 24" aria-hidden="true">`
+        + '<path d="M12,2.2 L15.2,4.1 L15.2,10.0 L12,8.1 Z M20.5,7.1 L20.5,10.8 L15.4,13.8 L15.4,10.0 Z M20.5,16.9 L17.3,18.8 L12.2,15.8 L15.4,14.0 Z M12,21.8 L8.8,19.9 L8.8,14.0 L12,15.9 Z M3.5,16.9 L3.5,13.2 L8.6,10.2 L8.6,14.0 Z M3.5,7.1 L6.7,5.2 L11.8,8.2 L8.6,10.0 Z" fill="#8b7dff"/>'
+        + '</svg>';
+    }
+    if (provider === 'kimi') {
+      return `<svg class="provider-chit-mark is-kimi" width="${s}" height="${s}" viewBox="0 0 24 24" aria-hidden="true">`
+        + '<path d="M6.0,4.6 V19.4 M13.8,8.6 L8.6,12.8 L16.6,19.4" fill="none" stroke="#f8fafc" stroke-width="2.9" stroke-linecap="round" stroke-linejoin="round"/>'
+        + '<circle cx="17.2" cy="6.2" r="2.15" fill="#38bdf8"/>'
+        + '</svg>';
+    }
+    if (provider === 'glm') {
+      return `<svg class="provider-chit-mark is-glm" width="${s}" height="${s}" viewBox="0 0 24 24" aria-hidden="true">`
+        + '<polygon points="4.0,4.6 19.6,4.6 17.8,8.0 4.0,8.0" fill="#6ee7b7"/>'
+        + '<polygon points="15.0,8.0 19.2,8.0 9.0,16.0 4.8,16.0" fill="#10b981"/>'
+        + '<polygon points="4.4,16.0 20.0,16.0 20.0,19.4 6.2,19.4" fill="#6ee7b7"/>'
+        + '</svg>';
+    }
+    if (provider === 'minimax') {
+      return `<svg class="provider-chit-mark is-minimax" width="${s}" height="${s}" viewBox="0 0 24 24" aria-hidden="true">`
+        + '<rect x="3.1" y="6.4" width="2.7" height="11.6" rx="1.35" fill="#f43f5e"/>'
+        + '<rect x="6.9" y="4.2" width="2.7" height="15.0" rx="1.35" fill="#fb7185"/>'
+        + '<rect x="10.7" y="8.6" width="2.7" height="10.0" rx="1.35" fill="#fda4af"/>'
+        + '<rect x="14.5" y="4.2" width="2.7" height="15.0" rx="1.35" fill="#fb7185"/>'
+        + '<rect x="18.3" y="6.4" width="2.7" height="11.6" rx="1.35" fill="#f43f5e"/>'
+        + '</svg>';
+    }
+    if (provider === 'mistral') {
+      return `<svg class="provider-chit-mark is-mistral" width="${s}" height="${s}" viewBox="0 0 24 24" aria-hidden="true">`
+        + '<rect x="3.5" y="4.5" width="3.4" height="3" fill="#ffd800"/><rect x="17.1" y="4.5" width="3.4" height="3" fill="#ffd800"/>'
+        + '<rect x="3.5" y="7.5" width="6.8" height="3" fill="#ffaf00"/><rect x="13.7" y="7.5" width="6.8" height="3" fill="#ffaf00"/>'
+        + '<rect x="3.5" y="10.5" width="17.0" height="3" fill="#ff8205"/>'
+        + '<rect x="3.5" y="13.5" width="3.4" height="3" fill="#fa500f"/><rect x="10.3" y="13.5" width="3.4" height="3" fill="#fa500f"/><rect x="17.1" y="13.5" width="3.4" height="3" fill="#fa500f"/>'
+        + '<rect x="2.5" y="16.5" width="5.4" height="3" fill="#e10500"/><rect x="16.1" y="16.5" width="5.4" height="3" fill="#e10500"/>'
+        + '</svg>';
+    }
+    if (provider === 'meta') {
+      return `<svg class="provider-chit-mark is-meta" width="${s}" height="${s}" viewBox="0 0 24 24" aria-hidden="true">`
+        + '<path d="M12,11.6 C10.0,7.8 7.8,6.2 5.9,6.2 C3.7,6.2 2.4,8.6 2.4,11.9 C2.4,15.3 3.9,17.8 6.1,17.8 C8.1,17.8 9.8,15.9 12,12.2 C14.2,8.5 15.9,6.2 17.9,6.2 C20.1,6.2 21.6,8.7 21.6,12.1 C21.6,15.4 20.3,17.8 18.1,17.8 C16.2,17.8 14.0,16.2 12,12.4" fill="none" stroke="#38bdf8" stroke-width="2.65" stroke-linecap="round" stroke-linejoin="round"/>'
+        + '<path d="M12,12.2 C14.2,8.5 15.9,6.2 17.9,6.2 C20.1,6.2 21.6,8.7 21.6,12.1 C21.6,15.4 20.3,17.8 18.1,17.8" fill="none" stroke="#0082fb" stroke-width="2.65" stroke-linecap="round"/>'
+        + '</svg>';
+    }
+    if (provider === 'nvidia') {
+      return `<svg class="provider-chit-mark is-nvidia" width="${s}" height="${s}" viewBox="0 0 24 24" aria-hidden="true">`
+        + '<path d="M3.2,12.0 C5.6,7.0 10.6,4.8 15.8,6.0 C18.5,6.6 20.5,8.6 21.2,11.4 C19.0,15.8 14.2,18.4 9.0,17.2 C6.2,16.5 4.2,14.6 3.2,12.0 Z" fill="none" stroke="#76b900" stroke-width="2.3" stroke-linejoin="round"/>'
+        + '<path d="M7.6,12.1 C9.2,9.4 12.6,8.4 15.4,9.8 C14.0,13.0 10.8,14.2 8.2,12.8" fill="none" stroke="#a3e635" stroke-width="2.0" stroke-linecap="round"/>'
+        + '<circle cx="11.8" cy="11.6" r="1.4" fill="#d9f99d"/>'
+        + '</svg>';
+    }
+    if (provider === 'local') {
+      return `<svg class="provider-chit-mark is-local" width="${s}" height="${s}" viewBox="0 0 24 24" aria-hidden="true">`
+        + '<polygon points="12,3.4 19.6,7.8 19.6,16.2 12,20.6 4.4,16.2 4.4,7.8" fill="none" stroke="#94a3b8" stroke-width="2.2" stroke-linejoin="round"/>'
+        + '<circle cx="12" cy="12" r="2.7" fill="#cbd5e1"/>'
+        + '</svg>';
+    }
     return '';
   }
   function resolveModelBadge(modelDisplay, models, pack) {
@@ -5597,6 +6166,7 @@ globalScope["__nectereFormatPolicy"] = Object.freeze({
     const kind = (resolvedPack === 'text' || !key) ? 'pill'
       : ELEMENT_PLASMA[key]?.celestial ? 'celestial'
       : ELEMENT_PLASMA[key]?.cathedral ? 'cathedral'
+      : ELEMENT_PLASMA[key]?.emblem ? 'emblem'
       : (key === 'pro-next' || key === 'flash-next' || key === '3p') ? key : 'element';
     return { sig: `${resolvedPack}:${key}:${tone}:${text}${isNext ? ':next' : ''}${provider ? `:${provider}` : ''}${version ? `:v=${version}` : ''}`, pack: resolvedPack, kind, key, tone,
       isNext, provider, effort, baseName, version, symbol: spec.symbol || '', atomicNum: spec.atomicNum ?? '', text, fullLabel };

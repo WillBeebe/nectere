@@ -1,0 +1,47 @@
+{
+  "schema": 1,
+  "name": "zero-token-gate-witness",
+  "version": "1.5.2",
+  "revision": "ee0482dcb984631b23789f4823128541d53e8c53",
+  "nectere": {
+    "min": "2.0.0",
+    "max_exclusive": "3.0.0"
+  },
+  "nexum": {
+    "min": "3.9.0",
+    "max_exclusive": "4.0.0"
+  },
+  "capabilities": [
+    "zero-token-helper",
+    "verifier/witness"
+  ],
+  "entry": "agents/zero-token-gate-witness/agent.json",
+  "protocol": 1,
+  "files": [
+    {
+      "path": "agents/zero-token-gate-witness/agent.json",
+      "sha256": "7f6cf412c668ad136b376cb499d17e331e65668b02d44f345fc48893316f3534"
+    },
+    {
+      "path": "bin/nectere-gate-witness",
+      "target": "darwin/amd64",
+      "sha256": "66f403b16c5f176370492a8221e010523a9b1dcd7e15e8b8940b9b6af73cf061"
+    },
+    {
+      "path": "bin/nectere-gate-witness",
+      "target": "darwin/arm64",
+      "sha256": "15871cc536bc328821438ed27180b1c9e9c10112281c733a5cc7d70d81482351"
+    },
+    {
+      "path": "bin/nectere-gate-witness",
+      "target": "linux/amd64",
+      "sha256": "15f5b0c0b1b2fecc6c9fca0acc6323ff0ac7b8abe6800eebf795c60eaf433215"
+    },
+    {
+      "path": "bin/nectere-gate-witness",
+      "target": "linux/arm64",
+      "sha256": "56ea654448f0c03d28f58b71f9ad8f711e649e3069c9e520a3172d61d92b1f5a"
+    }
+  ],
+  "signature": "3cf3d4e8d13a9c6922d65ec541026465af39a8d1d381cbafbc2ef75f1a6f101c214abce2d7e79c333326bb5be40baaadc7201992c5c6f1302d3e2558fc28c007"
+}
