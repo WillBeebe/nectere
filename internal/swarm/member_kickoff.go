@@ -2,6 +2,7 @@ package swarm
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/WillBeebe/nectere/v2/internal/activeconv"
@@ -236,27 +237,42 @@ func resolveAutoModelWithQuotaClassAndFamily(role, quotaClass string, effectiveW
 // preserving canonical Anthropic defaults on profiles without a higher-scoring
 // OpenAI verifier guide.
 func selectAuto3PVerifierAlias(prof *compiledProfile, normTier, opusAlias, openaiAlias string) string {
+	return selectAuto3PVerifierAliasForEligibility(prof, normTier, opusAlias, openaiAlias, eligibilityOptions{})
+}
+
+func selectAuto3PVerifierAliasForEligibility(prof *compiledProfile, normTier, opusAlias, openaiAlias string, opts eligibilityOptions) string {
+	work := modelguide.Work{Role: "review", Tier: normTier, ReadOnly: true}
+	evalAlias := func(alias string) modelguide.EligibilityDecision {
+		if strings.TrimSpace(alias) == "" {
+			return unresolvedEligibilityDecision(modelguide.ProtectedScope{}, "empty alias")
+		}
+		return evaluateEligibilityDecision(work, nil, nil, opts, alias)
+	}
+	anthDec := evalAlias(opusAlias)
 	if openaiAlias == "" || strings.EqualFold(openaiAlias, "codex") {
+		if !anthDec.Allowed {
+			return ""
+		}
 		return opusAlias
 	}
 	candidate := openaiAlias
 	if prof != nil && (normTier == "" || normTier == CostTierStandard || normTier == CostTierComplex) {
 		if primary := prof.cascadePrimaryAlias("openai-verifier"); primary != "" {
-			work := modelguide.Work{Role: "review", Tier: normTier, ReadOnly: true}
-			primAdv := modelGuideAdvice(work, primary)
-			candAdv := modelGuideAdvice(work, candidate)
-			if primAdv.Allowed && (!candAdv.Allowed || primAdv.Score >= candAdv.Score) {
+			primDec := evalAlias(primary)
+			candDec := evalAlias(candidate)
+			if primDec.Allowed && (!candDec.Allowed || primDec.Advice.Score >= candDec.Advice.Score) {
 				candidate = primary
 			}
 		}
 	}
-	work := modelguide.Work{Role: "review", Tier: normTier, ReadOnly: true}
-	anthAdv := modelGuideAdvice(work, opusAlias)
-	openaiAdv := modelGuideAdvice(work, candidate)
-	if !openaiAdv.Allowed {
+	openaiDec := evalAlias(candidate)
+	if !openaiDec.Allowed {
+		if !anthDec.Allowed {
+			return ""
+		}
 		return opusAlias
 	}
-	if !anthAdv.Allowed || openaiAdv.Score > anthAdv.Score {
+	if !anthDec.Allowed || openaiDec.Advice.Score > anthDec.Advice.Score {
 		return candidate
 	}
 	return opusAlias
@@ -366,7 +382,11 @@ func clampAutoModelToMaxRank(requestedModel, role string, maxRank int) string {
 
 func (m *Manager) buildStartParkedKickoffPrefix(swarmID, memberName string) string {
 	ls, err := m.getLiveShallow(swarmID)
-	if err != nil || m.lockHydrated(ls) != nil {
+	if err != nil {
+		return ""
+	}
+	m.refreshChildEligibilitySnapshot(ls)
+	if m.lockHydrated(ls) != nil {
 		return ""
 	}
 	defer ls.mu.Unlock()
@@ -385,12 +405,43 @@ func (m *Manager) buildStartParkedKickoffPrefix(swarmID, memberName string) stri
 			kickoffTpl = d.KickoffTemplate
 		}
 	}
-	advice := guideForTask(mem, nil)
-	for _, t := range ls.aggregate.Tasks() {
-		if t != nil && t.Assignee == mem.Name && t.Status == TaskStatusActive && t.ModelGuide.Allowed && t.ModelGuide.Model == advice.Model {
-			advice = t.ModelGuide
+	var activeTask *TaskRecord
+	allTasks := ls.aggregate.Tasks()
+	for _, t := range allTasks {
+		if t != nil && t.Assignee == mem.Name && t.Status == TaskStatusActive {
+			activeTask = t
 			break
 		}
+	}
+	var dec modelguide.EligibilityDecision
+	if mem.Role == RoleVerifier {
+		checkedAny := false
+		for _, t := range allTasks {
+			if t == nil || (t.Status != TaskStatusActive && t.Status != TaskStatusReported && t.Status != TaskStatusReviewed) {
+				continue
+			}
+			if !slices.Contains(t.RequiredWitnesses, mem.Name) {
+				continue
+			}
+			checkedAny = true
+			if rDec := ls.reviewEligibilityLocked(mem, t); !rDec.Allowed {
+				return ""
+			} else if !dec.Allowed {
+				dec = rDec
+			}
+		}
+		if !checkedAny {
+			dec = ls.reviewEligibilityLocked(mem, activeTask)
+		}
+	} else {
+		dec = ls.eligibilityForTaskLocked(mem, activeTask)
+	}
+	if !dec.Allowed {
+		return ""
+	}
+	advice := eligibilityDecisionToAdvice(dec, dec.Advice.Work, dec.Advice.Model)
+	if activeTask != nil && activeTask.ModelGuide.Allowed && activeTask.ModelGuide.Model == advice.Model {
+		advice = activeTask.ModelGuide
 	}
 	return formatRoleKickoffWithTemplate(mem.Name, mem.Role, ls.aggregate.Title(), ls.aggregate.SwarmID(), ls.aggregate.GoalPurpose(), wsNote, "", mem.LastReadSeq, RoleCoordinator, mem.Brief, kickoffTpl) + advice.Prompt()
 }
