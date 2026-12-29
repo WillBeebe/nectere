@@ -18,6 +18,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
+	"github.com/WillBeebe/nectere/v2/internal/compute/creditview"
 	"github.com/WillBeebe/nexum/v3/chargeledger"
 )
 
@@ -53,19 +54,7 @@ type ReciprocityPolicy struct {
 }
 
 // ReciprocityBalance reports the current zero-sum credit state for one peer.
-type ReciprocityBalance struct {
-	PeerParty         string `json:"peer_party"`
-	Resource          string `json:"resource"`
-	LocalAvailable    uint64 `json:"local_available"`
-	PeerAvailable     uint64 `json:"peer_available"`
-	Reserved          uint64 `json:"reserved"`
-	InitialLocalLimit uint64 `json:"initial_local_limit"`
-	InitialPeerLimit  uint64 `json:"initial_peer_limit"`
-	NetBalance        int64  `json:"net_balance"`
-	Seq               uint64 `json:"seq"`
-	ReceiptHead       string `json:"receipt_head"`
-	StateRoot         string `json:"state_root"`
-}
+type ReciprocityBalance = creditview.ReciprocityBalance
 
 // BilateralReceipt bundles one or more hash-chained SignedScopeReceipts along
 // with an optional Ed25519 countersignature over the domain-separated digest

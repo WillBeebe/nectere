@@ -13,7 +13,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/v2/internal/activeconv"
-	"github.com/WillBeebe/nectere/v2/internal/compute"
+	"github.com/WillBeebe/nectere/v2/internal/compute/creditview"
 	"github.com/WillBeebe/nexum/v3/chargeledger"
 )
 
@@ -60,14 +60,14 @@ type MemberUsageSample struct {
 // nexum/v3/chargeledger ScopeSnapshot) alongside per-peer reciprocity balances
 // (from compute.ReciprocityLedger) for deterministic budget evaluation.
 type ComputeCreditSnapshot struct {
-	ScopeName           string                       `json:"scope_name,omitempty"`
-	TotalCredits        uint64                       `json:"total_credits,omitempty"`
-	Available           uint64                       `json:"available"`
-	Reserved            uint64                       `json:"reserved,omitempty"`
-	Spent               uint64                       `json:"spent,omitempty"`
-	MinRequired         uint64                       `json:"min_required,omitempty"`
-	ChargeLedger        *chargeledger.ScopeSnapshot  `json:"charge_ledger,omitempty"`
-	ReciprocityBalances []compute.ReciprocityBalance `json:"reciprocity_balances,omitempty"`
+	ScopeName           string                          `json:"scope_name,omitempty"`
+	TotalCredits        uint64                          `json:"total_credits,omitempty"`
+	Available           uint64                          `json:"available"`
+	Reserved            uint64                          `json:"reserved,omitempty"`
+	Spent               uint64                          `json:"spent,omitempty"`
+	MinRequired         uint64                          `json:"min_required,omitempty"`
+	ChargeLedger        *chargeledger.ScopeSnapshot     `json:"charge_ledger,omitempty"`
+	ReciprocityBalances []creditview.ReciprocityBalance `json:"reciprocity_balances,omitempty"`
 }
 
 // ComputeCreditProvider optionally fetches a live ComputeCreditSnapshot from
@@ -100,7 +100,7 @@ func ComputeCreditSnapshotFromChargeLedger(snap chargeledger.ScopeSnapshot, scop
 
 // PeerCreditsFromReciprocity projects bilateral ReciprocityBalance entries into
 // a deterministic map of peer party ID -> locally available compute credits.
-func PeerCreditsFromReciprocity(balances []compute.ReciprocityBalance) map[string]int64 {
+func PeerCreditsFromReciprocity(balances []creditview.ReciprocityBalance) map[string]int64 {
 	if len(balances) == 0 {
 		return nil
 	}
