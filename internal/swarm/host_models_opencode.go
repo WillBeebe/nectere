@@ -17,8 +17,8 @@ import (
 var DefaultOpenCodeEscalationLadder = []string{
 	"anthropic/claude-haiku-5-5",
 	"google/gemini-3-flash",
-	"anthropic/claude-sonnet-5-5",
-	"anthropic/claude-opus-5-5",
+	"anthropic/claude-sonnet-5-6",
+	"anthropic/claude-opus-5-6",
 }
 
 var openCodeKnownProviders = map[string]string{
@@ -245,19 +245,8 @@ func InferOpenCodeCheckpoint(label, enum, requested string) string {
 			return gcp
 		}
 	}
-	switch {
-	case containsAny(joined, "gemini-3.1-pro", "gemini 3.1 pro"):
-		return "gemini-3.1-pro"
-	case containsAny(joined, "gemini-3-pro", "gemini 3 pro"):
-		return "gemini-3-pro"
-	case containsAny(joined, "gemini-3-flash", "gemini 3 flash"):
-		return "gemini-3-flash"
-	case containsAny(joined, "gemini-2.5-pro", "gemini 2.5 pro"):
-		return "gemini-2.5-pro"
-	case containsAny(joined, "gemini-2.5-flash", "gemini 2.5 flash"):
-		return "gemini-2.5-flash"
-	case tok["gemini"]:
-		return "gemini"
+	if gcp := inferGeminiCheckpointSlugFallback(joined, tok["gemini"]); gcp != "" {
+		return gcp
 	}
 	if slug := strings.ToLower(stripCodexEffortSuffix(nonEmpty(slugEnum, slugReq))); slug != "" {
 		return slug
@@ -311,24 +300,46 @@ func openCodeCapabilityAffinity(m lsclient.ModelInfo) int {
 			return int(sc)
 		}
 	}
+	ver := parseModelVersion(s)
+	vb := modelVersionBonus(ver)
 	score := 0
 	switch {
-	case containsAny(s, "claude-opus-5-5", "claude-opus-5.5", "claude-4.6-opus"):
-		score += 90
-	case containsAny(s, "gpt-5.4"):
-		score += 85
-	case containsAny(s, "claude-sonnet-5-5", "claude-sonnet-5.5", "claude-4.6-sonnet"):
-		score += 80
-	case containsAny(s, "gemini-3-flash", "gemini 3 flash"):
-		score += 75
-	case containsAny(s, "gemini-3.1-pro", "gemini 3.1 pro"):
-		score += 72
-	case containsAny(s, "gpt-5.3-codex"):
-		score += 70
-	case containsAny(s, "claude-haiku-5-5", "claude-haiku-5.5", "claude-4.5-haiku"):
-		score += 68
-	case containsAny(s, "gpt-5.2-codex"):
-		score += 65
+	case strings.Contains(s, "opus"):
+		score = 900000 + vb
+	case strings.Contains(s, "sonnet"):
+		score = 800000 + vb
+	case strings.Contains(s, "haiku"):
+		score = 680000 + vb
+	case strings.Contains(s, "gemini"):
+		switch {
+		case containsAny(s, "flash-lite", "flash lite"):
+			score = 640000 + vb
+		case strings.Contains(s, "flash"):
+			score = 750000 + vb
+		case strings.Contains(s, "pro"):
+			score = 720000 + vb
+		default:
+			score = 700000 + vb
+		}
+	case strings.Contains(s, "gpt"):
+		switch {
+		case strings.Contains(s, "gpt-oss"):
+			score = 550000
+		case containsAny(s, "mini", "nano", "luna", "spark"):
+			score = 600000 + vb
+		case containsAny(s, "codex", "sol", "terra") && !containsAny(s, "max", "astra", "pro"):
+			score = 700000 + vb
+		default:
+			score = 850000 + vb
+		}
+	case hasOSeriesToken(s) && ver.found:
+		if strings.Contains(s, "mini") {
+			score = 550000 + vb
+		} else {
+			score = 620000 + vb
+		}
+	default:
+		score = vb
 	}
 	if strings.HasPrefix(s, "anthropic/") {
 		score += 2

@@ -13,7 +13,7 @@ Load and follow the **nectere** skill (`skills/nectere/SKILL.md`) to evaluate an
 2. **Initialize & Surface Dashboard:**
    - Call `nex_swarm_init` (`auto_settle: true`, `auto_dispatch: true`, `default_witness_strategy: "cross_family"`, `default_witness_count: 2`) and share `dag-ctl daemon url --host opencode` alongside inline SEP-1865 `ui://nectere/*` cards when supported.
 3. **Route Cost-Tiered Workers & Verifiers (`model: "auto"`):**
-   - Pass `model: "auto"` on `nex_worker_spawn` (`anthropic/claude-haiku-5-5` -> `google/gemini-3-flash` -> `anthropic/claude-sonnet-5-5` -> `anthropic/claude-opus-5-5`).
+   - Pass `model: "auto"` on `nex_worker_spawn` (`anthropic/claude-haiku-5-5` -> `google/gemini-3-flash` -> `anthropic/claude-sonnet-5-6` -> `anthropic/claude-opus-5-6`).
 
 OpenCode Code Mode has no timers. Never use `setTimeout` or sleep. Call `nex_swarm_status` separately after task creation and before retrying a failed script. For a bounded wait, pass the last `swarm.board_seq` as `after_seq` with `wait_seconds=20`.
 

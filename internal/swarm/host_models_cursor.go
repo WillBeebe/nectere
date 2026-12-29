@@ -182,42 +182,20 @@ func InferCursorCheckpoint(label, enum, requested string) string {
 			return cp
 		}
 	}
-	switch {
-	case containsAny(joined, "composer-2", "composer 2"):
-		return "composer-2"
-	case containsAny(joined, "composer-1.5", "composer 1.5"):
-		return "composer-1.5"
-	case containsAny(joined, "composer-1", "composer 1") || tok["composer"]:
+	if tok["composer"] || strings.Contains(joined, "composer") {
+		ver := parseModelVersion(joined)
+		if ver.found && (ver.major >= 2 || (ver.major == 1 && ver.minor > 0)) {
+			return "composer-" + formatModelVersion(ver)
+		}
 		return "composer"
-	case containsAny(joined, "claude-4.6-opus", "claude 4.6 opus", "opus-4.6", "opus 4.6"):
-		return "claude-4.6-opus"
-	case containsAny(joined, "claude-4.6-sonnet", "claude 4.6 sonnet", "sonnet-4.6", "sonnet 4.6"):
-		return "claude-4.6-sonnet"
-	case containsAny(joined, "claude-4.5-opus", "claude 4.5 opus", "opus-4.5", "opus 4.5"):
-		return "claude-4.5-opus"
-	case containsAny(joined, "claude-4.5-sonnet", "claude 4.5 sonnet", "sonnet-4.5", "sonnet 4.5"):
-		return "claude-4.5-sonnet"
-	case containsAny(joined, "claude-4.5-haiku", "claude 4.5 haiku", "haiku-4.5", "haiku 4.5") || tok["haiku"]:
-		return "claude-haiku"
-	case tok["opus"]:
-		return "claude-opus"
-	case tok["sonnet"]:
-		return "claude-sonnet"
-	case containsAny(joined, "gemini-3.1-pro", "gemini 3.1 pro"):
-		return "gemini-3.1-pro"
-	case containsAny(joined, "gemini-3-pro", "gemini 3 pro"):
-		return "gemini-3-pro"
-	case containsAny(joined, "gemini-3-flash", "gemini 3 flash"):
-		return "gemini-3-flash"
-	case containsAny(joined, "gemini-2.5-pro", "gemini 2.5 pro"):
-		return "gemini-2.5-pro"
-	case containsAny(joined, "gemini-2.5-flash", "gemini 2.5 flash"):
-		return "gemini-2.5-flash"
-	case tok["gemini"]:
-		return "gemini"
-	default:
-		return "cursor"
 	}
+	if anth := inferAnthropicCheckpointSlug(joined, tok); anth != "" {
+		return anth
+	}
+	if g := inferGeminiCheckpointSlugFallback(joined, tok["gemini"]); g != "" {
+		return g
+	}
+	return "cursor"
 }
 
 // CursorModelRoleTag returns a concise cost/role annotation for Cursor catalog models.
@@ -274,41 +252,55 @@ func cursorCapabilityAffinity(m lsclient.ModelInfo) int {
 			return int(sc)
 		}
 	}
+	ver := parseModelVersion(s)
+	vb := modelVersionBonus(ver)
 	score := 0
 	switch {
-	case containsAny(s, "claude-4.6-opus-max", "claude 4.6 opus max"):
-		score += 90
-	case containsAny(s, "claude-4.6-opus", "claude 4.6 opus"):
-		score += 85
-	case containsAny(s, "claude-4.6-sonnet", "claude 4.6 sonnet"):
-		score += 80
-	case containsAny(s, "gemini-3-flash", "gemini 3 flash"):
-		score += 75
-	case containsAny(s, "composer-2-fast", "composer 2 fast"):
-		score += 72
-	case containsAny(s, "gemini-3.1-pro", "gemini 3.1 pro"):
-		score += 68
-	case containsAny(s, "composer-2", "composer 2"):
-		score += 64
-	case containsAny(s, "claude-4.5-haiku", "haiku"):
-		score += 60
+	case strings.Contains(s, "opus"):
+		score = 850000 + vb
+		if containsAny(s, "max", "xhigh") {
+			score += 6
+		}
+	case strings.Contains(s, "sonnet"):
+		score = 800000 + vb
+	case strings.Contains(s, "gemini"):
+		switch {
+		case containsAny(s, "flash-lite", "flash lite"):
+			score = 580000 + vb
+		case strings.Contains(s, "flash"):
+			score = 750000 + vb
+		case strings.Contains(s, "pro"):
+			score = 680000 + vb
+		default:
+			score = 660000 + vb
+		}
+	case strings.Contains(s, "composer"):
+		if strings.Contains(s, "fast") {
+			score = 720000 + vb
+		} else {
+			score = 640000 + vb
+		}
+	case strings.Contains(s, "haiku"):
+		score = 600000 + vb
 	case isCodex:
 		switch {
-		case containsAny(s, "gpt-5.4"):
-			score += 65
-		case containsAny(s, "gpt-5.3-codex"):
-			score += 60
-		case containsAny(s, "gpt-5.2-codex"):
-			score += 55
-		case containsAny(s, "gpt-5.1-codex"):
-			score += 50
-		case containsAny(s, "o3-pro", "o3"):
-			score += 48
-		case containsAny(s, "o4-mini", "mini"):
-			score += 40
+		case strings.Contains(s, "gpt-oss"):
+			score = 450000
+		case containsAny(s, "mini", "nano", "luna", "spark"):
+			score = 400000 + vb
+		case strings.Contains(s, "gpt"):
+			if containsAny(s, "codex", "sol", "terra") && !containsAny(s, "max", "astra", "pro") {
+				score = 600000 + vb
+			} else {
+				score = 650000 + vb
+			}
+		case hasOSeriesToken(s) && ver.found:
+			score = 480000 + vb
 		default:
-			score += 45
+			score = 450000 + vb
 		}
+	default:
+		score = vb
 	}
 	if m.IsDefault {
 		score += 5

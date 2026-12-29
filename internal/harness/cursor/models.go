@@ -336,16 +336,38 @@ func resolveCursorAutoTier(low string, models []lsclient.ModelInfo) (lsclient.Re
 }
 
 func findCatalogModel(models []lsclient.ModelInfo, exactID, fallbackSubstr string) (lsclient.ModelInfo, bool) {
+	wantMax := strings.Contains(strings.ToLower(exactID), "max")
+	wantComposer := strings.Contains(strings.ToLower(exactID), "composer")
+	if fallbackSubstr != "" {
+		var best lsclient.ModelInfo
+		found := false
+		for pass := 0; pass < 2; pass++ {
+			for _, m := range models {
+				if m.Disabled || strings.EqualFold(m.ModelEnum, "auto") {
+					continue
+				}
+				lowEnum := strings.ToLower(m.ModelEnum)
+				if !strings.Contains(lowEnum, fallbackSubstr) {
+					continue
+				}
+				if fallbackSubstr == "flash" && pass == 0 && (strings.Contains(lowEnum, "flash-lite") || strings.Contains(strings.ToLower(m.Label), "flash lite")) {
+					continue
+				}
+				if !found || compareCursorCatalogCand(m, best, exactID, wantMax, wantComposer) > 0 {
+					best, found = m, true
+				}
+			}
+			if found || fallbackSubstr != "flash" {
+				break
+			}
+		}
+		if found {
+			return best, true
+		}
+	}
 	for _, m := range models {
 		if !m.Disabled && strings.EqualFold(m.ModelEnum, exactID) {
 			return m, true
-		}
-	}
-	if fallbackSubstr != "" {
-		for _, m := range models {
-			if !m.Disabled && strings.Contains(strings.ToLower(m.ModelEnum), fallbackSubstr) {
-				return m, true
-			}
 		}
 	}
 	for _, m := range models {
@@ -364,6 +386,45 @@ func findCatalogModel(models []lsclient.ModelInfo, exactID, fallbackSubstr strin
 		}
 	}
 	return lsclient.ModelInfo{}, false
+}
+
+func compareCursorCatalogCand(a, b lsclient.ModelInfo, exactID string, wantMax, wantComposer bool) int {
+	if wantComposer {
+		aComp := strings.Contains(strings.ToLower(a.ModelEnum), "composer")
+		bComp := strings.Contains(strings.ToLower(b.ModelEnum), "composer")
+		if aComp != bComp {
+			if aComp {
+				return 1
+			}
+			return -1
+		}
+	}
+	if c := harness.CompareModelVersions(a.ModelEnum+" "+a.Label, b.ModelEnum+" "+b.Label); c != 0 {
+		return c
+	}
+	if wantMax {
+		aMax := strings.Contains(strings.ToLower(a.ModelEnum), "max")
+		bMax := strings.Contains(strings.ToLower(b.ModelEnum), "max")
+		if aMax != bMax {
+			if aMax {
+				return 1
+			}
+			return -1
+		}
+	}
+	if aExact, bExact := strings.EqualFold(a.ModelEnum, exactID), strings.EqualFold(b.ModelEnum, exactID); aExact != bExact {
+		if aExact {
+			return 1
+		}
+		return -1
+	}
+	if a.IsDefault != b.IsDefault {
+		if a.IsDefault {
+			return 1
+		}
+		return -1
+	}
+	return 0
 }
 
 func splitColonOrAtEffort(raw string) (string, string) {

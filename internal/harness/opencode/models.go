@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/v2/internal/harness"
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 )
 
@@ -314,19 +315,43 @@ func resolveOpenCodeAutoTier(low string, models []lsclient.ModelInfo) (lsclient.
 }
 
 func findOpenCodeCatalogModel(models []lsclient.ModelInfo, exactID, sub1, sub2 string) (lsclient.ModelInfo, bool) {
-	for _, m := range models {
-		if !m.Disabled && strings.EqualFold(m.ModelEnum, exactID) {
+	wantProv, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(exactID)), "/")
+	pickNewest := func(sub string) (lsclient.ModelInfo, bool) {
+		if sub == "" {
+			return lsclient.ModelInfo{}, false
+		}
+		var best lsclient.ModelInfo
+		found := false
+		for pass := 0; pass < 2; pass++ {
+			for _, m := range models {
+				if m.Disabled {
+					continue
+				}
+				lowEnum := strings.ToLower(m.ModelEnum)
+				if !strings.Contains(lowEnum, sub) {
+					continue
+				}
+				if sub == "flash" && pass == 0 && (strings.Contains(lowEnum, "flash-lite") || strings.Contains(strings.ToLower(m.Label), "flash lite")) {
+					continue
+				}
+				if !found || compareOpenCodeCatalogCand(m, best, exactID, wantProv) > 0 {
+					best, found = m, true
+				}
+			}
+			if found || sub != "flash" {
+				break
+			}
+		}
+		return best, found
+	}
+	for _, sub := range []string{sub1, sub2} {
+		if m, ok := pickNewest(sub); ok {
 			return m, true
 		}
 	}
-	for _, sub := range []string{sub1, sub2} {
-		if sub == "" {
-			continue
-		}
-		for _, m := range models {
-			if !m.Disabled && strings.Contains(strings.ToLower(m.ModelEnum), sub) {
-				return m, true
-			}
+	for _, m := range models {
+		if !m.Disabled && strings.EqualFold(m.ModelEnum, exactID) {
+			return m, true
 		}
 	}
 	for _, m := range models {
@@ -345,6 +370,35 @@ func findOpenCodeCatalogModel(models []lsclient.ModelInfo, exactID, sub1, sub2 s
 		}
 	}
 	return lsclient.ModelInfo{}, false
+}
+
+func compareOpenCodeCatalogCand(a, b lsclient.ModelInfo, exactID, wantProv string) int {
+	if c := harness.CompareModelVersions(a.ModelEnum+" "+a.Label, b.ModelEnum+" "+b.Label); c != 0 {
+		return c
+	}
+	if wantProv != "" {
+		aProv, _, _ := strings.Cut(strings.ToLower(a.ModelEnum), "/")
+		bProv, _, _ := strings.Cut(strings.ToLower(b.ModelEnum), "/")
+		if (aProv == wantProv) != (bProv == wantProv) {
+			if aProv == wantProv {
+				return 1
+			}
+			return -1
+		}
+	}
+	if aExact, bExact := strings.EqualFold(a.ModelEnum, exactID), strings.EqualFold(b.ModelEnum, exactID); aExact != bExact {
+		if aExact {
+			return 1
+		}
+		return -1
+	}
+	if a.IsDefault != b.IsDefault {
+		if a.IsDefault {
+			return 1
+		}
+		return -1
+	}
+	return 0
 }
 
 func splitColonOrAtEffort(raw string) (string, string) {

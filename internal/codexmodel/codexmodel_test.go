@@ -211,6 +211,12 @@ func TestCompare(t *testing.T) {
 	if Compare(def, def) != 0 {
 		t.Fatal("expected identical models to compare equal")
 	}
+	if Compare(lsclient.ModelInfo{ModelEnum: "o4-mini"}, lsclient.ModelInfo{ModelEnum: "o3-mini"}) <= 0 {
+		t.Fatal("expected o4-mini > o3-mini")
+	}
+	if Compare(lsclient.ModelInfo{ModelEnum: "gpt-5.1-codex-mini"}, lsclient.ModelInfo{ModelEnum: "o4-mini"}) <= 0 {
+		t.Fatal("expected GPT generation to beat o-series within the same rank")
+	}
 }
 
 func TestGeneration(t *testing.T) {
@@ -221,7 +227,10 @@ func TestGeneration(t *testing.T) {
 	}{
 		{id: "o3", wantMajor: 0, wantMinor: 0},
 		{id: "gpt-5.4", wantMajor: 5, wantMinor: 4},
+		{id: "openai/gpt-5.5", wantMajor: 5, wantMinor: 5},
+		{id: "gpt-5-5", wantMajor: 5, wantMinor: 5},
 		{id: "GPT-5.2-codex", wantMajor: 5, wantMinor: 2},
+		{id: "gpt-6-luna", wantMajor: 6, wantMinor: 0},
 		{id: "gpt-5a", wantMajor: 5, wantMinor: 0},
 		{id: "gpt-invalid", wantMajor: 0, wantMinor: 0},
 	}

@@ -21,7 +21,7 @@ You are operating inside **Nectere**, an embedded **Nexum** multi-agent swarm or
 - **Browser Dashboard, Transcript Viewer & SEP-1865 MCP Apps:**
   - Open `dag-ctl daemon url --host opencode` (`http://127.0.0.1:<port>/?token=<token>[&swarm=<swarm_id>]`) for the live Two-Plane Swarm Board, DAG inspector, proofs, and browser transcript viewer modal (`GET /api/driver`, `GET /api/transcripts/{conv_id}`), alongside inline `ui://nectere/*` cards where supported.
 - **OpenCode Multi-Provider Routing (`internal/swarm/host_models.go`):**
-  - Pass `model: "auto"` on `nex_worker_spawn`. Nectere discovers live `provider/model` slugs via `opencode models` (`ModelProfile: "opencode"`, `CrossFamilyNative: true`) and routes `DefaultOpenCodeEscalationLadder`: `trivial` -> `anthropic/claude-haiku-5-5`, `standard` -> `google/gemini-3-flash`, `complex` -> `anthropic/claude-sonnet-5-5`, and `critical` -> `anthropic/claude-opus-5-5`.
+  - Pass `model: "auto"` on `nex_worker_spawn`. Nectere discovers live `provider/model` slugs via `opencode models` (`ModelProfile: "opencode"`, `CrossFamilyNative: true`) and routes `DefaultOpenCodeEscalationLadder`: `trivial` -> `anthropic/claude-haiku-5-5`, `standard` -> `google/gemini-3-flash`, `complex` -> `anthropic/claude-sonnet-5-6`, and `critical` -> `anthropic/claude-opus-5-6`.
 
 ## Core Nexum Protocol Rules
 

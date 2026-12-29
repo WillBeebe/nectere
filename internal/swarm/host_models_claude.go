@@ -269,32 +269,27 @@ func inferAnthropicCheckpointSlug(joined string, tok map[string]bool) string {
 			return slug
 		}
 	}
+	var line string
 	switch {
-	case containsAny(joined, "opus-5.5", "opus 5.5", "opus-5-5", "5.5-opus"):
-		return "claude-opus-5.5"
-	case containsAny(joined, "sonnet-5.5", "sonnet 5.5", "sonnet-5-5", "5.5-sonnet"):
-		return "claude-sonnet-5.5"
-	case containsAny(joined, "haiku-5.5", "haiku 5.5", "haiku-5-5", "5.5-haiku"):
-		return "claude-haiku-5.5"
-	case containsAny(joined, "claude-4.6-opus", "claude 4.6 opus", "opus-4.6", "opus 4.6", "opus-4-6"):
-		return "claude-4.6-opus"
-	case containsAny(joined, "claude-4.6-sonnet", "claude 4.6 sonnet", "sonnet-4.6", "sonnet 4.6", "sonnet-4-6"):
-		return "claude-4.6-sonnet"
-	case containsAny(joined, "claude-4.5-opus", "claude 4.5 opus", "opus-4.5", "opus 4.5", "opus-4-5"):
-		return "claude-4.5-opus"
-	case containsAny(joined, "claude-4.5-sonnet", "claude 4.5 sonnet", "sonnet-4.5", "sonnet 4.5", "sonnet-4-5"):
-		return "claude-4.5-sonnet"
-	case containsAny(joined, "claude-4.5-haiku", "claude 4.5 haiku", "haiku-4.5", "haiku 4.5", "haiku-4-5"):
-		return "claude-4.5-haiku"
-	case tok["opus"]:
-		return "claude-opus"
-	case tok["sonnet"]:
-		return "claude-sonnet"
-	case tok["haiku"]:
-		return "claude-haiku"
+	case tok["opus"] || strings.Contains(joined, "opus"):
+		line = "opus"
+	case tok["sonnet"] || strings.Contains(joined, "sonnet"):
+		line = "sonnet"
+	case tok["haiku"] || strings.Contains(joined, "haiku"):
+		line = "haiku"
 	default:
 		return ""
 	}
+	ver := parseModelVersion(joined)
+	if ver.found {
+		if ver.major == 4 && ver.hasMinor && (ver.minor == 5 || ver.minor == 6) {
+			return "claude-" + formatModelVersion(ver) + "-" + line
+		}
+		if ver.major >= 5 {
+			return "claude-" + line + "-" + formatModelVersion(ver)
+		}
+	}
+	return "claude-" + line
 }
 
 // InferClaudeCheckpoint returns a canonical checkpoint identifier for Claude models.
@@ -359,19 +354,7 @@ func claudeCapabilityAffinity(m lsclient.ModelInfo) int {
 			return int(sc)
 		}
 	}
-	score := 0
-	switch {
-	case containsAny(s, "5.5", "5-5"):
-		score += 80
-	case containsAny(s, "4.6", "4-6"):
-		score += 70
-	case containsAny(s, "4.5", "4-5"):
-		score += 60
-	case containsAny(s, "3.7", "3-7"):
-		score += 50
-	case containsAny(s, "3.5", "3-5"):
-		score += 40
-	}
+	score := modelVersionBonus(parseModelVersion(s))
 	switch {
 	case tok["opus"]:
 		score += 40
