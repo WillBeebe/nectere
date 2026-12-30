@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 	statebackend "github.com/WillBeebe/nectere/v2/internal/swarm/state/backend"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -528,7 +529,7 @@ func signAndRecordActiveSlotVerdict(
 	assessment string,
 	assessHash string,
 ) (*slotVerdictCommitOutput, error) {
-	record, err := signActiveSlotVerdict(ls, taskName, st, caller, witVault, witPub, witFamily, severity, score, dissent, assessment, assessHash)
+	record, err := signActiveSlotVerdict(ls, taskName, st, caller, witVault, witPub, witFamily, severity, score, dissent, assessment, assessHash, nil)
 	if err != nil || record == nil {
 		return nil, err
 	}
@@ -550,6 +551,7 @@ func signActiveSlotVerdict(
 	dissent bool,
 	assessment string,
 	assessHash string,
+	suppliedAtt *nex.ExecutionAttestation,
 ) (func() (*slotVerdictCommitOutput, error), error) {
 	if st == nil || len(st.SubjectCanonicalJSON) == 0 {
 		return nil, nil
@@ -558,13 +560,50 @@ func signActiveSlotVerdict(
 	if !ok {
 		return nil, nil
 	}
+	checkSlotCallerEligible := func() (uint64, string, error) {
+		if ls == nil {
+			return 0, "", errors.New("live swarm unavailable for review slot verdict")
+		}
+		ls.mu.RLock()
+		defer ls.mu.RUnlock()
+		if !ls.aggregate.Hydrated() {
+			return 0, "", errors.New("swarm not hydrated for review slot verdict")
+		}
+		rec := ls.aggregate.Task(taskName)
+		mem := ls.aggregate.Member(caller)
+		if rec == nil || mem == nil || mem.State == MemberStateKilled {
+			return 0, "", fmt.Errorf("reviewer @%s or task %q unavailable for slot verdict", caller, taskName)
+		}
+		if witPub.ID() != "" && (strings.TrimSpace(mem.PublicID) == "" || mem.PublicID != witPub.ID()) {
+			return 0, "", fmt.Errorf("reviewer @%s principal mismatch for slot verdict", caller)
+		}
+		if strings.TrimSpace(witFamily) != "" && strings.TrimSpace(mem.ModelFamily) != "" &&
+			normalizeNexModelFamily(witFamily) != normalizeNexModelFamily(mem.ModelFamily) {
+			return 0, "", fmt.Errorf("reviewer @%s model family provenance mismatch (%s != %s)", caller, witFamily, mem.ModelFamily)
+		}
+		dec, err := verifyReviewerEligibilityLocked(ls, mem, rec, suppliedAtt, strings.TrimSpace(modelguide.EligibilityPolicySHA()))
+		if err != nil {
+			return 0, "", err
+		}
+		return rec.Generation, dec.PolicySHA, nil
+	}
+	taskGen, expectedPolicySHA, err := checkSlotCallerEligible()
+	if err != nil {
+		return nil, err
+	}
 	sess, subj, err := ls.getOrRehydrateSlotSession(taskName, st)
 	if err != nil {
 		return nil, err
 	}
+	if taskGen > 0 && subj.WorkGeneration != taskGen {
+		return nil, fmt.Errorf("review slot subject generation mismatch (%d != %d)", subj.WorkGeneration, taskGen)
+	}
 	curTr, ok := sess.CurrentAssignment(slotRef.SlotID)
 	if !ok {
 		return nil, fmt.Errorf("review slot %q missing active assignment transition", slotRef.SlotID)
+	}
+	if curTr.PrincipalID != witPub.ID() || (st.SubjectDigest != "" && curTr.SubjectDigest != st.SubjectDigest) {
+		return nil, fmt.Errorf("review slot %q assignment transition provenance mismatch", slotRef.SlotID)
 	}
 	effSev := severity
 	if effSev == "" {
@@ -601,6 +640,11 @@ func signActiveSlotVerdict(
 		return nil, fmt.Errorf("sign P2A ReviewSlotVerdict(%s): %w", slotRef.SlotID, err)
 	}
 	return func() (*slotVerdictCommitOutput, error) {
+		if _, curPolicySHA, err := checkSlotCallerEligible(); err != nil {
+			return nil, err
+		} else if curPolicySHA != expectedPolicySHA || expectedPolicySHA == "" {
+			return nil, errors.New("review slot verdict policy digest changed before submit")
+		}
 		receipt, err := sess.SubmitVerdict(signedVerdict)
 		if err != nil {
 			return nil, fmt.Errorf("record P2A ReviewSlotVerdict(%s): %w", slotRef.SlotID, err)
@@ -667,11 +711,26 @@ func (m *Manager) handleLateFencedSlotVerdictLocked(
 		return nil, nil, true, errors.New("assessment is required for witness review")
 	}
 
+	if stDig := strings.TrimSpace(rec.ReviewSlotState.SubjectDigest); stDig != "" && histTr.SubjectDigest != "" && histTr.SubjectDigest != stDig {
+		return nil, nil, true, errors.New("late fenced verdict subject digest mismatch")
+	}
 	sess, subj, err := ls.getOrRehydrateSlotSession(rec.Name, rec.ReviewSlotState)
 	if err != nil {
 		return nil, nil, true, err
 	}
+	if rec.Generation > 0 && subj.WorkGeneration != rec.Generation {
+		return nil, nil, true, fmt.Errorf("late fenced verdict generation mismatch (%d != %d)", subj.WorkGeneration, rec.Generation)
+	}
 	callerMem := ls.aggregate.Member(caller)
+	if callerMem == nil {
+		return nil, nil, true, fmt.Errorf("late fenced witness @%s record missing", caller)
+	}
+	if witPub.ID() != "" && (strings.TrimSpace(callerMem.PublicID) == "" || callerMem.PublicID != witPub.ID()) {
+		return nil, nil, true, fmt.Errorf("late fenced witness @%s principal mismatch", caller)
+	}
+	if _, err := verifyReviewerEligibilityLocked(ls, callerMem, rec, req.Attestation, strings.TrimSpace(modelguide.EligibilityPolicySHA())); err != nil {
+		return nil, nil, true, err
+	}
 	witFamily := memberFamilyForMember(callerMem)
 	effSev := req.ReviewSeverity
 	if effSev == "" {
@@ -783,6 +842,8 @@ func (m *Manager) handleLateFencedSlotVerdictLocked(
 				actionPrompt: fmt.Sprintf("- Task %q placed on SAFETY HOLD due to late authenticated dissent by fenced witness @%s (%s epoch %d): %s -> adjudicate before settling.", rec.Name, caller, histTr.SlotID, histTr.NextEpoch, truncateText(cleanAssess, 200)),
 				urgent:       true,
 				commitment:   true,
+				taskName:     rec.Name,
+				generation:   rec.Generation,
 			})
 		}
 		m.recordReviewPortLateDissentLocked(ls, updated, histTr, caller, witPub.ID(), lateDig, cleanAssess, now)
@@ -819,6 +880,62 @@ func buildAndPersistReviewSlotSettlement(
 	if ls == nil || stores == nil || stores.Protocols == nil || rec == nil || rec.ReviewSlotState == nil {
 		return "", "", nil
 	}
+	if outcome == "accept" || taskOut == nex.TaskAccepted {
+		ls.mu.Lock()
+		eligErr := verifyTaskAcceptanceEligibilityLocked(ls, rec, strings.TrimSpace(modelguide.EligibilityPolicySHA()))
+		ls.mu.Unlock()
+		if eligErr != nil {
+			return "", "", eligErr
+		}
+	}
+	return buildAndPersistReviewSlotSettlementCore(ls, stores, artsStore, rec, taskOut, finH, outcome, disposition, reason)
+}
+
+func buildAndPersistReviewSlotSettlementLocked(
+	ls *liveSwarm,
+	stores *statebackend.NexumStores,
+	artsStore interface {
+		Put([]byte, string) (nex.ArtifactRef, error)
+	},
+	rec *TaskRecord,
+	taskOut nex.TaskOutcome,
+	finH uint64,
+	outcome string,
+	disposition string,
+	reason string,
+) (string, string, error) {
+	if ls == nil || stores == nil || stores.Protocols == nil || rec == nil || rec.ReviewSlotState == nil {
+		return "", "", nil
+	}
+	if outcome == "accept" || taskOut == nex.TaskAccepted {
+		if eligErr := verifyTaskAcceptanceEligibilityLocked(ls, rec, strings.TrimSpace(modelguide.EligibilityPolicySHA())); eligErr != nil {
+			return "", "", eligErr
+		}
+	}
+	return buildAndPersistReviewSlotSettlementCore(ls, stores, artsStore, rec, taskOut, finH, outcome, disposition, reason)
+}
+
+func buildAndPersistReviewSlotSettlementCore(
+	ls *liveSwarm,
+	stores *statebackend.NexumStores,
+	artsStore interface {
+		Put([]byte, string) (nex.ArtifactRef, error)
+	},
+	rec *TaskRecord,
+	taskOut nex.TaskOutcome,
+	finH uint64,
+	outcome string,
+	disposition string,
+	reason string,
+) (string, string, error) {
+	if outcome == "accept" || taskOut == nex.TaskAccepted {
+		if strings.TrimSpace(modelguide.EligibilityPolicySHA()) == "" {
+			return "", "", errors.New("eligibility policy digest missing for review slot settlement")
+		}
+		if rec.ReviewSlotState.SafetyHold {
+			return "", "", fmt.Errorf("cannot settle task %q as accept while safety hold is active", rec.Name)
+		}
+	}
 	if artsStore == nil {
 		artsStore = ls.artifacts
 	}
@@ -828,6 +945,15 @@ func buildAndPersistReviewSlotSettlement(
 	sess, subj, err := ls.getOrRehydrateSlotSession(rec.Name, rec.ReviewSlotState)
 	if err != nil {
 		return "", "", err
+	}
+	if rec.ReviewSlotState.SubjectDigest != "" {
+		subjDig, dErr := subj.Digest()
+		if dErr != nil || subjDig != rec.ReviewSlotState.SubjectDigest {
+			return "", "", fmt.Errorf("review slot settlement subject digest mismatch for %q", rec.Name)
+		}
+	}
+	if rec.Generation > 0 && subj.WorkGeneration != rec.Generation {
+		return "", "", fmt.Errorf("review slot settlement generation mismatch for %q (%d != %d)", rec.Name, subj.WorkGeneration, rec.Generation)
 	}
 	rawSpec, rawTranscript, _, rawSoD, err := stores.Protocols.ExportSignedBytes(rec.ProtocolID)
 	if err != nil {

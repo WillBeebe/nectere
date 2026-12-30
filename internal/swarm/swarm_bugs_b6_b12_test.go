@@ -42,7 +42,10 @@ func TestB6_V3CausalSoDRefreshesAfterVerifierFamilyCascade(t *testing.T) {
 	ls := f.live()
 	ls.mu.Lock()
 	mutateMemberForTest(ls, v1.Name, func(m *MemberRecord) {
+		m.ModelEnum = w1.ModelEnum
+		m.ModelLabel = w1.ModelLabel
 		m.ModelFamily = "google"
+		m.ProviderFamily = "google"
 		m.ModelRequested = "flash-next"
 		m.FallbackFrom3P = true
 		m.OriginalModel = "opus-low"

@@ -2,11 +2,14 @@ package swarm
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/WillBeebe/nectere/v2/internal/faritext"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 	swarmruntime "github.com/WillBeebe/nectere/v2/internal/swarm/runtime"
 )
@@ -23,12 +26,121 @@ func isActionableSystemHazardAction(action string) bool {
 	return err == nil && result.Actionable
 }
 
+type remoteChildGrantEnvelope struct {
+	Grant          *DelegationGrant          `json:"grant"`
+	ProtectedScope modelguide.ProtectedScope `json:"protected_scope"`
+	PolicySHA      string                    `json:"policy_sha256"`
+}
+
+// prepareRemoteChildDelegation verifies parent eligibility, protected scope, and
+// active PolicySHA before forwarding a signed DelegationGrant to a remote peer.
+// Wrapping under "grant" stays compatible with comlinkbridge's parseChildDispatchPayload
+// without mutating the signed DelegationGrant bytes.
+func (m *Manager) prepareRemoteChildDelegation(peer, parentSwarmID, parentTaskName string, grant DelegationGrant) (remoteChildGrantEnvelope, error) {
+	if m == nil {
+		return remoteChildGrantEnvelope{}, errors.New("swarm manager unavailable")
+	}
+	policySHA := modelguide.EligibilityPolicySHA()
+	if policySHA == "" || modelguide.Err() != nil || modelguide.Active() == nil {
+		return remoteChildGrantEnvelope{}, fmt.Errorf("remote child delegation blocked: %s (policy unavailable)", modelguide.OutcomeHoldUnresolvedFacts)
+	}
+	grantCopy := grant
+	if malformed, expired, _ := checkGrantExpiry(&grantCopy, m.nowForLineage().UTC()); malformed || expired {
+		return remoteChildGrantEnvelope{}, fmt.Errorf("remote child delegation blocked: delegation grant expiry invalid or expired")
+	}
+	parent, err := m.getLiveRaw(parentSwarmID)
+	if err != nil {
+		return remoteChildGrantEnvelope{}, err
+	}
+	m.refreshChildEligibilitySnapshot(parent)
+	if err := m.rlockHydrated(parent); err != nil {
+		return remoteChildGrantEnvelope{}, err
+	}
+	defer parent.mu.RUnlock()
+
+	var parentTask *TaskRecord
+	if tn := sanitizeName(parentTaskName); tn != "" {
+		parentTask = parent.aggregate.Task(tn)
+	}
+	opt := parent.eligibilityOptionsForTaskLocked(nil, parentTask)
+	parentScope := inheritedProtectedScope(opt.Lineage, opt.ParentScope)
+	if parentTask != nil {
+		parentScope = unionScopeWithoutReadOnly(parentScope, classifyTaskRecordScope(parentTask, false))
+	}
+	if len(grant.PathEnvelope) > 0 || strings.TrimSpace(parentTaskName) != "" {
+		parentScope = unionScopeWithoutReadOnly(parentScope, inheritedProtectedScope(&SwarmLineage{
+			DelegationGrant: &grantCopy,
+			ParentTaskName:  parentTaskName,
+		}, defaultClassifiedScope()))
+	}
+	if !parentScope.Classified || parentScope.MLUnknown {
+		return remoteChildGrantEnvelope{}, checkEligibility(unresolvedEligibilityDecision(parentScope, "parent scope unclassified or ml_unknown"), "delegation")
+	}
+	peer = strings.TrimSpace(peer)
+	if isProtectedScope(parentScope) && peer == "" {
+		return remoteChildGrantEnvelope{}, fmt.Errorf("remote child delegation blocked: %s (remote peer required for protected scope)", modelguide.OutcomeHoldUnattested)
+	}
+	if parentTask != nil && parentTask.Assignee != "" {
+		if am := parent.aggregate.Member(parentTask.Assignee); am != nil && am.State != MemberStateKilled {
+			dec := parent.eligibilityForTaskLocked(am, parentTask)
+			if !dec.Allowed || dec.PolicySHA != policySHA {
+				if !dec.Allowed {
+					return remoteChildGrantEnvelope{}, checkEligibility(dec, RoleWorker)
+				}
+				return remoteChildGrantEnvelope{}, errors.New("remote child delegation blocked: eligibility policy_sha256 mismatch")
+			}
+		}
+	}
+	if coord := parent.aggregate.Member(RoleCoordinator); coord != nil && coord.State != MemberStateKilled && isProtectedScope(parentScope) {
+		if strings.TrimSpace(coord.ModelEnum) != "" || strings.TrimSpace(coord.ModelLabel) != "" || isAnthropicMember(coord) {
+			dec := parent.eligibilityForTaskLocked(coord, parentTask)
+			if !dec.Allowed || dec.PolicySHA != policySHA {
+				if !dec.Allowed {
+					return remoteChildGrantEnvelope{}, checkEligibility(dec, RoleCoordinator)
+				}
+				return remoteChildGrantEnvelope{}, errors.New("remote child delegation blocked: eligibility policy_sha256 mismatch")
+			}
+		}
+	}
+	delOpt := opt
+	delOpt.ParentScope = parentScope
+	delOpt.Provenance = &modelguide.ProvenanceFacts{
+		Source: "swarm", Origin: "comlink_child_delegation",
+		Classified: parentScope.Classified, IdentityVerified: true,
+		BoundaryAvailable: true, Remote: true, PeerVerified: peer != "",
+	}
+	delOpt.Policy = &modelguide.PolicyFacts{
+		PolicySHA: policySHA, ExpectedPolicySHA: policySHA, ConstraintsOK: true,
+	}
+	if dec := evaluateEligibilityDecision(modelGuideWork(RolePlanner, "", true, parentTaskName), nil, nil, delOpt, "default"); !dec.Allowed {
+		return remoteChildGrantEnvelope{}, checkEligibility(dec, "delegation")
+	}
+	return remoteChildGrantEnvelope{
+		Grant:          &grantCopy,
+		ProtectedScope: cloneProtectedScope(parentScope),
+		PolicySHA:      policySHA,
+	}, nil
+}
+
 // Snapshots passed to the transport belong to this delivery. Every retry is
-// fenced by the live task generation and member enrollment.
+// fenced by the live task generation, member enrollment, model, and PolicySHA.
 func (m *Manager) dispatchRemote(ls *liveSwarm, task *TaskRecord, mem *MemberRecord, review bool, send func(context.Context) error) {
+	m.dispatchRemoteWithPolicySHA(ls, task, mem, review, modelguide.EligibilityPolicySHA(), send)
+}
+
+func (m *Manager) dispatchRemoteWithPolicySHA(ls *liveSwarm, task *TaskRecord, mem *MemberRecord, review bool, expectedPolicySHA string, send func(context.Context) error) {
+	if m == nil || ls == nil || task == nil || mem == nil || send == nil {
+		return
+	}
+	expectedModelSHA := claimModelSHA256(mem)
+	expectedModelEnum, expectedModelLabel, expectedModelRequested := mem.ModelEnum, mem.ModelLabel, mem.ModelRequested
 	m.deliveries.Go(func(ctx context.Context) {
 		validLocked := func() bool {
 			if !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive {
+				return false
+			}
+			curPolicySHA := modelguide.EligibilityPolicySHA()
+			if expectedPolicySHA == "" || curPolicySHA == "" || curPolicySHA != expectedPolicySHA || modelguide.Err() != nil || modelguide.Active() == nil {
 				return false
 			}
 			enrolled := ls.aggregate.Member(mem.Name)
@@ -37,14 +149,37 @@ func (m *Manager) dispatchRemote(ls *liveSwarm, task *TaskRecord, mem *MemberRec
 				!lifecycle.ObserveEnrollment(mem).Matches(enrolled) || enrolled.State == MemberStateKilled {
 				return false
 			}
-			if review {
-				return cur.Status == TaskStatusReported && cur.ReportHash == task.ReportHash &&
-					slices.Contains(cur.RequiredWitnesses, mem.Name) &&
-					!slices.ContainsFunc(cur.Reviews, func(r ReviewRecord) bool { return r.Witness == mem.Name })
+			if enrolled.Transport != TransportExec {
+				if claimModelSHA256(enrolled) != expectedModelSHA ||
+					enrolled.ModelEnum != expectedModelEnum ||
+					enrolled.ModelLabel != expectedModelLabel ||
+					enrolled.ModelRequested != expectedModelRequested {
+					return false
+				}
 			}
-			return cur.Status == TaskStatusActive && cur.Assignee == mem.Name
+			if review {
+				if cur.Status != TaskStatusReported || cur.ReportHash != task.ReportHash ||
+					!slices.Contains(cur.RequiredWitnesses, mem.Name) ||
+					slices.ContainsFunc(cur.Reviews, func(r ReviewRecord) bool { return r.Witness == mem.Name }) {
+					return false
+				}
+				dec := ls.reviewEligibilityLocked(enrolled, cur)
+				return dec.Allowed && dec.PolicySHA == curPolicySHA
+			}
+			if cur.Status != TaskStatusActive || cur.Assignee != mem.Name {
+				return false
+			}
+			if !cur.ModelGuide.Allowed && hasRecordedModelGuide(cur.ModelGuide) {
+				return false
+			}
+			if enrolled.Transport != TransportExec && cur.ClaimModelSHA256 != "" && cur.ClaimModelSHA256 != claimModelSHA256(enrolled) {
+				return false
+			}
+			dec := ls.eligibilityForTaskLocked(enrolled, cur)
+			return dec.Allowed && dec.PolicySHA == curPolicySHA
 		}
 		valid := func() bool {
+			m.refreshChildEligibilitySnapshot(ls)
 			ls.mu.RLock()
 			defer ls.mu.RUnlock()
 			return validLocked()
@@ -158,8 +293,8 @@ func (m *Manager) recordRemoteDispatchHazard(
 	}
 	ls.mu.Unlock()
 
-	if wake != nil && m.waker != nil {
-		m.waker.ScheduleEvent(*wake)
+	if wake != nil {
+		m.scheduleEligibleWake(*wake)
 	}
 	if !closing {
 		m.notifyChange(ls.swarmID, boardSeq)

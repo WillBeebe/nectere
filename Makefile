@@ -209,6 +209,14 @@ test-swarm-fast:
 		./internal/swarm/reviewpolicy ./internal/swarm/lifecycle ./internal/swarm/resources \
 		./internal/swarm/routing ./internal/swarm/lineage ./internal/swarm/views
 
+# Targeted wake/wait race check for iterating on WakeRouter, schedule/pre-send
+# guards, and MarkWait/liveness flows without inflating monolithic timeouts.
+# Keep the full internal/swarm timeout bounded by sharding (or using CI shards).
+.PHONY: test-swarm-wake
+test-swarm-wake:
+	GOCACHE=$(GOCACHE) GOWORK=off go test -mod=readonly -race -count=1 -timeout 5m ./internal/swarm/runtime
+	GOCACHE=$(GOCACHE) GOWORK=off go test -mod=readonly -race -count=1 -timeout 5m -run 'Wake|MarkWait' ./internal/swarm
+
 .PHONY: test-runtime
 test-runtime:
 	GOCACHE=$(GOCACHE) GOWORK=off go -C runtime vet -mod=readonly ./...

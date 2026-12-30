@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/WillBeebe/nectere/v2/internal/modelguide/policy"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 )
 
@@ -143,6 +144,9 @@ func (a *Aggregate) FinalizeMemberTeardown(lease *EnrollmentLease, now time.Time
 
 type MemberModelSwitch struct {
 	Expected                                           EnrollmentObservation
+	ModelGuide                                         *policy.Advice
+	PolicySHA, ExpectedPolicySHA                       string
+	EnforceEligibility                                 bool
 	Requested, Enum, Label, Family, CostTier, BucketID string
 	UpdateBucket, ExplicitPin                          bool
 	Now                                                time.Time
@@ -158,6 +162,9 @@ func (a *Aggregate) SwitchMemberModel(cmd MemberModelSwitch) (*model.MemberRecor
 	}
 	if cmd.Now.IsZero() {
 		return nil, fmt.Errorf("model switch requires timestamp")
+	}
+	if err := validateLifecycleEligibility(fmt.Sprintf("member @%s model switch", member.Name), cmd.EnforceEligibility, cmd.ExpectedPolicySHA, cmd.PolicySHA, cmd.ModelGuide); err != nil {
+		return nil, err
 	}
 	member.ModelRequested, member.ModelEnum, member.ModelLabel, member.ModelFamily = cmd.Requested, cmd.Enum, cmd.Label, cmd.Family
 	member.CostTier = cmd.CostTier
@@ -177,5 +184,28 @@ func (a *Aggregate) SwitchMemberModel(cmd MemberModelSwitch) (*model.MemberRecor
 		member.ExplicitModelPin = true
 	}
 	member.LastModelSwitchAt, member.LastActiveAt = cmd.Now, cmd.Now
+	return model.CloneMember(member), nil
+}
+
+// RestoreMemberModelSnapshot reverts only the model-routing fields of member
+// to snap when a tentative pre-commit model change is rejected.
+func (a *Aggregate) RestoreMemberModelSnapshot(expected EnrollmentObservation, snap *model.MemberRecord) (*model.MemberRecord, error) {
+	if snap == nil {
+		return nil, fmt.Errorf("restore member model requires snapshot")
+	}
+	member, err := a.requireEnrollment(expected)
+	if err != nil {
+		return nil, err
+	}
+	if member.State == model.MemberStateKilled {
+		return nil, fmt.Errorf("member @%s is killed", member.Name)
+	}
+	member.ModelRequested, member.ModelEnum, member.ModelLabel, member.ModelFamily = snap.ModelRequested, snap.ModelEnum, snap.ModelLabel, snap.ModelFamily
+	member.ProviderFamily, member.CostTier, member.BucketID = snap.ProviderFamily, snap.CostTier, snap.BucketID
+	member.FallbackFrom3P, member.OriginalModel, member.InitialModel = snap.FallbackFrom3P, snap.OriginalModel, snap.InitialModel
+	member.AnnealStep, member.AnnealedFrom, member.StepAnnealEligible = snap.AnnealStep, snap.AnnealedFrom, snap.StepAnnealEligible
+	member.HorizontalSwitches, member.TaperSwitches, member.EscalationRung = snap.HorizontalSwitches, snap.TaperSwitches, snap.EscalationRung
+	member.AnnealBlockedGen, member.ExplicitModelPin, member.AllowSpillover = snap.AnnealBlockedGen, snap.ExplicitModelPin, snap.AllowSpillover
+	member.LastModelSwitchAt, member.LastActiveAt = snap.LastModelSwitchAt, snap.LastActiveAt
 	return model.CloneMember(member), nil
 }

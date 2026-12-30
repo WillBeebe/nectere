@@ -10,6 +10,7 @@ import (
 	"time"
 
 	evnectere "github.com/WillBeebe/eventum/adapter/nectere"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/commitment"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
@@ -29,6 +30,9 @@ type settlementCheckpoint struct {
 	AutoReclaim      bool
 	ReclaimAssignee  string
 	ReclaimWitnesses []string
+	PolicySHA        string `json:"policy_sha256,omitempty"`
+	WorkerModelEnum  string `json:"worker_model_enum,omitempty"`
+	ClaimModelSHA256 string `json:"claim_model_sha256,omitempty"`
 }
 type savedSettlement struct {
 	Receipt               lifecycle.ResolveReceipt
@@ -105,6 +109,7 @@ func (m *Manager) reconcileSettlementOperationsOnStartup() error {
 		if !ls.active.Load() {
 			return fmt.Errorf("pending settlement %s belongs to inactive swarm", record.OperationID)
 		}
+		m.refreshChildEligibilitySnapshot(ls)
 		op := &taskJournal{journal: m.operationJournal, record: record}
 		stores, _, release, err := ls.residency.Acquire()
 		if err != nil {
@@ -131,15 +136,33 @@ func (m *Manager) recoverSettlementLocked(ls *liveSwarm, stores *statebackend.Ne
 	}
 	retain := func(err error) error { return ls.retainTaskJournalLocked(op, token, ErrSettlementOutcomeUnknown, err) }
 	task := ls.aggregate.Task(op.record.TaskName)
-	if task == nil || task.Generation != cp.Commit.Expected.Generation || task.ProtocolID != cp.Commit.ProtocolID || !cp.Actor.MatchesEnrollment(ls.aggregate.Member(cp.Actor.Name)) || !cp.Worker.MatchesEnrollment(ls.aggregate.Member(cp.Worker.Name)) {
+	workerMem := ls.aggregate.Member(cp.Worker.Name)
+	if task == nil || task.Generation != cp.Commit.Expected.Generation || task.ProtocolID != cp.Commit.ProtocolID || !cp.Actor.MatchesEnrollment(ls.aggregate.Member(cp.Actor.Name)) || !cp.Worker.MatchesEnrollment(workerMem) {
 		return retain(errors.New("settlement recovery task/member generation changed"))
 	}
 	if op.record.Phase == state.OperationQuarantined {
 		return retain(errors.New("settlement remains quarantined"))
 	}
+	// Gate acceptance on eligibility/PolicySHA/provenance; preserve #207 orphan-settlement
+	// boundary for non-accept outcomes (reject/breach/incomplete).
+	if cp.Commit.Outcome == "accept" {
+		if cid := strings.TrimSpace(cp.Commit.WorkerID); cid != "" && (workerMem == nil || strings.TrimSpace(workerMem.PublicID) != cid) {
+			return retain(errors.New("settlement recovery worker identity mismatch"))
+		}
+		if cp.ClaimModelSHA256 != "" && task.ClaimModelSHA256 != cp.ClaimModelSHA256 {
+			return retain(errors.New("settlement recovery claim model digest mismatch"))
+		}
+		if cp.WorkerModelEnum != "" && workerMem != nil && workerMem.ModelEnum != cp.WorkerModelEnum &&
+			!(task.ReportedAt != nil && !task.ReportedAt.IsZero() && workerMem.LastModelSwitchAt.After(*task.ReportedAt)) {
+			return retain(errors.New("settlement recovery worker model changed"))
+		}
+		if err := verifyTaskAcceptanceEligibilityLocked(ls, task, cp.PolicySHA); err != nil {
+			return retain(fmt.Errorf("settlement recovery acceptance eligibility denied: %w", err))
+		}
+	}
 	var workerComlinkPeer string
-	if wm := ls.aggregate.Member(cp.Worker.Name); wm != nil {
-		workerComlinkPeer = strings.TrimSpace(wm.ComlinkPeer)
+	if workerMem != nil {
+		workerComlinkPeer = strings.TrimSpace(workerMem.ComlinkPeer)
 	}
 	taskSnap := cloneTask(task)
 	observeHandoff := func(h nex.TaskHandoffV3, tID, resHash string) {
@@ -163,7 +186,7 @@ func (m *Manager) recoverSettlementLocked(ls *liveSwarm, stores *statebackend.Ne
 	}
 	if task.ReviewSlotState != nil && cp.Commit.Outcome != "incomplete" && !cp.Commit.CloseIncomplete &&
 		saved.SettlementDigest == "" && task.ReviewSlotState.SettlementDigest == "" {
-		settDig, settArtDig, settErr := buildAndPersistReviewSlotSettlement(
+		settDig, settArtDig, settErr := buildAndPersistReviewSlotSettlementLocked(
 			ls, stores, durableSettlementArtifacts{ls.artifacts}, task,
 			receipt.Result.Outcome, receipt.FinalizeHeight, cp.Commit.Outcome, cp.Commit.Disposition, cp.Commit.Reason,
 		)
@@ -191,7 +214,11 @@ func (m *Manager) recoverSettlementLocked(ls *liveSwarm, stores *statebackend.Ne
 			return retain(err)
 		}
 		task = result.Task
-		task, err = ls.aggregate.RecordReclaimIntent(task.Name, lifecycle.VersionOf(task), token, settlementPendingReclaim(cp, saved.ProjectedAt))
+		pendingReclaim := settlementPendingReclaim(cp, saved.ProjectedAt)
+		if pendingReclaim != nil && !isReclaimIntentEligibleLocked(ls, task, pendingReclaim, cp.PolicySHA) {
+			pendingReclaim = nil
+		}
+		task, err = ls.aggregate.RecordReclaimIntent(task.Name, lifecycle.VersionOf(task), token, pendingReclaim)
 		if err != nil {
 			return retain(err)
 		}
@@ -274,6 +301,10 @@ func (m *Manager) queueRecoveredReworkLocked(ls *liveSwarm, task *TaskRecord, to
 		return nil
 	}
 	pending := task.PendingReclaim
+	if !isReclaimIntentEligibleLocked(ls, task, pending, strings.TrimSpace(modelguide.EligibilityPolicySHA())) {
+		_, _ = ls.aggregate.RecordReclaimIntent(task.Name, lifecycle.VersionOf(task), token, nil)
+		return ls.persistDurableProjectionLocked()
+	}
 	updated, err := ls.aggregate.QueueTaskRework(task.Name, lifecycle.VersionOf(task), token, pending.Caller, pending.Assignee, pending.Witnesses, pending.Reason, pending.QueuedAt)
 	if err != nil {
 		return err
@@ -298,4 +329,34 @@ func (m *Manager) resumeJournaledReworkOnStartup() {
 		}
 	}
 	m.scheduleDrainWaitingPathsAndDispatch(ids)
+}
+
+func isReclaimIntentEligibleLocked(ls *liveSwarm, task *TaskRecord, pending *PendingReclaimSpec, recordedPolicySHA string) bool {
+	if ls == nil || task == nil || pending == nil {
+		return false
+	}
+	curSHA := strings.TrimSpace(modelguide.EligibilityPolicySHA())
+	if curSHA == "" {
+		return false
+	}
+	if recSHA := strings.TrimSpace(recordedPolicySHA); recSHA != "" && recSHA != curSHA {
+		return false
+	}
+	assignee := ls.aggregate.Member(pending.Assignee)
+	if assignee == nil || assignee.State == MemberStateKilled {
+		return false
+	}
+	if dec := applyRecordedPolicyCheck(ls.eligibilityForTaskLocked(assignee, task), recordedPolicySHA); !dec.Allowed {
+		return false
+	}
+	for _, wn := range pending.Witnesses {
+		wm := ls.aggregate.Member(wn)
+		if wm == nil || wm.State == MemberStateKilled {
+			return false
+		}
+		if dec := applyRecordedPolicyCheck(ls.reviewEligibilityLocked(wm, task), recordedPolicySHA); !dec.Allowed {
+			return false
+		}
+	}
+	return true
 }

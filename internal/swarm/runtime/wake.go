@@ -105,6 +105,7 @@ type WakeRequest struct {
 	FreshStatus  bool
 	Debounce     time.Duration
 	CancelRemote bool
+	Review       bool
 	TaskName     string
 	Generation   uint64
 	Dissenter    string
@@ -121,6 +122,11 @@ type wakeTarget struct {
 	actionPrompts  []string
 	latestSeq      uint64
 	deliveryKey    string
+	taskName       string
+	tasks          []WakeTaskIdentity
+	generation     uint64
+	review         bool
+	tasksOverflow  bool
 	commitment     bool
 	freshStatus    bool
 	urgent         bool
@@ -163,6 +169,7 @@ type WakeRouter struct {
 	swarmPrefix    func(swarmID, convID string) string
 	execWake       func(context.Context, *WakeObservation) (bool, error)
 	hostDelivery   func(context.Context, WakeObservation, lsclient.SendMessageParams) error
+	preSendGuard   func(context.Context, WakeObservation, lsclient.SendMessageParams) error
 	remoteCanceler RemoteTaskCanceler
 	cancelRemoteFn func(ctx context.Context, req RemoteTaskCancelRequest) error
 	closed         bool
@@ -562,7 +569,32 @@ func (w *WakeRouter) CancelStale(swarmID, memberName string, readSeq uint64) {
 	}
 }
 
-const maxWakeTargetReasons = 16
+const (
+	maxWakeTargetReasons = 16
+	maxWakeTargetTasks   = 64
+)
+
+func (t *wakeTarget) addTaskIdentity(ti WakeTaskIdentity) {
+	ti.TaskName = strings.TrimSpace(ti.TaskName)
+	if ti.TaskName == "" && !ti.Review {
+		return
+	}
+	if ti.TaskName != "" {
+		t.taskName = ti.TaskName
+		t.generation = ti.Generation
+	}
+	if ti.Review {
+		t.review = true
+	}
+	if slices.Contains(t.tasks, ti) {
+		return
+	}
+	if len(t.tasks) >= maxWakeTargetTasks {
+		t.tasksOverflow = true
+		return
+	}
+	t.tasks = append(t.tasks, ti)
+}
 
 // Stop cancels all pending wake timers and waits for any in-flight wake flushes to exit.
 func (w *WakeRouter) Stop() {
@@ -797,6 +829,12 @@ func (w *WakeRouter) ScheduleEvent(req WakeRequest) {
 		}
 		return
 	}
+	if req.CancelRemote {
+		// Non-synthetic conversation IDs are not routed to dispatchRemoteCancel here;
+		// validated non-synthetic Comlink cancellations are consumed by onExternalWake.
+		// Drop rather than enqueueing an ordinary local prompt or execWake delivery.
+		return
+	}
 	if w.ls == nil && !activeconv.IsExecConvID(convID) {
 		return
 	}
@@ -923,6 +961,7 @@ func (w *WakeRouter) ScheduleEvent(req WakeRequest) {
 			delay = rem
 		}
 	}
+	t.addTaskIdentity(WakeTaskIdentity{TaskName: req.TaskName, Generation: req.Generation, Review: req.Review})
 	if req.Reason != "" && len(t.reasons) < maxWakeTargetReasons && !slices.Contains(t.reasons, req.Reason) {
 		t.reasons = append(t.reasons, req.Reason)
 	}
@@ -943,6 +982,7 @@ func (w *WakeRouter) ScheduleEvent(req WakeRequest) {
 		cp := *t
 		cp.reasons = slices.Clone(t.reasons)
 		cp.actionPrompts = slices.Clone(t.actionPrompts)
+		cp.tasks = slices.Clone(t.tasks)
 		deferTarget = &cp
 		deferCb = w.onWakeDeferred
 		deferObs = w.observer
@@ -1191,6 +1231,19 @@ func (w *WakeRouter) requeueRetry(key string, target *wakeTarget, delay time.Dur
 		if existing.deliveryKey == "" && target.deliveryKey != "" {
 			existing.deliveryKey = target.deliveryKey
 		}
+		if target.tasksOverflow {
+			existing.tasksOverflow = true
+		}
+		prevTaskName, prevGen := existing.taskName, existing.generation
+		for _, ti := range target.tasks {
+			existing.addTaskIdentity(ti)
+		}
+		if len(target.tasks) == 0 && (target.taskName != "" || target.review) {
+			existing.addTaskIdentity(WakeTaskIdentity{TaskName: target.taskName, Generation: target.generation, Review: target.review})
+		}
+		if prevTaskName != "" {
+			existing.taskName, existing.generation = prevTaskName, prevGen
+		}
 		existing.commitment = existing.commitment || target.commitment
 		existing.urgent = existing.urgent || target.urgent
 		existing.urgentPeer = existing.urgentPeer || target.urgentPeer
@@ -1301,6 +1354,7 @@ func (w *WakeRouter) flush(key string) {
 	delete(w.flushReset, key)
 	observer := w.observer
 	hostDelivery := w.hostDelivery
+	preSendGuard := w.preSendGuard
 	execWake := w.execWake
 	onWake := w.onWake
 	onDeferred := w.onWakeDeferred
@@ -1339,6 +1393,23 @@ func (w *WakeRouter) flush(key string) {
 			return
 		}
 		o := target.observation(WakeDelivered, reasonSummary)
+		if preSendGuard != nil {
+			params := lsclient.SendMessageParams{
+				CascadeID: target.convID,
+				PlanModel: target.modelEnum,
+			}
+			if guardErr := preSendGuard(ctx, o, params); guardErr != nil {
+				w.wakeMetrics().ObserveDispatch(wakeOutcomeSendError)
+				log.Printf("[nectere/wake] pre_send_blocked swarm=%s member=%s seq=%d err=%v", target.swarmID, target.memberName, target.latestSeq, guardErr)
+				msg := fmt.Sprintf("wake blocked (%v): %s", guardErr, reasonSummary)
+				if observer != nil {
+					observer(target.observation(WakeDeferred, msg))
+				} else if onDeferred != nil {
+					onDeferred(target.swarmID, target.memberName, target.latestSeq, msg)
+				}
+				return
+			}
+		}
 		handled, err := execWake(ctx, &o)
 		if !handled {
 			return
@@ -1384,6 +1455,7 @@ func (w *WakeRouter) flush(key string) {
 				if target.retryCount < len(backoffs) {
 					delay := backoffs[target.retryCount]
 					retryTarget := *target
+					retryTarget.tasks = slices.Clone(target.tasks)
 					retryTarget.retryCount++
 					retryTarget.freshStatus = false
 					w.requeueRetry(key, &retryTarget, delay)
@@ -1391,6 +1463,7 @@ func (w *WakeRouter) flush(key string) {
 					m.ObserveDispatch(wakeOutcomeDeferredRetry)
 				} else if w.consumeInFlightFlushReset(key, target) {
 					retryTarget := *target
+					retryTarget.tasks = slices.Clone(target.tasks)
 					retryTarget.retryCount = 0
 					retryTarget.urgent = true
 					retryTarget.freshStatus = true
@@ -1445,8 +1518,22 @@ func (w *WakeRouter) flush(key string) {
 		ClientMessageID: msgID,
 	}
 	var err error
+	obs := target.observation(WakeDelivered, reasonSummary)
+	if preSendGuard != nil {
+		if guardErr := preSendGuard(ctx, obs, params); guardErr != nil {
+			m.ObserveDispatch(wakeOutcomeSendError)
+			log.Printf("[nectere/wake] pre_send_blocked swarm=%s member=%s seq=%d err=%v", target.swarmID, target.memberName, target.latestSeq, guardErr)
+			msg := fmt.Sprintf("wake blocked (%v): %s", guardErr, reasonSummary)
+			if observer != nil {
+				observer(target.observation(WakeDeferred, msg))
+			} else if onDeferred != nil {
+				onDeferred(target.swarmID, target.memberName, target.latestSeq, msg)
+			}
+			return
+		}
+	}
 	if hostDelivery != nil {
-		err = hostDelivery(ctx, target.observation(WakeDelivered, reasonSummary), params)
+		err = hostDelivery(ctx, obs, params)
 	} else {
 		err = w.ls.SendUserCascadeMessage(ctx, params)
 	}
@@ -1481,6 +1568,7 @@ func (w *WakeRouter) flush(key string) {
 			// watchdog retries suppressed until the next scheduled event.
 			if (strings.TrimSpace(target.deliveryKey) != "" || target.precondDelayed) && target.retryCount < len(backoffs) {
 				retryTarget := *target
+				retryTarget.tasks = slices.Clone(target.tasks)
 				retryTarget.retryCount++
 				retryTarget.precondDelayed = true
 				retryTarget.freshStatus = true
@@ -1499,12 +1587,14 @@ func (w *WakeRouter) flush(key string) {
 			if target.retryCount < len(backoffs) {
 				delay := backoffs[target.retryCount]
 				retryTarget := *target
+				retryTarget.tasks = slices.Clone(target.tasks)
 				retryTarget.retryCount++
 				retryTarget.freshStatus = false
 				w.requeueRetry(key, &retryTarget, delay)
 				m.ObserveRetry(wakeReasonSendError)
 			} else if w.consumeInFlightFlushReset(key, target) {
 				retryTarget := *target
+				retryTarget.tasks = slices.Clone(target.tasks)
 				retryTarget.retryCount = 0
 				retryTarget.urgent = true
 				retryTarget.freshStatus = true
@@ -1555,6 +1645,18 @@ func (w *WakeRouter) SetHostDelivery(send func(context.Context, WakeObservation,
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.hostDelivery = send
+}
+
+// SetPreSendGuard installs a callback evaluated immediately before hostDelivery
+// or SendUserCascadeMessage. Returning a non-nil error suppresses delivery
+// without retrying.
+func (w *WakeRouter) SetPreSendGuard(fn func(context.Context, WakeObservation, lsclient.SendMessageParams) error) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.preSendGuard = fn
 }
 
 func (w *WakeRouter) SetObserver(fn func(WakeObservation)) {

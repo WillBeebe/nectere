@@ -365,6 +365,10 @@ func buildRouteBucketTrace(bid string, bv *cascadeBucketView, allCtrl map[string
 // eligible candidates, rejected candidates, and native-unit bucket snapshots
 // from the live model catalog and quota controller state.
 func BuildRouteCandidatesAndBuckets(models []lsclient.ModelInfo, bc *BucketQuotaController, cong CongestionSnapshot, req CascadeRequest, guide *modelguide.Work, effectiveRankFloor int, isRework bool, curRank int, now time.Time) (eligible, rejected []RouteCandidateTrace, buckets []RouteBucketTrace) {
+	return BuildRouteCandidatesAndBucketsWithEligibility(models, bc, cong, req, guide, nil, nil, effectiveRankFloor, isRework, curRank, now)
+}
+
+func BuildRouteCandidatesAndBucketsWithEligibility(models []lsclient.ModelInfo, bc *BucketQuotaController, cong CongestionSnapshot, req CascadeRequest, guide *modelguide.Work, eligOpts *eligibilityOptions, task *TaskRecord, effectiveRankFloor int, isRework bool, curRank int, now time.Time) (eligible, rejected []RouteCandidateTrace, buckets []RouteBucketTrace) {
 	if now.IsZero() {
 		now = bc.now().UTC()
 	}
@@ -435,9 +439,50 @@ func BuildRouteCandidatesAndBuckets(models []lsclient.ModelInfo, bc *BucketQuota
 		entry, known := prof.lookupModelInfo(m)
 		var gDis, bvFrz, bv429, bvRes bool
 		var gReason string
-		if guide != nil {
-			if adv := modelGuideAdvice(*guide, m.ModelEnum, m.Label, alias); !adv.Allowed {
-				gDis, gReason = true, f5ClampUTF8(adv.Reason, 64)
+		if guide != nil || eligOpts != nil || task != nil {
+			var w modelguide.Work
+			if guide != nil {
+				w = *guide
+			} else if task != nil {
+				var hints []string
+				hints = append(hints, task.RequiredAgent, task.Name, task.Purpose)
+				if req.Role == RoleVerifier {
+					hints = append(hints, task.OwnedPaths...)
+				}
+				w = modelGuideWork(nonEmpty(req.Role, RoleWorker), nonEmpty(task.CostTier, req.CostTier), task.ReadOnly, hints...)
+			} else {
+				w = modelGuideWork(nonEmpty(req.Role, RoleWorker), req.CostTier, false)
+			}
+			var opt eligibilityOptions
+			if eligOpts != nil {
+				opt = *eligOpts
+			} else if task != nil {
+				opt = lookupCompatEligibilityOptions(nil, task)
+			}
+			if req.StrictPin {
+				opt.StrictPin = true
+			}
+			if opt.Capacity == nil {
+				opt.Capacity = &modelguide.CapacityFacts{Healthy: true, BudgetOK: true, Reserved: true}
+			}
+			modelFam := inferModelFamily(m.Label, m.ModelEnum, alias)
+			candMem := &MemberRecord{
+				Role:           req.Role,
+				ModelEnum:      m.ModelEnum,
+				ModelLabel:     m.Label,
+				ModelFamily:    modelFam,
+				ProviderFamily: modelFam,
+			}
+			if strings.TrimSpace(m.ModelEnum) == "" && strings.TrimSpace(alias) != "" {
+				candMem.ModelRequested = alias
+			}
+			dec := evaluateEligibilityDecision(w, candMem, task, opt, m.ModelEnum, m.Label, alias)
+			if !dec.Allowed {
+				reason := dec.Code
+				if dec.Code == modelguide.OutcomeDenyExistingPolicy && strings.TrimSpace(dec.Advice.Reason) != "" {
+					reason = dec.Advice.Reason
+				}
+				gDis, gReason = true, f5ClampUTF8(reason, 64)
 			}
 		}
 		if bv != nil {
@@ -453,16 +498,29 @@ func BuildRouteCandidatesAndBuckets(models []lsclient.ModelInfo, bc *BucketQuota
 		}
 	}
 	for start := 0; start < len(candIns); start += 256 {
-		if outs, err := telemetry.TryAppFilterRouteCandidates(candIns[start:min(len(candIns), start+256)]); err == nil {
-			for _, o := range outs {
-				c := cands[o.OrigIdx]
-				c.StrictFamilyBlocked, c.RankFloorBlocked, c.ReworkBlocked = o.StrictFamilyBlocked, o.RankFloorBlocked, o.ReworkBlocked
-				c.QualityEligible, c.RejectReason = o.QualityEligible, o.RejectReason
-				if c.QualityEligible {
-					eligible = append(eligible, c)
+		end := min(len(candIns), start+256)
+		outs, err := telemetry.TryAppFilterRouteCandidates(candIns[start:end])
+		if err != nil {
+			for _, in := range candIns[start:end] {
+				c := cands[in.OrigIdx]
+				c.QualityEligible = false
+				if in.GuideDisallowed && in.GuideReason != "" {
+					c.RejectReason = in.GuideReason
 				} else {
-					rejected = append(rejected, c)
+					c.RejectReason = modelguide.OutcomeHoldUnresolvedFacts
 				}
+				rejected = append(rejected, c)
+			}
+			continue
+		}
+		for _, o := range outs {
+			c := cands[o.OrigIdx]
+			c.StrictFamilyBlocked, c.RankFloorBlocked, c.ReworkBlocked = o.StrictFamilyBlocked, o.RankFloorBlocked, o.ReworkBlocked
+			c.QualityEligible, c.RejectReason = o.QualityEligible, o.RejectReason
+			if c.QualityEligible {
+				eligible = append(eligible, c)
+			} else {
+				rejected = append(rejected, c)
 			}
 		}
 	}
@@ -731,7 +789,11 @@ func routeQueueTaskInput(m *Manager, ls *liveSwarm, mem *MemberRecord, t *TaskRe
 	isWaitSt := t.Status == TaskStatusWaitingDeps || t.Status == TaskStatusWaitingGate || t.Status == TaskStatusWaitingHold || t.Status == TaskStatusBlocked
 	mm, roBlk, pfxMis, obBlk := true, false, false, false
 	if mem != nil && (unclaimedReady || (t.Status == TaskStatusUnclaimed && t.PlanRegistered && ls.taskDepsAndGatesReadyLocked(t))) {
-		mm = memberMatchesTaskRequirements(mem, t)
+		if ls != nil {
+			mm = memberMatchesTaskSpecialty(mem, t) && ls.eligibilityForTaskLocked(mem, t).Allowed
+		} else {
+			mm = memberMatchesTaskRequirements(mem, t)
+		}
 		roBlk = ls.isReadOnlyWorkerBlockedFromWritableTaskLocked(mem, t)
 		pfxMis = mem.TaskPrefix != "" && !strings.HasPrefix(t.Name, mem.TaskPrefix)
 		obBlk = m != nil && m.checkObligationLocked(ls, mem, t) != nil
@@ -817,13 +879,15 @@ type routeSnapTaskMeta struct {
 	models                                         []lsclient.ModelInfo
 	cascReq                                        CascadeRequest
 	work                                           *modelguide.Work
+	eligOpts                                       *eligibilityOptions
+	eligTask                                       *TaskRecord
 	now                                            time.Time
 	pOut                                           telemetry.F5RouteSnapPolicyOut
 }
 
 func (m *Manager) assembleRouteSnapshotLocked(ls *liveSwarm, mem *MemberRecord, entryPoint string, sm routeSnapTaskMeta) RouteDecisionSnapshot {
 	taperMode, annealMode, strictCF, startRouting := m.swarmTaperFlagsLocked(ls)
-	elig, rej, buckets := BuildRouteCandidatesAndBuckets(sm.models, m.bucketCtrl, sm.cascReq.Congestion, sm.cascReq, sm.work, int(sm.pOut.FloorRank), sm.isRework, sm.memRank, sm.now)
+	elig, rej, buckets := BuildRouteCandidatesAndBucketsWithEligibility(sm.models, m.bucketCtrl, sm.cascReq.Congestion, sm.cascReq, sm.work, sm.eligOpts, sm.eligTask, int(sm.pOut.FloorRank), sm.isRework, sm.memRank, sm.now)
 	snap := RouteDecisionSnapshot{
 		CreatedAt: sm.now, EligibleCandidates: elig, RejectedCandidates: rej, Buckets: buckets,
 		SwarmID: sm.swarmID, TaskName: sm.taskName, MemberName: mem.Name, EntryPoint: entryPoint, Role: sm.role,
@@ -913,6 +977,7 @@ func (m *Manager) captureClaimRouteSnapshotLocked(ls *liveSwarm, entryPoint stri
 		chosenBucket = m.bucketCtrl.BucketForModel(chosenModel, mem.ModelLabel)
 	}
 	work := modelGuideWork(RoleWorker, rec.CostTier, rec.ReadOnly, rec.RequiredAgent, rec.Name, rec.Purpose)
+	eligOpt := ls.eligibilityOptionsForTaskLocked(mem, rec)
 	cascReq := CascadeRequest{
 		Requested: nonEmpty(mem.ModelRequested, mem.ModelEnum), Role: mem.Role, QuotaClass: mem.QuotaClass,
 		CostTier: effectiveTier, DeclaredCostTier: rec.CostTier, CurrentEnum: mem.ModelEnum, CurrentLabel: mem.ModelLabel,
@@ -921,12 +986,15 @@ func (m *Manager) captureClaimRouteSnapshotLocked(ls *liveSwarm, entryPoint stri
 		RequireStrictCrossFamily: ls.aggregate.RequireStrictCrossFamily(), Buckets: m.bucketCtrl,
 		ModelProfile: driverModelProfile(m.ls), Congestion: m.CongestionSnapshot(), Now: now,
 	}
-	return m.assembleRouteSnapshotLocked(ls, mem, entryPoint, m.buildBaseRouteSnapMeta(
+	sm := m.buildBaseRouteSnapMeta(
 		ls, mem, rec.Name, rec.CostTier, effectiveTier, nonEmpty(prevModel, chosenModel), chosenModel, chosenBucket,
 		rec.RequiredAgent, rec.Generation, curRank, len(rec.OwnedPaths), countDistinctPathDirs(rec.OwnedPaths),
 		liveWorkers, rec.GraphDifficultyPrior, rec.ReadOnly, hardPinned, isRework, false, false, false,
 		m.recoveryModelsSnapshot(), cascReq, &work, now, pOut,
-	))
+	)
+	sm.eligOpts = &eligOpt
+	sm.eligTask = cloneTaskSnapshotForEligibility(rec)
+	return m.assembleRouteSnapshotLocked(ls, mem, entryPoint, sm)
 }
 
 func (m *Manager) captureSpawnRouteSnapshotLocked(ls *liveSwarm, req SpawnMemberRequest, mem *MemberRecord, guide spawnModelGuide, cascReq CascadeRequest, dec CascadeDecision, hasDec bool, models []lsclient.ModelInfo, declaredTier, effectiveTier string, readOnly, multiFileConc bool, workerWidth int, hardPinned bool) RouteDecisionSnapshot {
@@ -954,12 +1022,16 @@ func (m *Manager) captureSpawnRouteSnapshotLocked(ls *liveSwarm, req SpawnMember
 	}
 	cascReq.Congestion = m.CongestionSnapshot()
 	work := guide.work
-	return m.assembleRouteSnapshotLocked(ls, mem, RouteEntrySpawn, m.buildBaseRouteSnapMeta(
+	eligOpt := guide.withHints()
+	sm := m.buildBaseRouteSnapMeta(
 		ls, mem, taskName, declaredTier, nonEmpty(effectiveTier, mem.CostTier), strings.TrimSpace(req.Model),
 		cmp.Or(mem.ModelEnum, mem.ModelRequested, mem.ModelLabel), chosenBucket, reqAgent, taskGen, memRank,
 		ownedCount, distinctPk, workerWidth, ddpPrior, readOnly, hardPinned, false, sanitizeName(req.TaskName) == "",
 		false, false, models, cascReq, &work, now, pOut,
-	))
+	)
+	sm.eligOpts = &eligOpt
+	sm.eligTask = cloneTaskSnapshotForEligibility(guide.task)
+	return m.assembleRouteSnapshotLocked(ls, mem, RouteEntrySpawn, sm)
 }
 
 func (m *Manager) captureRecoveryRouteSnapshotLocked(ls *liveSwarm, mem *MemberRecord, taskName string, models []lsclient.ModelInfo, cascReq CascadeRequest, dec CascadeDecision, prevModel, curBid string, paceOn, balOn bool, expID, arm string) RouteDecisionSnapshot {
@@ -969,10 +1041,16 @@ func (m *Manager) captureRecoveryRouteSnapshotLocked(ls *liveSwarm, mem *MemberR
 	now := m.routeClock(cascReq.Now)
 	liveWorkers, _ := ls.aggregate.LiveRoleCounts(IsWorkerLikeRole)
 	var workPtr *modelguide.Work
+	var eligOptPtr *eligibilityOptions
 	taskName, declaredTier, reqAgent, readOnly, ownedCount, distinctPk, ddpPrior, taskGen, tRec := taskRouteSnapMetaLocked(ls, sanitizeName(taskName), "", false)
 	if tRec != nil {
 		w := modelGuideWork(RoleWorker, tRec.CostTier, tRec.ReadOnly, tRec.RequiredAgent, tRec.Name, tRec.Purpose)
 		workPtr = &w
+		eo := ls.eligibilityOptionsForTaskLocked(mem, tRec)
+		eligOptPtr = &eo
+	} else {
+		eo := ls.eligibilityOptionsForTaskLocked(mem, nil)
+		eligOptPtr = &eo
 	}
 	curRank := InferModelCostRank(mem.ModelLabel, mem.ModelEnum, mem.ModelRequested)
 	hardPinned := mem.ExplicitModelPin && !mem.AllowSpillover
@@ -986,10 +1064,13 @@ func (m *Manager) captureRecoveryRouteSnapshotLocked(ls *liveSwarm, mem *MemberR
 		Phase2E1Reason: f5ClampUTF8(placement.Phase2E1RankFloorReason, 64),
 		CurExpId:       f5ClampUTF8(expID, 128), CurArm: f5ClampUTF8(arm, 64), CurFlagRead: true,
 	})
-	return m.assembleRouteSnapshotLocked(ls, mem, RouteEntryRecovery, m.buildBaseRouteSnapMeta(
+	sm := m.buildBaseRouteSnapMeta(
 		ls, mem, taskName, declaredTier, nonEmpty(cascReq.CostTier, mem.CostTier), prevModel,
 		cmp.Or(dec.Resolved.Enum, dec.Alias, prevModel), nonEmpty(dec.BucketID, curBid), reqAgent, taskGen,
 		curRank, ownedCount, distinctPk, liveWorkers, ddpPrior, readOnly, hardPinned, isRework, false,
 		paceOn, balOn, models, cascReq, workPtr, now, pOut,
-	))
+	)
+	sm.eligOpts = eligOptPtr
+	sm.eligTask = cloneTaskSnapshotForEligibility(tRec)
+	return m.assembleRouteSnapshotLocked(ls, mem, RouteEntryRecovery, sm)
 }

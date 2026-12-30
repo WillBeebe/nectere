@@ -268,6 +268,34 @@ func (wb *workspaceBus) upsertSoloSessionLocked(r *workspaceRoom, wsKey, convID,
 	return s
 }
 
+// HasActiveSoloSession reports whether wsKey holds a non-expired solo session
+// for a non-synthetic local convID whose SessionID matches expectedSessionID.
+func (c *Coordinator) HasActiveSoloSession(wsKey, convID, expectedSessionID string, now time.Time) bool {
+	if c == nil || c.wsBus == nil {
+		return false
+	}
+	cleanWS := strings.TrimSpace(wsKey)
+	cleanConv := strings.TrimSpace(convID)
+	cleanSess := strings.TrimSpace(expectedSessionID)
+	if cleanWS == "" || cleanConv == "" || cleanSess == "" || activeconv.IsSyntheticConvID(cleanConv) {
+		return false
+	}
+	if now.IsZero() {
+		now = c.wsBus.now()
+	}
+	c.wsBus.mu.Lock()
+	defer c.wsBus.mu.Unlock()
+	r := c.wsBus.rooms[cleanWS]
+	if r == nil {
+		return false
+	}
+	s := r.solos[cleanConv]
+	if s == nil || isExpiredAt(s.ExpiresAt, now) {
+		return false
+	}
+	return strings.TrimSpace(s.SessionID) != "" && s.SessionID == cleanSess
+}
+
 func (m *Coordinator) WorkspaceJoin(req WorkspaceJoinRequest) (*WorkspaceSoloSession, error) {
 	convID, wsKey, err := m.requireBusAndWSKey(req.WSKey, req.WorkspaceURIs, req.CallerConvID, "join")
 	if err != nil {

@@ -387,6 +387,7 @@ func (m *Manager) checkStrandedSwarms(ctx context.Context, now time.Time) {
 		if !ls.active.Load() {
 			continue
 		}
+		m.refreshChildEligibilitySnapshot(ls)
 		anyOtherWorking := activeWorkingCount > 0
 		if lv := ls.lightView.Load(); lv != nil && (lv.Summary.ActiveTasks > 0 || lv.Summary.OpenAccords > 0) {
 			anyOtherWorking = activeWorkingCount > 1
@@ -401,7 +402,7 @@ func (m *Manager) checkStrandedSwarms(ctx context.Context, now time.Time) {
 			candidates[cand.swarmID] = cand
 		}
 	}
-	for _, wk := range recoverWorkerWakes {
+	for _, wk := range m.filterEligibleWakeRequests(nil, recoverWorkerWakes) {
 		m.waker.ScheduleEvent(wk)
 	}
 
@@ -548,7 +549,7 @@ func (m *Manager) handleStrandedRecovery(ctx context.Context, item dueStrandedSw
 		m.runPostUnlockEffects(eff)
 		m.scheduleActiveConvsSync()
 		if m.waker != nil {
-			for _, wk := range mechWakes {
+			for _, wk := range m.filterEligibleWakeRequests(ls, mechWakes) {
 				m.waker.ScheduleEvent(wk)
 			}
 		}
@@ -619,25 +620,27 @@ func (m *Manager) handleStrandedRecovery(ctx context.Context, item dueStrandedSw
 	})
 
 	if m.waker != nil {
-		nextStep := fmt.Sprintf("Inspect via `nex_swarm_status(swarm_id=%q)` and resolve, reclaim/supersede, or close via `nex_worker_manage(action=\"finish\", status=\"completed\"|\"cancelled\", kill_members=true)`.", cur.swarmID)
-		if cur.kind == "all_terminal" {
-			nextStep = fmt.Sprintf("SWARM COMPLETE: inspect outputs and close via `nex_worker_manage(action=\"finish\", status=\"completed\"|\"cancelled\", kill_members=true, swarm_id=%q)`.", cur.swarmID)
-		} else if cur.kind == "rejected_only" {
-			nextStep = fmt.Sprintf("Revise/reclaim via `nex_task_mutate(action=\"update\")` + `nex_task_claim`, supersede/cancel via `nex_task_resolve(outcome=\"supersede\"|\"cancel\")`, or close via `nex_worker_manage(action=\"finish\", status=\"completed\"|\"cancelled\", kill_members=true, swarm_id=%q)`.", cur.swarmID)
+		if freshCoordModel, ok := m.verifyWakeTargetEligibility(cur.swarmID, RoleCoordinator, cur.coordConvID, "", nil, nil); ok {
+			nextStep := fmt.Sprintf("Inspect via `nex_swarm_status(swarm_id=%q)` and resolve, reclaim/supersede, or close via `nex_worker_manage(action=\"finish\", status=\"completed\"|\"cancelled\", kill_members=true)`.", cur.swarmID)
+			if cur.kind == "all_terminal" {
+				nextStep = fmt.Sprintf("SWARM COMPLETE: inspect outputs and close via `nex_worker_manage(action=\"finish\", status=\"completed\"|\"cancelled\", kill_members=true, swarm_id=%q)`.", cur.swarmID)
+			} else if cur.kind == "rejected_only" {
+				nextStep = fmt.Sprintf("Revise/reclaim via `nex_task_mutate(action=\"update\")` + `nex_task_claim`, supersede/cancel via `nex_task_resolve(outcome=\"supersede\"|\"cancel\")`, or close via `nex_worker_manage(action=\"finish\", status=\"completed\"|\"cancelled\", kill_members=true, swarm_id=%q)`.", cur.swarmID)
+			}
+			prompt := fmt.Sprintf("- [SWARM STALLED REMINDER #%d] 0 running members for %s: %s. %s (%s.)",
+				item.attempt, elapsed, cur.summary, nextStep, deadlineNote)
+			m.waker.ScheduleEvent(wakeRequest{
+				swarmID:      cur.swarmID,
+				memberName:   RoleCoordinator,
+				convID:       cur.coordConvID,
+				modelEnum:    freshCoordModel,
+				seq:          boardSeq,
+				reason:       fmt.Sprintf("swarm stalled reminder #%d (%s)", item.attempt, cur.kind),
+				actionPrompt: prompt,
+				urgent:       true,
+				commitment:   true,
+			})
 		}
-		prompt := fmt.Sprintf("- [SWARM STALLED REMINDER #%d] 0 running members for %s: %s. %s (%s.)",
-			item.attempt, elapsed, cur.summary, nextStep, deadlineNote)
-		m.waker.ScheduleEvent(wakeRequest{
-			swarmID:      cur.swarmID,
-			memberName:   RoleCoordinator,
-			convID:       cur.coordConvID,
-			modelEnum:    cur.coordModel,
-			seq:          boardSeq,
-			reason:       fmt.Sprintf("swarm stalled reminder #%d (%s)", item.attempt, cur.kind),
-			actionPrompt: prompt,
-			urgent:       true,
-			commitment:   true,
-		})
 	}
 
 	m.stranded.mu.Lock()
@@ -678,7 +681,7 @@ func (m *Manager) handleStrandedCancel(ctx context.Context, item dueStrandedSwar
 		m.runPostUnlockEffects(eff)
 		m.scheduleActiveConvsSync()
 		if m.waker != nil {
-			for _, wk := range mechWakes {
+			for _, wk := range m.filterEligibleWakeRequests(ls, mechWakes) {
 				m.waker.ScheduleEvent(wk)
 			}
 		}
@@ -780,7 +783,7 @@ func (m *Manager) collectMissedWorkerWakesLocked(ls *liveSwarm) []wakeRequest {
 		if mem == nil || mem.Name == RoleCoordinator || mem.State == MemberStateKilled || isRemoteSwarmMember(mem) || mem.ConversationID == "" {
 			continue
 		}
-		if memberHasPendingWake(mem) && !m.waker.Pending(sid, mem.Name) {
+		if memberHasPendingWake(mem) && !m.waker.Pending(sid, mem.Name) && ls.memberCursorGuardLocked(mem, "", mem.Role == RoleVerifier).Allowed {
 			wakes = append(wakes, m.buildRecoveredPendingWakeLocked(ls, mem))
 		}
 	}
@@ -804,10 +807,12 @@ func (m *Manager) FlushPendingMemberWake(convID string) bool {
 		return false
 	}
 	var wk *wakeRequest
+	m.refreshChildEligibilitySnapshot(ls)
 	ls.mu.RLock()
 	if ls.active.Load() && ls.aggregate.Hydrated() && ls.aggregate.Status() == SwarmStatusActive && !ls.aggregate.Paused() {
 		for _, mem := range ls.aggregate.Members() {
-			if mem != nil && mem.ConversationID == convID && mem.State != MemberStateKilled && !isRemoteSwarmMember(mem) && memberHasPendingWake(mem) {
+			if mem != nil && mem.ConversationID == convID && mem.State != MemberStateKilled && !isRemoteSwarmMember(mem) && memberHasPendingWake(mem) &&
+				ls.memberCursorGuardLocked(mem, "", mem.Role == RoleVerifier).Allowed {
 				req := m.buildRecoveredPendingWakeLocked(ls, mem)
 				wk = &req
 				break
@@ -818,6 +823,11 @@ func (m *Manager) FlushPendingMemberWake(convID string) bool {
 	if wk == nil {
 		return false
 	}
+	freshModel, ok := m.verifyWakeTargetEligibility(wk.swarmID, wk.memberName, wk.convID, "", nil, nil)
+	if !ok {
+		return false
+	}
+	wk.modelEnum = freshModel
 	if m.waker.FlushDeferredForMember(wk.swarmID, wk.memberName) {
 		return true
 	}

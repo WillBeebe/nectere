@@ -141,8 +141,8 @@ func soakSLO1Tree(t *testing.T, env *soakEnv) *soakSLO1State {
 	}
 
 	ctrl := w2SpawnMixed(t, env.ctx, mgr, rootID, rootCoordConv, []swarm.SpawnMemberRequest{
-		{Name: "v-root-1", Role: swarm.RoleVerifier, StartParked: true, Brief: "Root witness 1"},
-		{Name: "v-root-2", Role: swarm.RoleVerifier, StartParked: true, Brief: "Root witness 2"},
+		{Name: "v-root-1", Role: swarm.RoleVerifier, Model: "pro-next", StartParked: true, Brief: "Root witness 1"},
+		{Name: "v-root-2", Role: swarm.RoleVerifier, Model: "pro-next", StartParked: true, Brief: "Root witness 2"},
 		{Name: "b-root", Role: swarm.RoleBroker, Brief: "Root chargeledger broker"},
 		{Name: "op-root", Role: swarm.RoleOperator, Brief: "Root operator"},
 	})

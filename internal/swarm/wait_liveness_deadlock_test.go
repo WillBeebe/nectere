@@ -117,7 +117,7 @@ func TestMarkWaitMulti_FlushesDeferredWakeAfterPrevReadSeqAndPreservesCursor(t *
 		swarmID:     s0.id,
 		memberName:  "w1",
 		convID:      w1.ConversationID,
-		modelEnum:   w1.ModelEnum,
+		modelEnum:   s0.state().Members["w1"].ModelEnum,
 		seq:         entry.Seq,
 		reason:      "parent deferred commitment",
 		commitment:  true,
@@ -394,4 +394,3 @@ func TestClaimTask_EnforcesSingleActiveLeaseUnlessAllowMultiLease(t *testing.T) 
 	wg.Wait()
 	wantEq(t, okCount.Load(), int32(1), "strictly 1 concurrent claim may succeed for w-5")
 }
-

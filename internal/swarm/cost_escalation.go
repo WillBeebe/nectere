@@ -28,10 +28,18 @@ type VerticalEscalationRequest struct {
 	Models                   []lsclient.ModelInfo
 	Buckets                  *BucketQuotaController
 	Congestion               CongestionSnapshot
+	GuideAllowed             func(enum, label, alias string) bool
+	ModelsExplicit           bool
 }
 
 // SelectNextVerticalRung picks the next healthy higher-capability model rung.
 func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, family, note string, fallbackFrom3P, ok bool) {
+	if req.ModelsExplicit && len(req.Models) == 0 {
+		return "", "", "", "", "", false, false
+	}
+	if req.GuideAllowed != nil && len(req.Models) > 0 {
+		req.Models = applyGuideFilterToModels(req.Models, req.GuideAllowed)
+	}
 	effProfile := nonEmpty(strings.TrimSpace(req.ModelProfile), bucketsModelProfile(req.Buckets))
 	if req.ModelProfile == "" && effProfile != "" {
 		req.ModelProfile = effProfile
@@ -89,13 +97,18 @@ func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, 
 	}
 	isAvailable := func(en string, overflowOnly bool) (lsclient.ModelInfo, bool) {
 		if !hasCatalog {
-			if e, found := prof.lookup(en); found {
+			if req.ModelsExplicit {
+				return lsclient.ModelInfo{}, false
+			}
+			if e, found := prof.lookup(en); found && guidePermits(req.GuideAllowed, e.enum, e.label, e.alias) {
 				return lsclient.ModelInfo{ModelEnum: e.enum, Label: e.label}, true
 			}
 			return lsclient.ModelInfo{}, false
 		}
 		m, found := eval.modelByEnum(en)
-		return m, found && eval.isModelAvailableForQuotaClass(m, req.QuotaClass, req.Role, eval.hardFloorForModel(m), false, overflowOnly)
+		return m, found &&
+			guidePermits(req.GuideAllowed, m.ModelEnum, m.Label, prof.canonicalAliasForModel(m)) &&
+			eval.isModelAvailableForQuotaClass(m, req.QuotaClass, req.Role, eval.hardFloorForModel(m), false, overflowOnly)
 	}
 	isHealthy := func(m lsclient.ModelInfo) bool { return !req.Congestion.IsDegraded(m.ModelEnum, m.Label) }
 	pickGoogle := func(enums []string, wantHealthy bool) (lsclient.ModelInfo, string, bool) {
@@ -122,13 +135,13 @@ func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, 
 		if req.JumpToCeiling {
 			targetRank = maxRank
 		}
-		if res, fbAlias, found := GoogleFallbackFor3P(targetRank, req.AvoidCheckpoints, req.Models, req.Buckets, req.Congestion); found {
+		if res, fbAlias, found := googleFallbackFor3PWithGuide(targetRank, req.AvoidCheckpoints, req.Models, req.ModelsExplicit, req.Buckets, req.Congestion, req.GuideAllowed); found {
 			if prof.inferCostRank(res.Label, res.Enum, fbAlias) <= maxRank {
 				return fbAlias, res.Enum, res.Label, "google", fmt.Sprintf("3P exhausted during %s -> equivalent-rank Google fallback %s (%s)", phase, res.Label, fbAlias), true, true
 			}
 		}
 		if req.JumpToCeiling && targetRank != min(curRank, maxRank) {
-			if res, fbAlias, found := GoogleFallbackFor3P(min(curRank, maxRank), req.AvoidCheckpoints, req.Models, req.Buckets, req.Congestion); found && prof.inferCostRank(res.Label, res.Enum, fbAlias) <= maxRank {
+			if res, fbAlias, found := googleFallbackFor3PWithGuide(min(curRank, maxRank), req.AvoidCheckpoints, req.Models, req.ModelsExplicit, req.Buckets, req.Congestion, req.GuideAllowed); found && prof.inferCostRank(res.Label, res.Enum, fbAlias) <= maxRank {
 				return fbAlias, res.Enum, res.Label, "google", fmt.Sprintf("3P exhausted during %s -> equivalent-rank Google fallback %s (%s)", phase, res.Label, fbAlias), true, true
 			}
 		}
@@ -157,7 +170,7 @@ func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, 
 				}
 				m, avail := isAvailable(nEnum, !usesReserve && placement.Is3PQuotaFamily(nFam))
 				if !avail {
-					if hasCatalog || known {
+					if hasCatalog || known || req.ModelsExplicit || !guidePermits(req.GuideAllowed, nEnum, nLabel, rung) {
 						continue
 					}
 					m = lsclient.ModelInfo{ModelEnum: nEnum, Label: nLabel}
@@ -186,7 +199,7 @@ func SelectNextVerticalRung(req VerticalEscalationRequest) (alias, enum, label, 
 			}
 			m, avail := isAvailable(nEnum, !usesReserve && placement.Is3PQuotaFamily(nFam))
 			if !avail {
-				if hasCatalog || known {
+				if hasCatalog || known || req.ModelsExplicit || !guidePermits(req.GuideAllowed, nEnum, nLabel, rung) {
 					continue
 				}
 				m = lsclient.ModelInfo{ModelEnum: nEnum, Label: nLabel}
@@ -477,7 +490,7 @@ func selectBestFlashTrustPair(eval *cascadeEvalContext, req CascadeRequest, pair
 	bestAlias, bestScore, found := "", -1e9, false
 	for _, r := range pair {
 		m, ok := eval.modelByEnum(r.enum)
-		if !ok || m.Disabled || req.Congestion.IsDegraded(m.ModelEnum, m.Label) {
+		if !ok || m.Disabled || !guidePermits(req.GuideAllowed, m.ModelEnum, m.Label, r.alias) || req.Congestion.IsDegraded(m.ModelEnum, m.Label) {
 			continue
 		}
 		candFloor, candSoft := eval.hardFloorForModel(m), requireAboveSoft
@@ -520,6 +533,8 @@ type AnnealingRequest struct {
 	Models         []lsclient.ModelInfo
 	Buckets        *BucketQuotaController
 	Congestion     CongestionSnapshot
+	GuideAllowed   func(enum, label, alias string) bool
+	ModelsExplicit bool
 }
 
 // SelectNextAnnealRung picks the next downward model rung along the Google
@@ -532,8 +547,14 @@ func SelectNextAnnealRung(req AnnealingRequest) (alias, enum, label, family, not
 		return "", "", "", "", "", false
 	}
 	models := req.Models
-	if len(models) == 0 && req.Buckets != nil {
+	if req.ModelsExplicit && len(models) == 0 {
+		return "", "", "", "", "", false
+	}
+	if !req.ModelsExplicit && len(models) == 0 && req.Buckets != nil {
 		models = req.Buckets.ModelsSnapshot()
+	}
+	if req.GuideAllowed != nil && len(models) > 0 {
+		models = applyGuideFilterToModels(models, req.GuideAllowed)
 	}
 	effProfile := nonEmpty(strings.TrimSpace(req.ModelProfile), bucketsModelProfile(req.Buckets))
 	if req.ModelProfile == "" && effProfile != "" {
@@ -574,7 +595,7 @@ func SelectNextAnnealRung(req AnnealingRequest) (alias, enum, label, family, not
 	if curRank <= 1 {
 		return "", "", "", "", "", false
 	}
-	cascReq := CascadeRequest{Role: req.Role, QuotaClass: req.QuotaClass, WarmLease: req.WarmLease, EstCtxTokens: req.EstCtxTokens, Buckets: req.Buckets, ModelProfile: effProfile, Congestion: req.Congestion, Now: eval.now}
+	cascReq := CascadeRequest{Role: req.Role, QuotaClass: req.QuotaClass, WarmLease: req.WarmLease, EstCtxTokens: req.EstCtxTokens, Buckets: req.Buckets, ModelProfile: effProfile, Congestion: req.Congestion, Now: eval.now, GuideAllowed: req.GuideAllowed, ModelsExplicit: req.ModelsExplicit || len(models) > 0}
 	curDisplay := nonEmpty(nonEmpty(curLabel, curEnum), nonEmpty(req.InitialModel, "current"))
 	retModel := func(m lsclient.ModelInfo, al, fam, msg string) (string, string, string, string, string, bool) {
 		if fam == "" {
@@ -687,7 +708,7 @@ func buildGoogleAnnealCandidates(
 			continue
 		}
 		enrolled := prof.autoEnrollModelWithCatalog(m, eval.models)
-		if !strings.EqualFold(enrolled.family, "google") {
+		if !strings.EqualFold(enrolled.family, "google") || !guidePermits(req.GuideAllowed, enum, m.Label, enrolled.alias) {
 			continue
 		}
 		rank := enrolled.rank
@@ -766,6 +787,9 @@ func selectOfflineGoogleAnnealRung(
 	curRank int,
 	curIsFlashTrust, curIsWTURank2, allowReadOnlyOrTrivial bool,
 ) (alias, enum, label, family, note string, ok bool) {
+	if req.ModelsExplicit {
+		return "", "", "", "", "", false
+	}
 	var pool []lsclient.ModelInfo
 	var aliases []string
 	var cands []placement.ModelCandidate
@@ -777,7 +801,7 @@ func selectOfflineGoogleAnnealRung(
 				continue
 			}
 			e, known := prof.lookup(r.enum)
-			if !known || !strings.EqualFold(e.family, "google") || e.rank <= 0 {
+			if !known || !strings.EqualFold(e.family, "google") || e.rank <= 0 || !guidePermits(req.GuideAllowed, e.enum, e.label, nonEmpty(r.alias, e.alias)) {
 				continue
 			}
 			seen[u] = true
@@ -810,7 +834,7 @@ func selectOfflineGoogleAnnealRung(
 	allowLite := req.AllowLiteFloor && (!req.WarmLease || allowReadOnlyOrTrivial)
 	if allowReadOnlyOrTrivial || allowLite {
 		liteEnum, liteLabel, liteAlias := prof.defaultLiteSpec()
-		if liteEnum != "" && !strings.EqualFold(liteEnum, curEnum) {
+		if liteEnum != "" && !strings.EqualFold(liteEnum, curEnum) && guidePermits(req.GuideAllowed, liteEnum, liteLabel, liteAlias) {
 			idx := len(pool)
 			pool = append(pool, lsclient.ModelInfo{ModelEnum: liteEnum, Label: liteLabel})
 			aliases = append(aliases, liteAlias)

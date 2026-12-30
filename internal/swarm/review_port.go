@@ -16,6 +16,7 @@ import (
 
 	evnectere "github.com/WillBeebe/eventum/adapter/nectere"
 	"github.com/WillBeebe/eventum/contract"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -47,6 +48,8 @@ type durableRepairReceipt struct {
 	WakeSeq         uint64                            `json:"wake_seq,omitempty"`
 	WakeReason      string                            `json:"wake_reason,omitempty"`
 	WakePrompt      string                            `json:"wake_prompt,omitempty"`
+	PolicySHA       string                            `json:"policy_sha256,omitempty"`
+	WakeModelSHA    string                            `json:"wake_model_sha256,omitempty"`
 	RecordedAt      time.Time                         `json:"recorded_at"`
 }
 
@@ -417,7 +420,13 @@ func (s *reviewPortStore) deliverPendingWakeOnce(effectKey string) (bool, error)
 			return false, err
 		}
 	}
-	s.mgr.deliverReviewSlotRepairWake(&cp)
+	if ok, blocked := s.mgr.deliverReviewSlotRepairWake(&cp); blocked || !ok {
+		if blocked {
+			log.Printf("[swarm] blocked pending review slot repair wake %s for @%s on %s/%s due to eligibility/policy check", cp.EffectKey, cp.WakeMember, cp.SwarmID, cp.TaskName)
+			return false, nil
+		}
+		return false, nil
+	}
 
 	s.mu.Lock()
 	delivered := false
@@ -460,44 +469,93 @@ func (m *Manager) ReconcilePendingReviewSlotWakes() int {
 	return delivered
 }
 
-func (m *Manager) deliverReviewSlotRepairWake(rc *durableRepairReceipt) {
+func (m *Manager) deliverReviewSlotRepairWake(rc *durableRepairReceipt) (delivered, blocked bool) {
 	if m == nil || rc == nil || rc.WakeMember == "" {
-		return
+		return false, false
 	}
-	if ls, err := m.getLive(rc.SwarmID); err == nil {
-		ls.mu.RLock()
-		mem := ls.aggregate.Member(rc.WakeMember)
-		rec := ls.aggregate.Task(rc.TaskName)
-		if mem != nil && mem.State != MemberStateKilled && mem.Transport == TransportComlink && rec != nil {
-			taskSnap := cloneTask(rec)
-			memSnap := cloneMember(mem)
-			primaryDig, _, _ := primaryTaskArtifact(rec)
-			var artBytes []byte
-			if primaryDig != "" && ls.artifacts != nil {
-				if data, rErr := ls.artifacts.GetByDigest(primaryDig); rErr == nil {
-					artBytes = data
-				}
-			}
+	ls, err := m.getLive(rc.SwarmID)
+	if err != nil || ls == nil {
+		return false, true
+	}
+	m.refreshChildEligibilitySnapshot(ls)
+	ls.mu.RLock()
+	if !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive {
+		ls.mu.RUnlock()
+		return false, true
+	}
+	mem := ls.aggregate.Member(rc.WakeMember)
+	rec := ls.aggregate.Task(rc.TaskName)
+	if mem == nil || mem.State == MemberStateKilled || rec == nil || isTerminalTaskStatus(rec.Status) {
+		ls.mu.RUnlock()
+		return false, true
+	}
+	if rc.WakeConvID != "" && mem.ConversationID != "" && mem.ConversationID != rc.WakeConvID {
+		ls.mu.RUnlock()
+		return false, true
+	}
+	curSHA := strings.TrimSpace(modelguide.EligibilityPolicySHA())
+	if curSHA == "" || (strings.TrimSpace(rc.PolicySHA) != "" && strings.TrimSpace(rc.PolicySHA) != curSHA) {
+		ls.mu.RUnlock()
+		return false, true
+	}
+	if strings.TrimSpace(rc.WakeModelSHA) != "" && strings.TrimSpace(rc.WakeModelSHA) != claimModelSHA256(mem) {
+		ls.mu.RUnlock()
+		return false, true
+	}
+	staleEnum := strings.TrimSpace(rc.WakeModelEnum)
+	liveEnum := strings.TrimSpace(mem.ModelEnum)
+	if staleEnum != "" && liveEnum != "" && !strings.EqualFold(staleEnum, liveEnum) {
+		ls.mu.RUnlock()
+		return false, true
+	}
+	dec := applyRecordedPolicyCheck(ls.reviewEligibilityLocked(mem, rec), rc.PolicySHA)
+	if !dec.Allowed {
+		ls.mu.RUnlock()
+		return false, true
+	}
+	if staleEnum != "" && liveEnum == "" {
+		staleMem := memberWithModelOverride(mem, staleEnum, "", "", "")
+		if sDec := applyRecordedPolicyCheck(ls.reviewEligibilityLocked(staleMem, rec), rc.PolicySHA); !sDec.Allowed {
 			ls.mu.RUnlock()
-			m.dispatchRemoteReviewsAsync(ls, rc.SwarmID, taskSnap, primaryDig, artBytes, []*MemberRecord{memSnap})
-			return
+			return false, true
+		}
+	}
+	if mem.Transport == TransportComlink {
+		taskSnap := cloneTask(rec)
+		memSnap := cloneMember(mem)
+		primaryDig, _, _ := primaryTaskArtifact(rec)
+		var artBytes []byte
+		if primaryDig != "" && ls.artifacts != nil {
+			if data, rErr := ls.artifacts.GetByDigest(primaryDig); rErr == nil {
+				artBytes = data
+			}
 		}
 		ls.mu.RUnlock()
+		m.dispatchRemoteReviewsAsync(ls, rc.SwarmID, taskSnap, primaryDig, artBytes, []*MemberRecord{memSnap})
+		return true, false
 	}
-	if m.waker == nil || rc.WakeConvID == "" {
-		return
+	sendModel := nonEmpty(liveEnum, staleEnum)
+	taskGen := rec.Generation
+	convID := nonEmpty(mem.ConversationID, rc.WakeConvID)
+	ls.mu.RUnlock()
+	if m.waker == nil || convID == "" {
+		return false, false
 	}
 	m.waker.ScheduleEvent(wakeRequest{
 		swarmID:      rc.SwarmID,
 		memberName:   rc.WakeMember,
-		convID:       rc.WakeConvID,
-		modelEnum:    rc.WakeModelEnum,
+		convID:       convID,
+		modelEnum:    sendModel,
 		seq:          rc.WakeSeq,
 		reason:       rc.WakeReason,
 		actionPrompt: rc.WakePrompt,
 		urgent:       true,
 		commitment:   true,
+		review:       true,
+		taskName:     rc.TaskName,
+		generation:   taskGen,
 	})
+	return true, false
 }
 
 // MarkReviewerConfirmedLoss records objective terminal assignment loss, explicit
@@ -732,6 +790,9 @@ func (m *Manager) buildPortCandidatesLocked(ls *liveSwarm, rec *TaskRecord, sl m
 			continue
 		}
 		if !ls.isCrossTreeWitnessDisjointLocked(mem.Name, mem.PublicID, mem.ConversationID, assigneeMem) {
+			continue
+		}
+		if !ls.reviewEligibilityLocked(mem, rec).Allowed {
 			continue
 		}
 		epFam := strings.TrimSpace(ep.ModelFamily)

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/revision"
 )
@@ -1069,6 +1070,29 @@ func (c *TurnLoopController) execRetireMember(
 	}, nil
 }
 
+func pickEligibleExecHelperLocked(ls *liveSwarm, helperName string, task *TaskRecord) (*MemberRecord, bool) {
+	var names []string
+	sawDenied := false
+	for name, mem := range ls.aggregate.Members() {
+		if mem == nil || mem.State == MemberStateKilled || mem.Transport != TransportExec {
+			continue
+		}
+		if helperName != "" && mem.Agent != helperName && mem.Name != helperName {
+			continue
+		}
+		if !memberEligibilityLocked(ls, mem, task).Allowed {
+			sawDenied = true
+			continue
+		}
+		names = append(names, name)
+	}
+	if len(names) == 0 {
+		return nil, sawDenied
+	}
+	slices.Sort(names)
+	return cloneMember(ls.aggregate.Member(names[0])), false
+}
+
 func (c *TurnLoopController) execModelSwitch(
 	ctx context.Context,
 	swarmID, coordConv string,
@@ -1079,6 +1103,7 @@ func (c *TurnLoopController) execModelSwitch(
 	if err != nil {
 		return contract.ActionResult{Status: contract.ApplyRejected, Reason: contract.ReasonUnknownResult, RecordedAt: c.clk.NowUTC()}, nil
 	}
+	c.mgr.refreshChildEligibilitySnapshot(ls)
 	if err := c.mgr.lockHydrated(ls); err != nil {
 		return contract.ActionResult{Status: contract.ApplyRejected, Reason: contract.ReasonUnknownResult, RecordedAt: c.clk.NowUTC()}, nil
 	}
@@ -1116,6 +1141,42 @@ func (c *TurnLoopController) execModelSwitch(
 	if strings.TrimSpace(plan.SwitchTarget) != "" {
 		modelQuery = plan.SwitchTarget
 	}
+	if strings.TrimSpace(modelQuery) == "" {
+		return contract.ActionResult{Status: contract.ApplyRejected, Reason: contract.ReasonMissingEvidence, RecordedAt: c.clk.NowUTC()}, nil
+	}
+	checkSwitchEligibility := func(enum, label, req string) error {
+		if lErr := c.mgr.lockHydrated(ls); lErr != nil {
+			return lErr
+		}
+		defer ls.mu.Unlock()
+		cur := ls.aggregate.Member(target)
+		if cur == nil || cur.State == MemberStateKilled {
+			return fmt.Errorf("member @%s not active", target)
+		}
+		cand := candidateMemberWithModel(cur, enum, label, req)
+		base := *cur
+		base.ModelFamily, base.ProviderFamily = cand.ModelFamily, cand.ProviderFamily
+		for _, tn := range []string{activeTaskForTarget, ls.inFlightClaimByAssignee[target]} {
+			if tn == "" {
+				continue
+			}
+			if tk := ls.aggregate.Task(tn); tk != nil {
+				if err := checkEligibility(memberEligibilityLocked(ls, &cand, tk), cur.Role); err != nil {
+					return err
+				}
+			}
+			if err := checkMemberModelGuideLocked(ls, &base, tn, enum, label, req); err != nil {
+				return err
+			}
+		}
+		if _, wErr := checkMemberRequiredWitnessesEligibilityLocked(ls, &cand, ""); wErr != nil {
+			return wErr
+		}
+		return checkMemberModelGuideLocked(ls, &base, "", enum, label, req)
+	}
+	if gErr := checkSwitchEligibility(modelQuery, "", modelQuery); gErr != nil {
+		return contract.ActionResult{Status: contract.ApplyRejected, Reason: reasonForManagerActionErr(gErr), RecordedAt: c.clk.NowUTC()}, nil
+	}
 
 	updated, err := c.mgr.SwitchModel(ctx, swarmID, coordConv, target, modelQuery)
 	if err != nil {
@@ -1127,6 +1188,19 @@ func (c *TurnLoopController) execModelSwitch(
 			Reason:     reasonForManagerActionErr(err),
 			RecordedAt: c.clk.NowUTC(),
 		}, nil
+	}
+	if updated != nil {
+		c.mgr.refreshChildEligibilitySnapshot(ls)
+		if gErr := checkSwitchEligibility(updated.ModelEnum, updated.ModelLabel, updated.ModelRequested); gErr != nil {
+			if lErr := c.mgr.lockHydrated(ls); lErr == nil {
+				if cur := ls.aggregate.Member(target); cur != nil {
+					_, _ = ls.aggregate.RestoreMemberModelSnapshot(lifecycle.ObserveEnrollment(cur), mem)
+					ls.dirtySet.MarkMember(target)
+				}
+				ls.mu.Unlock()
+			}
+			return contract.ActionResult{Status: contract.ApplyRejected, Reason: reasonForManagerActionErr(gErr), RecordedAt: c.clk.NowUTC()}, nil
+		}
 	}
 	if action.Kind == contract.ActionEscalateModel && activeTaskForTarget != "" {
 		_, _, _ = c.MaybeTriggerOnStallRacer(ctx, swarmID, coordConv, activeTaskForTarget, true, false, false)
@@ -1159,36 +1233,57 @@ func (c *TurnLoopController) execInvokeHelper(swarmID, decisionID string, action
 	if err != nil {
 		return contract.ActionResult{Status: contract.ApplyRejected, Reason: contract.ReasonUnknownResult, RecordedAt: c.clk.NowUTC()}, nil
 	}
+	c.mgr.refreshChildEligibilitySnapshot(ls)
 	if err := c.mgr.lockHydrated(ls); err != nil {
 		return contract.ActionResult{Status: contract.ApplyRejected, Reason: contract.ReasonUnknownResult, RecordedAt: c.clk.NowUTC()}, nil
 	}
+	var taskRec *TaskRecord
+	if tn := sanitizeName(action.Subject.TaskName); tn != "" {
+		taskRec = ls.aggregate.Task(tn)
+	}
 	var targetMem *MemberRecord
+	helperDenied := false
 	if plan.HelperMember != "" {
 		if mem := ls.aggregate.Member(plan.HelperMember); mem != nil && mem.State != MemberStateKilled && mem.Transport == TransportExec {
-			targetMem = cloneMember(mem)
+			if memberEligibilityLocked(ls, mem, taskRec).Allowed {
+				targetMem = cloneMember(mem)
+			} else {
+				helperDenied = true
+			}
 		}
 	}
 	if targetMem == nil {
-		targetMem = pickExecHelperLocked(ls, helperName)
+		var sawDenied bool
+		targetMem, sawDenied = pickEligibleExecHelperLocked(ls, helperName, taskRec)
+		helperDenied = helperDenied || sawDenied
 	}
 	boardSeq := ls.aggregate.BoardSeq()
 	ls.mu.Unlock()
 
 	if targetMem == nil {
-		return contract.ActionResult{Status: contract.ApplyRejected, Reason: contract.ReasonMissingEvidence, RecordedAt: c.clk.NowUTC()}, nil
+		reason := contract.ReasonMissingEvidence
+		if helperDenied {
+			reason = contract.ReasonAuthorityExceeded
+		}
+		return contract.ActionResult{Status: contract.ApplyRejected, Reason: reason, RecordedAt: c.clk.NowUTC()}, nil
+	}
+	wk := wakeRequest{
+		swarmID:    swarmID,
+		memberName: targetMem.Name,
+		convID:     targetMem.ConversationID,
+		modelEnum:  targetMem.ModelEnum,
+		taskName:   action.Subject.TaskName,
+		seq:        boardSeq,
+		reason:     fmt.Sprintf("turnloop helper invocation (%s)", sanitizeTurnLoopToken(targetMem.Agent, 32)),
+		urgent:     true,
+		commitment: true,
+	}
+	if err := c.mgr.checkWakeEligibility(wk); err != nil {
+		return contract.ActionResult{Status: contract.ApplyRejected, Reason: reasonForManagerActionErr(err), RecordedAt: c.clk.NowUTC()}, nil
 	}
 	c.markHelperInvoked(swarmID, decisionID, action.ActionID, targetMem.Name)
 	if c.mgr.waker != nil {
-		c.guardAndScheduleWake(context.Background(), wakeRequest{
-			swarmID:    swarmID,
-			memberName: targetMem.Name,
-			convID:     targetMem.ConversationID,
-			modelEnum:  targetMem.ModelEnum,
-			seq:        boardSeq,
-			reason:     fmt.Sprintf("turnloop helper invocation (%s)", sanitizeTurnLoopToken(targetMem.Agent, 32)),
-			urgent:     true,
-			commitment: true,
-		})
+		c.guardAndScheduleWake(context.Background(), wk)
 	}
 	return contract.ActionResult{
 		Status:     contract.ApplyApplied,
@@ -1877,8 +1972,8 @@ func (c *TurnLoopController) assignTasksToIdleWorkers(
 			if usedWorkers[workerName] {
 				continue
 			}
-			guardRes := c.mgr.GuardMemberTurn(ctx, swarmID, workerName, ce.TaskName)
-			if guardRes.Action == QuotaGuardActionStrictPin || guardRes.Action == QuotaGuardActionEscalate {
+			guardRes := c.mgr.GuardMemberTurn(ctx, swarmID, workerName, ce.TaskName, WithGuardModelsExplicit(c.mgr.recoveryModelsSnapshot()))
+			if guardRes.Action != QuotaGuardActionKeep && guardRes.Action != QuotaGuardActionSwitchPool {
 				reason := contract.EligibilityRejectQuotaBlocked
 				if guardRes.BlockedByStrictPin {
 					reason = contract.EligibilityRejectPinProtected
@@ -2337,6 +2432,7 @@ func (c *TurnLoopController) wakeIdleReviewersForTasks(swarmID string, taskNames
 				actionPrompt: fmt.Sprintf("- Independent review ready for task %q (gen=%d). Inspect artifact and submit `nex_witness_review`.", tk.Name, tk.Generation),
 				urgent:       true,
 				commitment:   true,
+				review:       true,
 				taskName:     tk.Name,
 				generation:   tk.Generation,
 			})
@@ -2357,7 +2453,7 @@ func reasonForManagerActionErr(err error) contract.ReasonCode {
 	switch {
 	case errors.Is(err, contract.ErrActiveLeaseRewrite), strings.Contains(msg, "active lease"):
 		return contract.ReasonRequestConflict
-	case errors.Is(err, contract.ErrAuthorityDenied), strings.Contains(msg, "independence violation"), strings.Contains(msg, "only coordinator"):
+	case errors.Is(err, contract.ErrAuthorityDenied), errors.Is(err, errEligibilityDenied), strings.Contains(msg, "independence violation"), strings.Contains(msg, "only coordinator"):
 		return contract.ReasonAuthorityExceeded
 	case strings.Contains(msg, "budget"):
 		return contract.ReasonBudgetExhausted
@@ -2481,20 +2577,15 @@ func (c *TurnLoopController) guardAndScheduleReviewWake(ctx context.Context, wk 
 	if c == nil || c.mgr == nil {
 		return
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if !wk.cancelRemote && wk.swarmID != "" && wk.memberName != "" {
-		res := c.mgr.GuardMemberTurn(ctx, wk.swarmID, wk.memberName, wk.taskName, WithGuardTrigger("wake"))
-		if res.Switched && res.ToEnum != "" {
-			wk.modelEnum = res.ToEnum
-		}
+	guarded, ok := c.mgr.prepareGuardedWake(ctx, wk, "wake", true)
+	if !ok {
+		return
 	}
 	// Open the verifier's experiment usage window after GuardMemberTurn (so any
 	// model switch is reflected) and strictly before ScheduleEvent wakes it.
-	c.mgr.startExperimentReviewForWake(wk)
+	c.mgr.startExperimentReviewForWake(guarded)
 	if c.mgr.waker != nil {
-		c.mgr.waker.ScheduleEvent(wk)
+		c.mgr.waker.ScheduleEvent(guarded)
 	}
 }
 
@@ -2502,21 +2593,11 @@ func (c *TurnLoopController) guardAndScheduleWake(ctx context.Context, wk wakeRe
 	if c == nil || c.mgr == nil || c.mgr.waker == nil {
 		return
 	}
-	if ctx == nil {
-		ctx = context.Background()
+	guarded, ok := c.mgr.prepareGuardedWake(ctx, wk, "wake", false)
+	if !ok {
+		return
 	}
-	if !wk.cancelRemote && wk.swarmID != "" && wk.memberName != "" {
-		var res QuotaTurnGuardResult
-		if normalizeMemberName(wk.memberName) == RoleCoordinator {
-			res = c.mgr.GuardCoordinatorWake(ctx, wk.swarmID, wk.taskName)
-		} else {
-			res = c.mgr.GuardMemberTurn(ctx, wk.swarmID, wk.memberName, wk.taskName, WithGuardTrigger("wake"))
-		}
-		if res.Switched && res.ToEnum != "" {
-			wk.modelEnum = res.ToEnum
-		}
-	}
-	c.mgr.waker.ScheduleEvent(wk)
+	c.mgr.waker.ScheduleEvent(guarded)
 }
 
 // MaybeTriggerOnStallRacer evaluates Phase 6 on_stall racer policy (stall, 429
@@ -2686,10 +2767,12 @@ func (c *TurnLoopController) CheckAndRaceStalledTasks(ctx context.Context, swarm
 				SwarmID:        swarmID,
 				MemberName:     cand.assignee,
 				TaskName:       cand.name,
+				Models:         c.mgr.recoveryModelsSnapshot(),
+				ModelsExplicit: true,
 				Now:            now,
 				SkipAutoSwitch: true,
 			})
-			if wd.Stalled {
+			if wd.Stalled || wd.ShouldEscalate || (wd.Action != WatchdogActionOK && wd.Action != QuotaGuardActionKeep) {
 				stalled = true
 			}
 		}

@@ -7,14 +7,20 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	"github.com/WillBeebe/nectere/v2/internal/modelguide/policy"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/commitment"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/resources"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
+
+// claimAfterUnlockTestHook lets tests deterministically mutate swarm state during
+// claimTaskLocked's unlocked protocol I/O window. Zero-overhead nil in production.
+var claimAfterUnlockTestHook atomic.Pointer[func(swarmID, taskName string)]
 
 // Include the switch timestamp so returning to the original model cannot
 // erase an intermediate switch. Persist no provider identifiers in this key.
@@ -217,20 +223,34 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 	if err := m.checkObligationLocked(ls, assigneeMem, rec); err != nil {
 		return nil, nil, err
 	}
-	if err := taskRequirementMismatchErr(assigneeMem, rec); err != nil {
+	if err := taskRequirementMismatchErrLocked(ls, assigneeMem, rec); err != nil {
 		return nil, nil, err
 	}
 	if memberUsesLocalAIMDQuota(assigneeMem) {
+		preMutMem := cloneMember(assigneeMem)
+		revertPreMut := func() {
+			if reverted, rErr := ls.aggregate.RestoreMemberModelSnapshot(lifecycle.ObserveEnrollment(assigneeMem), preMutMem); rErr == nil && reverted != nil {
+				*assigneeMem = *reverted
+				ls.dirtySet.MarkMember(assignee)
+			} else {
+				*assigneeMem = *preMutMem
+			}
+		}
 		var annealed bool
 		if m == nil || m.dynamicModel == nil || !m.dynamicModel.hasApplicablePreparedStartLocked(ls, caller, taskName, assignee) {
 			annealed, _ = m.maybeAnnealEligibleWorkerLocked(ls, assigneeMem, taskName, annealMinRank(rec.CostTier))
 		}
 		switched, available := m.ensureCodexClaimRouteLocked(ls, assigneeMem, taskName)
 		if !available {
-			return nil, nil, fmt.Errorf("task %q deferred: Codex model or effort %q is unavailable for @%s", taskName, assigneeMem.ModelEnum, assignee)
+			badEnum := assigneeMem.ModelEnum
+			if annealed {
+				revertPreMut()
+			}
+			return nil, nil, fmt.Errorf("task %q deferred: Codex model or effort %q is unavailable for @%s", taskName, badEnum, assignee)
 		}
 		if annealed || switched {
-			if err := guideTaskClaimError(assigneeMem, rec); err != nil {
+			if err := guideTaskClaimErrorLocked(ls, assigneeMem, rec); err != nil {
+				revertPreMut()
 				return nil, nil, err
 			}
 		}
@@ -343,6 +363,10 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 			rollbackExecSlots()
 			return nil, nil, fmt.Errorf("nexum independence violation: witness @%s overlaps worker, fork lineage, or ancestor identity on task %q", wn, taskName)
 		}
+		if wDec := ls.reviewEligibilityLocked(wm, rec); !wDec.Allowed {
+			rollbackExecSlots()
+			return nil, nil, fmt.Errorf("witness @%s: %w", wn, checkEligibility(wDec, RoleVerifier))
+		}
 	}
 	if err := ls.aggregate.SetTaskWitnesses(taskName, opTok, witnessNames); err != nil {
 		rollbackExecSlots()
@@ -425,9 +449,22 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 		pubID string
 	}
 	var witnessMeta []witnessRoleMeta
+	witnessIdentities := make([]lifecycle.MemberIdentity, 0, len(witnessNames))
 	var reqWitnessPubIDs []string
 	var allowedWitnessPubIDs []string
+	seenWitnessNames := make(map[string]bool, len(witnessNames))
+	seenWitnessPubIDs := make(map[string]bool, len(witnessNames))
 	for _, wn := range witnessNames {
+		if seenWitnessNames[wn] {
+			rollbackLeaseOnErr()
+			return nil, nil, fmt.Errorf("duplicate required witness @%s on task %q", wn, taskName)
+		}
+		seenWitnessNames[wn] = true
+		wm, exists := ls.aggregate.LookupMember(wn)
+		if !exists || wm == nil || wm.State == MemberStateKilled {
+			rollbackLeaseOnErr()
+			return nil, nil, fmt.Errorf("witness @%s is not an active swarm member", wn)
+		}
 		wVault := ls.memberVaultLocked(wn)
 		if wVault == nil {
 			rollbackLeaseOnErr()
@@ -438,9 +475,21 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 			rollbackLeaseOnErr()
 			return nil, nil, fmt.Errorf("witness @%s identity missing", wn)
 		}
+		if strings.TrimSpace(wm.PublicID) == "" || wm.PublicID != wPub.ID() {
+			rollbackLeaseOnErr()
+			return nil, nil, fmt.Errorf("witness @%s identity does not match vault", wn)
+		}
+		if wPub.ID() == workerPub.ID() || seenWitnessPubIDs[wPub.ID()] {
+			rollbackLeaseOnErr()
+			return nil, nil, fmt.Errorf("nexum independence violation: witness @%s shares a public identity on task %q", wn, taskName)
+		}
+		seenWitnessPubIDs[wPub.ID()] = true
 		reqWitnessPubIDs = append(reqWitnessPubIDs, wPub.ID())
 		allowedWitnessPubIDs = append(allowedWitnessPubIDs, wPub.ID())
 		witnessMeta = append(witnessMeta, witnessRoleMeta{name: wn, pubID: wPub.ID()})
+		witnessIdentities = append(witnessIdentities, lifecycle.MemberIdentity{
+			Name: wn, ConversationID: wm.ConversationID, PublicID: wm.PublicID, CreatedAt: wm.CreatedAt,
+		})
 		if wn != RoleCoordinator {
 			participants = append(participants, wPub)
 			admitActors = append(admitActors, actorPair{wn, wVault, wPub})
@@ -510,6 +559,9 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 			if !ls.isCrossTreeWitnessDisjointLocked(mn, mm.PublicID, mm.ConversationID, assigneeMem) {
 				continue
 			}
+			if !ls.reviewEligibilityLocked(mm, rec).Allowed {
+				continue
+			}
 			if strictCF {
 				if mm.FallbackFrom3P {
 					continue
@@ -535,7 +587,8 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 				continue
 			}
 			wPub, ok, pErr := wVault.PublicKey(mn)
-			if pErr != nil || !ok || wPub.ID() == workerPub.ID() || slices.Contains(allowedWitnessPubIDs, wPub.ID()) {
+			if pErr != nil || !ok || strings.TrimSpace(mm.PublicID) == "" || mm.PublicID != wPub.ID() ||
+				wPub.ID() == workerPub.ID() || slices.Contains(allowedWitnessPubIDs, wPub.ID()) {
 				continue
 			}
 			allowedWitnessPubIDs = append(allowedWitnessPubIDs, wPub.ID())
@@ -599,10 +652,32 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 	if ls.aggregate.Lineage() != nil && ls.aggregate.Lineage().RootSwarmID != "" {
 		rootID = ls.aggregate.Lineage().RootSwarmID
 	}
-	checkpoint := claimCheckpoint{Version: 1, Caller: caller, ModelGuide: guideForTask(assigneeMem, rec),
-		ClaimModelSHA256: claimModelSHA256(assigneeMem),
-		Member:           lifecycle.MemberIdentity{Name: assignee, ConversationID: assigneeConvID, PublicID: assigneeMem.PublicID, CreatedAt: assigneeMem.CreatedAt},
-		Commit:           claimInput, Witnesses: slices.Clone(witnessNames), Transport: assigneeTransport, BypassLocalPaths: bypassLocalPathIndex, SuppressWake: req.SuppressWake}
+	prePolicySHA := modelguide.EligibilityPolicySHA()
+	if prePolicySHA == "" || modelguide.Err() != nil || modelguide.Active() == nil {
+		rollbackLeaseOnErr()
+		return nil, nil, fmt.Errorf("task %q: model eligibility policy unavailable", taskName)
+	}
+	preDec := eligibilityForTask(assigneeMem, rec, ls.eligibilityOptionsForTaskLocked(assigneeMem, rec, witnessNames...))
+	if !preDec.Allowed || preDec.PolicySHA != prePolicySHA {
+		rollbackLeaseOnErr()
+		if !preDec.Allowed {
+			return nil, nil, fmt.Errorf("task %q: %w", taskName, checkEligibility(preDec, RoleWorker))
+		}
+		return nil, nil, fmt.Errorf("task %q: model eligibility policy_sha256 mismatch", taskName)
+	}
+	if wErr := ls.verifyClaimRequiredWitnessesLocked(rec, assignee, assigneeMem, witnessNames, claimInput, witnessIdentities, prePolicySHA); wErr != nil {
+		rollbackLeaseOnErr()
+		return nil, nil, wErr
+	}
+	preAdvice := eligibilityDecisionToAdvice(preDec, preDec.Advice.Work, preDec.Advice.Model)
+	preModelSHA := claimModelSHA256(assigneeMem)
+	preModelEnum, preModelLabel, preModelRequested := assigneeMem.ModelEnum, assigneeMem.ModelLabel, assigneeMem.ModelRequested
+	checkpoint := claimCheckpoint{Version: 1, Caller: caller, ModelGuide: preAdvice,
+		PolicySHA: prePolicySHA, ClaimModelSHA256: preModelSHA,
+		ModelEnum: preModelEnum, ModelLabel: preModelLabel, ModelRequested: preModelRequested,
+		Member:            lifecycle.MemberIdentity{Name: assignee, ConversationID: assigneeConvID, PublicID: assigneeMem.PublicID, CreatedAt: assigneeMem.CreatedAt},
+		WitnessIdentities: witnessIdentities,
+		Commit:            claimInput, Witnesses: slices.Clone(witnessNames), Transport: assigneeTransport, BypassLocalPaths: bypassLocalPathIndex, SuppressWake: req.SuppressWake}
 	journal := m.operationJournal
 	if journal != nil {
 		if err := ls.persistDurableProjectionLocked(); err != nil {
@@ -621,6 +696,9 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 		ls.inFlightWitnessClaims[wn]++
 	}
 	ls.mu.Unlock()
+	if hook := claimAfterUnlockTestHook.Load(); hook != nil && *hook != nil {
+		(*hook)(ls.swarmID, taskName)
+	}
 
 	var claimReceipt lifecycle.ClaimReceipt
 	claimOperation, ioErr := beginJournaledClaim(journal, ls.swarmID, rootID, checkpoint)
@@ -657,6 +735,13 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 		rollbackLeaseOnErr()
 		return nil, nil, cause
 	}
+	quarantineClaim := func(cause error) (*TaskRecord, *wakeRequest, error) {
+		if claimOperation != nil {
+			return nil, nil, m.retainQuarantinedClaimLocked(ls, claimOperation, opTok, executionReservation, cause)
+		}
+		rollbackLeaseOnErr()
+		return nil, nil, cause
+	}
 	if ioErr != nil {
 		return failClaim(ioErr)
 	}
@@ -667,8 +752,33 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 	if !claimInput.Expected.Matches(rec) {
 		return failClaim(fmt.Errorf("task %q state changed concurrently during claim", taskName))
 	}
-	if claimOperation != nil && !checkpoint.Member.MatchesEnrollment(ls.aggregate.Member(assignee)) {
+	postMem := ls.aggregate.Member(assignee)
+	if !checkpoint.Member.MatchesEnrollment(postMem) {
 		return failClaim(fmt.Errorf("claim assignee identity changed during commitment"))
+	}
+	postPolicySHA := modelguide.EligibilityPolicySHA()
+	if postPolicySHA == "" || postPolicySHA != prePolicySHA || modelguide.Err() != nil || modelguide.Active() == nil {
+		return failClaim(fmt.Errorf("model eligibility policy changed during claim of %q", taskName))
+	}
+	if postMem.Transport != TransportExec && claimModelSHA256(postMem) != preModelSHA {
+		return failClaim(fmt.Errorf("claim assignee @%s model changed during commitment of %q", assignee, taskName))
+	}
+	if postMem.ModelEnum != preModelEnum || postMem.ModelLabel != preModelLabel || postMem.ModelRequested != preModelRequested {
+		return failClaim(fmt.Errorf("claim assignee @%s model fields changed during commitment of %q", assignee, taskName))
+	}
+	postDec := eligibilityForTask(postMem, rec, ls.eligibilityOptionsForTaskLocked(postMem, rec, witnessNames...))
+	if !postDec.Allowed || postDec.PolicySHA != postPolicySHA {
+		if !postDec.Allowed {
+			return failClaim(fmt.Errorf("task %q: %w", taskName, checkEligibility(postDec, RoleWorker)))
+		}
+		return failClaim(fmt.Errorf("task %q: model eligibility policy_sha256 mismatch post-unlock", taskName))
+	}
+	postAdvice := eligibilityDecisionToAdvice(postDec, postDec.Advice.Work, postDec.Advice.Model)
+	if postAdvice.Model != preAdvice.Model || postAdvice.Digest != preAdvice.Digest {
+		return failClaim(fmt.Errorf("model eligibility decision changed during claim of %q", taskName))
+	}
+	if wErr := ls.verifyClaimRequiredWitnessesLocked(rec, assignee, postMem, witnessNames, claimInput, checkpoint.WitnessIdentities, postPolicySHA); wErr != nil {
+		return quarantineClaim(wErr)
 	}
 	if bypassLocalPathIndex && m != nil && m.pathIndex != nil && (len(rec.OwnedPaths) > 0 || len(rec.ReadPaths) > 0) {
 		m.pathIndex.ReleaseTask(ls.aggregate.SwarmID(), taskName)
@@ -678,6 +788,16 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 	if claimOperation != nil {
 		now = claimOperation.saved.ProjectedAt
 	}
+	preTaperMem := cloneMember(postMem)
+	revertPostTaper := func() {
+		if cur := ls.aggregate.Member(assignee); cur != nil &&
+			(cur.ModelEnum != preTaperMem.ModelEnum || cur.ModelLabel != preTaperMem.ModelLabel ||
+				cur.ModelRequested != preTaperMem.ModelRequested || cur.LastModelSwitchAt != preTaperMem.LastModelSwitchAt) {
+			if _, rErr := ls.aggregate.RestoreMemberModelSnapshot(lifecycle.ObserveEnrollment(cur), preTaperMem); rErr == nil {
+				ls.dirtySet.MarkMember(assignee)
+			}
+		}
+	}
 	if m != nil && m.dynamicModel != nil {
 		m.dynamicModel.applyPreparedTaskStartLocked(ls, caller, ClaimTaskRequest{
 			SwarmID:  ls.aggregate.SwarmID(),
@@ -686,9 +806,11 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 		})
 	}
 	claimMember := ls.aggregate.Member(assignee)
-	if claimMember != nil {
-		assigneeModelEnum = nonEmpty(claimMember.ModelEnum, assigneeModelEnum)
+	if !checkpoint.Member.MatchesEnrollment(claimMember) {
+		revertPostTaper()
+		return failClaim(fmt.Errorf("claim assignee identity changed during post-unlock start routing"))
 	}
+	assigneeModelEnum = nonEmpty(claimMember.ModelEnum, assigneeModelEnum)
 	claimBoardMeta := map[string]string{
 		"generation": fmt.Sprintf("%d", nextGen), "protocol_id": shortStr(lease.ProtocolID, 16), "witnesses": strings.Join(witnessNames, ","),
 	}
@@ -702,16 +824,39 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 			assigneeModelEnum = next
 			claimMember = cloneMember(claimMember)
 			claimMember.ModelEnum = next
+			fam := inferModelFamily(claimMember.ModelLabel, next, claimMember.ModelRequested)
+			claimMember.ModelFamily = fam
+			claimMember.ProviderFamily = fam
+		}
+	}
+	finalPolicySHA := modelguide.EligibilityPolicySHA()
+	finalDec := eligibilityForTask(claimMember, rec, ls.eligibilityOptionsForTaskLocked(claimMember, rec, witnessNames...))
+	if finalPolicySHA == "" || finalPolicySHA != prePolicySHA || !finalDec.Allowed || finalDec.PolicySHA != finalPolicySHA {
+		revertPostTaper()
+		if !finalDec.Allowed {
+			return failClaim(fmt.Errorf("task %q: %w", taskName, checkEligibility(finalDec, RoleWorker)))
+		}
+		return failClaim(fmt.Errorf("task %q: model eligibility policy changed before commit", taskName))
+	}
+	finalAdvice := eligibilityDecisionToAdvice(finalDec, finalDec.Advice.Work, finalDec.Advice.Model)
+	finalModelSHA := claimModelSHA256(claimMember)
+	if claimOperation != nil && (finalAdvice != preAdvice || finalModelSHA != preModelSHA || finalPolicySHA != prePolicySHA ||
+		claimMember.ModelEnum != preModelEnum || claimMember.ModelLabel != preModelLabel || claimMember.ModelRequested != preModelRequested) {
+		if rErr := claimOperation.refreshModel(finalAdvice, finalPolicySHA, finalModelSHA, claimMember); rErr != nil {
+			revertPostTaper()
+			return failClaim(rErr)
 		}
 	}
 	reworkNotes := buildClaimReworkNotes(wakeReasonOverride, nextGen, rec.ResolutionReason, rec.Reviews)
 	claimResult, transitionErr := ls.aggregate.CommitClaim(taskName, opTok, lifecycle.ClaimTransition{
-		ModelGuide: guideForTask(claimMember, rec), ClaimModelSHA256: claimModelSHA256(claimMember),
-		Expected: claimInput.Expected, Assignee: assignee, Witnesses: witnessNames,
+		ModelGuide: finalAdvice, PolicySHA: finalDec.PolicySHA, ExpectedPolicySHA: finalPolicySHA, EnforceEligibility: true,
+		ClaimModelSHA256: finalModelSHA,
+		Expected:         claimInput.Expected, Assignee: assignee, Witnesses: witnessNames,
 		DissentPolicy: effectiveDissentPolicy, Height: h, WorkBy: workBy, ReturnBy: returnBy,
 		Receipt: claimReceipt, Now: now,
 	})
 	if transitionErr != nil {
+		revertPostTaper()
 		return failClaim(transitionErr)
 	}
 	rec = claimResult.Task
@@ -802,21 +947,23 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 	if assigneeTransport == TransportComlink {
 		if m != nil {
 			if disp := m.getFederationDispatcher(); disp != nil {
-				if curMem := ls.aggregate.Member(assignee); curMem != nil {
-					memCp := cloneMember(curMem)
-					taskCp := cloneTask(rec)
-					witsCp := slices.Clone(witnessNames)
-					sid := ls.aggregate.SwarmID()
-					m.dispatchRemote(ls, taskCp, memCp, false, func(ctx context.Context) error {
-						if rdisp, ok := disp.(RemoteTaskReworkDispatcher); ok {
-							return rdisp.DispatchRemoteTaskWithNotes(ctx, sid, memCp, taskCp, witsCp, reworkNotes)
-						}
-						return disp.DispatchRemoteTask(ctx, sid, memCp, taskCp, witsCp)
-					})
+				if curMem := ls.aggregate.Member(assignee); curMem != nil && finalDec.Allowed && rec.ModelGuide.Allowed {
+					if curDec := ls.eligibilityForTaskLocked(curMem, rec); curDec.Allowed && curDec.PolicySHA == finalPolicySHA {
+						memCp := cloneMember(curMem)
+						taskCp := cloneTask(rec)
+						witsCp := slices.Clone(witnessNames)
+						sid := ls.aggregate.SwarmID()
+						m.dispatchRemoteWithPolicySHA(ls, taskCp, memCp, false, finalPolicySHA, func(ctx context.Context) error {
+							if rdisp, ok := disp.(RemoteTaskReworkDispatcher); ok {
+								return rdisp.DispatchRemoteTaskWithNotes(ctx, sid, memCp, taskCp, witsCp, reworkNotes)
+							}
+							return disp.DispatchRemoteTask(ctx, sid, memCp, taskCp, witsCp)
+						})
+					}
 				}
 			}
 		}
-	} else if caller != assignee && !req.SuppressWake {
+	} else if caller != assignee && !req.SuppressWake && finalDec.Allowed && rec.ModelGuide.Allowed {
 		reason := wakeReasonOverride
 		if reason == "" {
 			reason = fmt.Sprintf("leased task %q (gen %d)", taskName, nextGen)
@@ -845,6 +992,8 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 			convID:       assigneeConvID,
 			modelEnum:    assigneeModelEnum,
 			seq:          entry.Seq,
+			taskName:     taskName,
+			generation:   nextGen,
 			deliveryKey:  fmt.Sprintf("claim-%s-g%d", sanitizeTurnLoopToken(taskName, 32), nextGen),
 			reason:       reason,
 			actionPrompt: actionPrompt,
@@ -865,6 +1014,7 @@ func (m *Manager) ClaimTask(req ClaimTaskRequest) (*TaskRecord, error) {
 		return nil, err
 	}
 	m.refreshCodexRouting()
+	m.refreshChildEligibilitySnapshot(ls)
 	if m.dynamicModel != nil {
 		m.dynamicModel.prepareClaimTask(ls, caller, req)
 	}
@@ -912,6 +1062,7 @@ func (m *Manager) ClaimTask(req ClaimTaskRequest) (*TaskRecord, error) {
 				candName := cand.Name
 				ls.mu.Unlock()
 				_, _ = m.dynamicModel.EvaluateTaskStart(context.Background(), evalSwarmID, candName, assignee)
+				m.refreshChildEligibilitySnapshot(ls)
 				ls.mu.Lock()
 				continue
 			}
@@ -947,7 +1098,7 @@ func (m *Manager) ClaimTask(req ClaimTaskRequest) (*TaskRecord, error) {
 	}
 	m.scheduleActiveConvsSync()
 	if wake != nil {
-		m.waker.ScheduleEvent(*wake)
+		m.scheduleEligibleWake(*wake)
 	}
 	m.RecordMCPActivity(req.CallerConvID)
 	return cp, nil
@@ -964,6 +1115,7 @@ func (m *Manager) ClaimNextReady(req ClaimTaskRequest) (*ClaimTaskResult, error)
 		return nil, err
 	}
 	m.refreshCodexRouting()
+	m.refreshChildEligibilitySnapshot(ls)
 	ls.mu.Lock()
 	if ls.aggregate.Paused() {
 		ls.mu.Unlock()
@@ -975,7 +1127,7 @@ func (m *Manager) ClaimNextReady(req ClaimTaskRequest) (*ClaimTaskResult, error)
 		m.runPostUnlockEffects(eff)
 		m.scheduleActiveConvsSync()
 		for _, wk := range pauseWakes {
-			m.waker.ScheduleEvent(wk)
+			m.scheduleEligibleWake(wk)
 		}
 		return &ClaimTaskResult{Claimed: false, QueueEmpty: true, RemainingReady: 0}, nil
 	}
@@ -1029,6 +1181,7 @@ func (m *Manager) ClaimNextReady(req ClaimTaskRequest) (*ClaimTaskResult, error)
 		candName := cand.Name
 		ls.mu.Unlock()
 		_, _ = m.dynamicModel.EvaluateTaskStart(context.Background(), evalSwarmID, candName, assignee)
+		m.refreshChildEligibilitySnapshot(ls)
 		ls.mu.Lock()
 		if !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive || ls.aggregate.Paused() {
 			ls.mu.Unlock()
@@ -1107,7 +1260,7 @@ func (m *Manager) ClaimNextReady(req ClaimTaskRequest) (*ClaimTaskResult, error)
 
 	m.scheduleActiveConvsSync()
 	if wake != nil {
-		m.waker.ScheduleEvent(*wake)
+		m.scheduleEligibleWake(*wake)
 	}
 	m.RecordMCPActivity(req.CallerConvID)
 	return &ClaimTaskResult{
@@ -1156,6 +1309,7 @@ func (m *Manager) ClaimTasksBatch(swarmID, callerConvID string, reqs []ClaimTask
 	var wakes []wakeRequest
 
 	m.refreshCodexRouting()
+	m.refreshChildEligibilitySnapshot(ls)
 	if m.dynamicModel != nil {
 		for _, r := range reqs {
 			m.dynamicModel.prepareClaimTask(ls, caller, r)
@@ -1218,7 +1372,7 @@ func (m *Manager) ClaimTasksBatch(swarmID, callerConvID string, reqs []ClaimTask
 		m.scheduleActiveConvsSync()
 	}
 	for _, wk := range wakes {
-		m.waker.ScheduleEvent(wk)
+		m.scheduleEligibleWake(wk)
 	}
 	m.RecordMCPActivity(callerConvID)
 	return res, nil

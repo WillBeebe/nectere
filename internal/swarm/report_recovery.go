@@ -7,6 +7,7 @@ import (
 	"reflect"
 
 	evnectere "github.com/WillBeebe/eventum/adapter/nectere"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/commitment"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/state"
@@ -19,12 +20,18 @@ const reportOperationKind = "task_report_v1"
 var ErrReportOutcomeUnknown = errors.New("report outcome unknown; task remains fenced for reconciliation")
 
 type reportCheckpoint struct {
-	Version    int
-	Member     lifecycle.MemberIdentity
-	Commit     lifecycle.ReportCommit
-	Prepared   commitment.ReportPayloadV3
-	Transition lifecycle.ReportTransition
-	Streaming  *SealedStreamingReport
+	Version          int
+	Member           lifecycle.MemberIdentity
+	Commit           lifecycle.ReportCommit
+	Prepared         commitment.ReportPayloadV3
+	Transition       lifecycle.ReportTransition
+	Streaming        *SealedStreamingReport
+	PolicySHA        string `json:"policy_sha256,omitempty"`
+	WorkerModelEnum  string `json:"worker_model_enum,omitempty"`
+	WorkerModelLabel string `json:"worker_model_label,omitempty"`
+	WorkerModelReq   string `json:"worker_model_requested,omitempty"`
+	ClaimModelSHA256 string `json:"claim_model_sha256,omitempty"`
+	PeerAttested     bool   `json:"peer_attested,omitempty"`
 }
 type savedReport struct {
 	Transition lifecycle.ReportTransition
@@ -84,6 +91,7 @@ func (m *Manager) reconcileReportOperationsOnStartup() error {
 		if record.Phase == state.OperationIntended {
 			continue
 		}
+		m.refreshChildEligibilitySnapshot(ls)
 		op := &taskJournal{journal: m.operationJournal, record: record}
 		stores, _, release, err := ls.residency.Acquire()
 		if err != nil {
@@ -111,11 +119,34 @@ func (m *Manager) recoverReportLocked(ls *liveSwarm, stores *statebackend.NexumS
 	}
 	retain := func(err error) error { return ls.retainTaskJournalLocked(op, token, ErrReportOutcomeUnknown, err) }
 	task := ls.aggregate.Task(op.record.TaskName)
-	if task == nil || task.Generation != cp.Commit.Expected.Generation || task.ProtocolID != cp.Commit.ProtocolID || !cp.Member.MatchesEnrollment(ls.aggregate.Member(cp.Member.Name)) {
+	workerMem := ls.aggregate.Member(cp.Member.Name)
+	if task == nil || task.Generation != cp.Commit.Expected.Generation || task.ProtocolID != cp.Commit.ProtocolID || !cp.Member.MatchesEnrollment(workerMem) {
 		return retain(errors.New("report recovery task/member generation changed"))
 	}
 	if op.record.Phase == state.OperationQuarantined {
 		return retain(errors.New("report remains quarantined"))
+	}
+	if cp.WorkerModelEnum != "" && workerMem.ModelEnum != cp.WorkerModelEnum {
+		return retain(errors.New("report recovery worker model changed"))
+	}
+	if cp.WorkerModelLabel != "" && workerMem.ModelLabel != cp.WorkerModelLabel {
+		return retain(errors.New("report recovery worker model label changed"))
+	}
+	if cp.ClaimModelSHA256 != "" && claimModelSHA256(workerMem) != cp.ClaimModelSHA256 {
+		return retain(errors.New("report recovery claim model digest mismatch"))
+	}
+	if cp.PolicySHA != "" && cp.PolicySHA != modelguide.EligibilityPolicySHA() {
+		return retain(errors.New("report recovery eligibility policy digest mismatch"))
+	}
+	if cp.Transition.ReportModelStable && !reportModelStableWithPolicy(task, workerMem, cp.Commit.Attestation, cp.PolicySHA) {
+		return retain(errors.New("report recovery ReportModelStable no longer holds"))
+	}
+	wDec, eligErr := verifyWorkerReportEligibilityLocked(ls, workerMem, task, cp.Commit.Attestation, cp.PolicySHA, cp.Transition.ReportModelStable, cp.Commit.Outcome)
+	if eligErr != nil {
+		return retain(fmt.Errorf("report recovery eligibility denied: %w", eligErr))
+	}
+	if isRemoteComlinkMember(workerMem) && isProtectedScope(wDec.EffectiveScope) && cp.Commit.Outcome == nex.WorkCompleted && !cp.PeerAttested {
+		return retain(errors.New("report recovery protected remote report lacks peer-supplied attestation"))
 	}
 	receiptV3, err := commitment.RecoverReportReceiptV3(stores.Protocols, cp.Commit, cp.Prepared)
 	if err != nil {
@@ -158,7 +189,14 @@ func (m *Manager) recoverReportLocked(ls *liveSwarm, stores *statebackend.NexumS
 	}
 	var builtSlotSess *nex.ReviewSlotSession
 	if saved.SlotState == nil && task.ReviewSlotState == nil && len(task.RequiredWitnesses) > 0 {
-		slotInput := buildPreparedReviewSlotInputLocked(ls, task, cp.Commit.Worker, ls.aggregate.Member(cp.Member.Name))
+		for _, wn := range task.RequiredWitnesses {
+			if wm := ls.aggregate.Member(wn); wm != nil && wm.State != MemberStateKilled {
+				if rDec := applyRecordedPolicyCheck(ls.reviewEligibilityLocked(wm, task), cp.PolicySHA); !rDec.Allowed {
+					return retain(fmt.Errorf("report recovery witness @%s ineligible before opening review slots: %w", wn, checkEligibility(rDec, RoleVerifier)))
+				}
+			}
+		}
+		slotInput := buildPreparedReviewSlotInputLocked(ls, task, cp.Commit.Worker, workerMem)
 		if len(slotInput.coordPub.Signing) > 0 {
 			slotInput.reportDigest = nonEmpty(receipt.Report.Digest, cp.Transition.PrimaryArtifact.Digest)
 			if receipt.Manifest != nil {

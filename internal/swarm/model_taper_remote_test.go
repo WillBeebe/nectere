@@ -460,11 +460,16 @@ func TestModelTaper_RemoteCheckpointTelemetryForwardingAndPreservation(t *testin
 	wantTrue(t, decoded.Compact, "Compact round-trip")
 
 	const (
-		swarmID = "swm-ckpt-rem"
-		member  = "w-rem"
-		task    = "t_ckpt"
-		convID  = "comlink:peer-1:ckpt-1"
+		member = "w-rem"
+		task   = "t_ckpt"
+		convID = "comlink:peer-1:ckpt-1"
 	)
+	f := h.initSwarm("conv-coord-ckpt-rem", "Remote Checkpoint Telemetry", "Verify remote checkpoint telemetry forwarding and preservation", func(r *InitSwarmRequest) {
+		r.AutoDispatch = boolPtr(false)
+	})
+	attachComlinkMemberForTest(f, member, "pro-next", "peer-1", convID)
+	f.task(task, "Remote checkpoint telemetry task", func(r *CreateTaskRequest) { r.OwnedPaths = []string{"remote/ckpt.go"} })
+	swarmID := f.id
 
 	// 1. Progress snapshot with checkpoint telemetry forwards through latestFreshRemoteProgressForTask -> remoteProgressToSessionState.
 	h.mgr.RecordRemoteTaskProgress(RemoteTaskProgressSnapshot{

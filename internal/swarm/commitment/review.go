@@ -11,9 +11,13 @@ import (
 )
 
 // ReviewAdapter is scoped to the opened V3 protocol store and assigned witness.
+// FallbackModelFamily is consulted only when ReviewCommit.Attestation is nil
+// or omits ProviderFamily (e.g. non-protected remote OpSwarmRPC reviews),
+// without mutating ReviewCommit or fabricating a recorded ExecutionAttestation.
 type ReviewAdapter struct {
-	Protocols *nex.ProtocolV3Store
-	Witness   Signer
+	Protocols           *nex.ProtocolV3Store
+	Witness             Signer
+	FallbackModelFamily string
 }
 
 func (a ReviewAdapter) CommitReview(in lifecycle.ReviewCommit) (lifecycle.ReviewReceipt, error) {
@@ -76,6 +80,9 @@ func (a ReviewAdapter) CommitReview(in lifecycle.ReviewCommit) (lifecycle.Review
 	modelFamily := ""
 	if in.Attestation != nil {
 		modelFamily = strings.ToLower(strings.TrimSpace(in.Attestation.ProviderFamily))
+	}
+	if modelFamily == "" {
+		modelFamily = strings.ToLower(strings.TrimSpace(a.FallbackModelFamily))
 	}
 	assessment := strings.TrimSpace(in.AssessmentHash)
 	if assessment == "" {

@@ -13,6 +13,7 @@ import (
 
 	"github.com/WillBeebe/nectere/v2/internal/activeconv"
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/lineage"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/placement"
@@ -114,6 +115,32 @@ func (ls *liveSwarm) isBlockedAncestorWitnessLocked(convID, pubID string) bool {
 	return lineage.IsBlockedAncestorWitness(ls.aggregate.Lineage(), convID, pubID)
 }
 
+func poolVerifierMemberRecord(pv poolVerifierInfo) MemberRecord {
+	fam := strings.TrimSpace(pv.ModelFamily)
+	if fam == "" {
+		fam = inferModelFamily(pv.ModelLabel, pv.ModelEnum, pv.ModelRequested)
+	}
+	return MemberRecord{
+		Name:             pv.Name,
+		Role:             RoleVerifier,
+		Agent:            "nexum-verifier",
+		ConversationID:   pv.ConvID,
+		ForkSourceConvID: pv.ForkSourceConvID,
+		ForkRootConvID:   pv.ForkRootConvID,
+		PublicID:         pv.PublicID,
+		ModelRequested:   pv.ModelRequested,
+		ModelEnum:        pv.ModelEnum,
+		ModelLabel:       pv.ModelLabel,
+		ModelFamily:      fam,
+		ProviderFamily:   fam,
+		CostTier:         pv.CostTier,
+		Transport:        nonEmpty(pv.Transport, TransportLocal),
+		ComlinkPeer:      pv.ComlinkPeer,
+		ComlinkCallID:    pv.ComlinkCallID,
+		Inherited:        true,
+	}
+}
+
 // attachLazyPoolVerifiersLocked lazily selects and attaches eligible verifiers from
 // VerifierPoolSwarmID via leaf-locked verifierPoolState (NEVER acquires S0.mu or Manager.mu!).
 // Returns chosen witness names and queues Manager.byConv adds + async auto-scale checks.
@@ -130,7 +157,12 @@ func (m *Manager) attachLazyPoolVerifiersLocked(ls *liveSwarm, assignee string, 
 		return nil
 	}
 
-	// Filter pool verifiers for cross-tree independence (PublicID + ConversationID + ForkRootConvID).
+	var taskRec *TaskRecord
+	if tn := sanitizeName(req.TaskName); tn != "" {
+		taskRec = ls.aggregate.Task(tn)
+	}
+
+	// Filter pool verifiers for cross-tree independence and fari/model-eligibility/v1.
 	eligible := make([]poolVerifierInfo, 0, len(poolList))
 	for _, pv := range poolList {
 		if ls.aggregate.EnrollmentReserved(pv.Name) {
@@ -140,6 +172,10 @@ func (m *Manager) attachLazyPoolVerifiersLocked(ls *liveSwarm, assignee string, 
 			continue
 		}
 		if !ls.isCrossTreeWitnessDisjointLocked(pv.Name, pv.PublicID, pv.ConvID, assigneeMem) {
+			continue
+		}
+		pvMem := poolVerifierMemberRecord(pv)
+		if !ls.reviewEligibilityLocked(&pvMem, taskRec).Allowed {
 			continue
 		}
 		eligible = append(eligible, pv)
@@ -281,6 +317,9 @@ func (m *Manager) attachLazyPoolVerifiersLocked(ls *liveSwarm, assignee string, 
 
 	for _, pv := range chosen {
 		existing := ls.aggregate.Member(pv.Name)
+		if existing != nil && existing.State != MemberStateKilled && !ls.reviewEligibilityLocked(existing, taskRec).Allowed {
+			continue
+		}
 		if existing == nil || existing.State == MemberStateKilled {
 			_, enrollErr := ls.aggregate.EnrollInheritedVerifier(&MemberRecord{
 				Name:              pv.Name,
@@ -348,6 +387,46 @@ func (m *Manager) attachLazyPoolVerifiersLocked(ls *liveSwarm, assignee string, 
 }
 
 func (m *Manager) isLocalVerifierAutoScaleBlocked(family, modelAlias, bucketID string, liveModels []lsclient.ModelInfo) bool {
+	return m.isLocalVerifierAutoScaleBlockedForSwarm(nil, family, modelAlias, bucketID, liveModels)
+}
+
+func (m *Manager) buildLocalVerifierAutoScaleCascadeRequest(alias string, reviewWork modelguide.Work, eligOpts eligibilityOptions) CascadeRequest {
+	guideAllowed := func(enum, label, candAlias string) bool {
+		postFam := inferModelFamily(label, enum, candAlias)
+		postMem := &MemberRecord{
+			Role: RoleVerifier, ModelEnum: enum, ModelLabel: label,
+			ModelRequested: nonEmpty(candAlias, enum), ModelFamily: postFam, ProviderFamily: postFam,
+		}
+		return evaluateEligibilityDecision(reviewWork, postMem, nil, eligOpts, enum, label, candAlias).Allowed
+	}
+	return CascadeRequest{
+		Requested:      alias,
+		Role:           RoleVerifier,
+		AllowSpillover: true,
+		Buckets:        m.bucketCtrl,
+		ModelProfile:   driverModelProfile(m.ls),
+		Congestion:     m.CongestionSnapshot(),
+		Now:            m.nowForLineage().UTC(),
+		GuideAllowed:   guideAllowed,
+		ModelsExplicit: true,
+	}
+}
+
+func (m *Manager) buildDeferredRestoreCascadeRequestLocked(ls *liveSwarm, mem *MemberRecord, congSnap CongestionSnapshot) CascadeRequest {
+	return CascadeRequest{
+		Requested:                mem.OriginalModel,
+		Role:                     RoleVerifier,
+		AllowSpillover:           true,
+		RequireStrictCrossFamily: true,
+		Buckets:                  m.bucketCtrl,
+		ModelProfile:             driverModelProfile(m.ls),
+		Congestion:               congSnap,
+		GuideAllowed:             memberGuidePredicateLocked(ls, mem, nil, false, true),
+		ModelsExplicit:           true,
+	}
+}
+
+func (m *Manager) isLocalVerifierAutoScaleBlockedForSwarm(poolLS *liveSwarm, family, modelAlias, bucketID string, liveModels []lsclient.ModelInfo) bool {
 	if m == nil {
 		return true
 	}
@@ -368,20 +447,74 @@ func (m *Manager) isLocalVerifierAutoScaleBlocked(family, modelAlias, bucketID s
 			}
 		}
 	}
-	if len(liveModels) > 0 && strings.TrimSpace(modelAlias) != "" {
-		dec, cErr := ResolveModelWithCascadeFromModels(liveModels, CascadeRequest{
-			Requested:      modelAlias,
-			Role:           RoleVerifier,
-			AllowSpillover: true,
-			Buckets:        m.bucketCtrl,
-			ModelProfile:   driverModelProfile(m.ls),
-			Congestion:     m.CongestionSnapshot(),
-			Now:            m.nowForLineage().UTC(),
-		})
-		if errors.Is(cErr, ErrStrictCrossFamilyExhausted) {
+	var eligOpts eligibilityOptions
+	if poolLS != nil {
+		poolLS.mu.RLock()
+		if poolLS.aggregate.Hydrated() {
+			eligOpts = poolLS.eligibilityOptionsLocked(nil)
+		}
+		poolLS.mu.RUnlock()
+	}
+	reviewWork := modelGuideWork(RoleVerifier, "", true)
+	if strings.EqualFold(strings.TrimSpace(family), "anthropic") &&
+		isMLInvolvedScope(inheritedProtectedScope(eligOpts.Lineage, eligOpts.ParentScope)) {
+		return true
+	}
+	alias := strings.TrimSpace(modelAlias)
+	if len(liveModels) > 0 && alias != "" {
+		eligibleModels, _, gErr := guidedCatalogForEligibility(liveModels, reviewWork, eligOpts, nil, nil)
+		if gErr != nil || len(eligibleModels) == 0 {
 			return true
 		}
-		if cErr == nil && (dec.FallbackFrom3P || (dec.Family != "" && !strings.EqualFold(dec.Family, family))) {
+		dec, cErr := ResolveModelWithCascadeFromModels(eligibleModels, m.buildLocalVerifierAutoScaleCascadeRequest(alias, reviewWork, eligOpts))
+		if cErr != nil || dec.Resolved.Enum == "" {
+			return true
+		}
+		if dec.FallbackFrom3P || (dec.Family != "" && !strings.EqualFold(dec.Family, family)) {
+			return true
+		}
+		if dec.Cascaded && !strings.EqualFold(alias, dec.Resolved.Enum) && !strings.EqualFold(alias, dec.Alias) {
+			knownAlias := false
+			for _, md := range liveModels {
+				if strings.EqualFold(strings.TrimSpace(md.ModelEnum), alias) || strings.EqualFold(strings.TrimSpace(md.Label), alias) ||
+					slices.ContainsFunc(md.AliasHints, func(h string) bool { return strings.EqualFold(strings.TrimSpace(h), alias) }) {
+					knownAlias = true
+					break
+				}
+			}
+			if !knownAlias {
+				_, _, _, _, knownAlias = CanonicalModelSpec(alias)
+			}
+			if !knownAlias {
+				return true
+			}
+		}
+		postOpt := eligOpts
+		postOpt.IsFallback = dec.FallbackFrom3P
+		postFam := nonEmpty(dec.Family, inferModelFamily(dec.Resolved.Label, dec.Resolved.Enum, nonEmpty(dec.Alias, alias)))
+		postMem := &MemberRecord{
+			Role: RoleVerifier, ModelEnum: dec.Resolved.Enum, ModelLabel: dec.Resolved.Label,
+			ModelRequested: nonEmpty(dec.Alias, alias), ModelFamily: postFam, ProviderFamily: postFam,
+			FallbackFrom3P: dec.FallbackFrom3P,
+		}
+		if !evaluateEligibilityDecision(reviewWork, postMem, nil, postOpt, dec.Resolved.Enum, dec.Resolved.Label, dec.Alias).Allowed {
+			return true
+		}
+		if !strings.EqualFold(alias, dec.Resolved.Enum) && !strings.EqualFold(alias, dec.Alias) {
+			reqMem := &MemberRecord{
+				Role: RoleVerifier, ModelRequested: alias,
+				ModelFamily: family, ProviderFamily: family,
+			}
+			if !evaluateEligibilityDecision(reviewWork, reqMem, nil, eligOpts, alias).Allowed {
+				return true
+			}
+		}
+	} else if alias != "" {
+		candMem := &MemberRecord{
+			Role: RoleVerifier, ModelRequested: alias,
+			ModelFamily: family, ProviderFamily: family,
+		}
+		if !evaluateEligibilityDecision(reviewWork, candMem, nil, eligOpts, alias).Allowed {
 			return true
 		}
 	}
@@ -435,6 +568,7 @@ func (m *Manager) autoScalePoolVerifierAsync(poolSwarmID, family string) {
 	if Is3PQuotaFamily(family) {
 		modelAlias = currentCompiledProfile().threePVerifierAliasForTier(family, CostTierStandard)
 	}
+	m.refreshChildEligibilitySnapshot(poolLS)
 	poolPlacementPolicy := ""
 	alreadyCappedOrCascaded := false
 	poolLS.mu.RLock()
@@ -475,7 +609,7 @@ func (m *Manager) autoScalePoolVerifierAsync(poolSwarmID, family string) {
 		bucketID = m.bucketCtrl.BucketForModel(modelAlias, modelAlias)
 		routingBucketID = m.bucketCtrl.CanonicalBucketForModel(modelAlias, modelAlias)
 	}
-	localQuotaBlocked := m.isLocalVerifierAutoScaleBlocked(family, modelAlias, bucketID, liveModels)
+	localQuotaBlocked := m.isLocalVerifierAutoScaleBlockedForSwarm(poolLS, family, modelAlias, bucketID, liveModels)
 	policyForScale := m.resolveEffectivePlacementPolicy("", poolPlacementPolicy)
 	sel, selErr := m.selectHostForTaskProfile(RemoteHostProfileRequest{
 		SwarmID:            poolSwarmID,
@@ -821,7 +955,7 @@ func (m *Manager) MarkWaitMultiWithOptions(convID, swarmScope, wakeMode string, 
 				m.waker.CancelStale(pt.swarmID, pt.member, pt.prevReadSeq)
 			}
 			if !m.waker.FlushDeferredForMember(pt.swarmID, pt.member) {
-				m.waker.ScheduleEvent(wakeRequest{
+				m.scheduleEligibleWake(wakeRequest{
 					swarmID:     pt.swarmID,
 					memberName:  pt.member,
 					convID:      pt.convID,
@@ -1149,6 +1283,7 @@ func (m *Manager) triggerDeferredDispatches(ctx context.Context) {
 			break
 		}
 		ls := item.ls
+		m.refreshChildEligibilitySnapshot(ls)
 		if m.dynamicModel != nil {
 			m.preEvaluateWaitingPaths(ls)
 			m.dynamicModel.preEvaluateReadyTasks(ls)
@@ -1174,16 +1309,19 @@ func (m *Manager) triggerDeferredDispatches(ctx context.Context) {
 					if inFlightRev {
 						continue
 					}
-					dec, rErr := ResolveModelWithCascadeFromModels(refreshedModels, CascadeRequest{
-						Requested:                mem.OriginalModel,
-						Role:                     RoleVerifier,
-						AllowSpillover:           true,
-						RequireStrictCrossFamily: true,
-						Buckets:                  m.bucketCtrl,
-						ModelProfile:             driverModelProfile(m.ls),
-						Congestion:               congSnap,
-					})
+					eligibleModels, _, gErr := filterModelsForMemberLocked(ls, mem, nil, refreshedModels)
+					if gErr != nil || len(eligibleModels) == 0 {
+						continue
+					}
+					dec, rErr := ResolveModelWithCascadeFromModels(eligibleModels, m.buildDeferredRestoreCascadeRequestLocked(ls, mem, congSnap))
 					if rErr != nil || dec.Resolved.Enum == "" || !Is3PQuotaFamily(dec.Family) || dec.FallbackFrom3P {
+						continue
+					}
+					if !memberGuidePredicateLocked(ls, mem, nil, false, true)(mem.OriginalModel, "", mem.OriginalModel) {
+						continue
+					}
+					policySHA := modelguide.EligibilityPolicySHA()
+					if policySHA == "" || modelguide.Err() != nil || modelguide.Active() == nil {
 						continue
 					}
 					prevEnumRaw, prevLabelRaw, prevReqRaw := mem.ModelEnum, mem.ModelLabel, mem.ModelRequested
@@ -1191,7 +1329,19 @@ func (m *Manager) triggerDeferredDispatches(ctx context.Context) {
 					origModel := mem.OriginalModel
 					now := m.nowForLineage().UTC()
 					requested := nonEmpty(dec.Alias, origModel)
+					cand := candidateMemberWithModel(mem, dec.Resolved.Enum, dec.Resolved.Label, requested)
+					cand.ModelFamily, cand.ProviderFamily = dec.Family, dec.Family
+					cand.FallbackFrom3P, cand.OriginalModel = false, ""
+					revDec := ls.reviewEligibilityLocked(&cand, nil)
+					baseMem := *mem
+					baseMem.ModelFamily, baseMem.ProviderFamily, baseMem.FallbackFrom3P = dec.Family, dec.Family, false
+					if !revDec.Allowed || revDec.PolicySHA != policySHA ||
+						checkMemberModelGuideLocked(ls, &baseMem, "", dec.Resolved.Enum, dec.Resolved.Label, requested) != nil {
+						continue
+					}
+					revAdv := eligibilityDecisionToAdvice(revDec, revDec.Advice.Work, revDec.Advice.Model)
 					updated, err := ls.aggregate.AdaptMemberModel(lifecycle.AutomaticModelChange{Expected: lifecycle.ObserveMemberModel(mem), Kind: lifecycle.ModelRestore,
+						ModelGuide: &revAdv, PolicySHA: revDec.PolicySHA, ExpectedPolicySHA: policySHA, EnforceEligibility: true,
 						Requested: requested, Enum: dec.Resolved.Enum, Label: dec.Resolved.Label, Family: dec.Family, CostTier: CostTierFromRank(InferModelCostRank(dec.Resolved.Label, dec.Resolved.Enum, requested)),
 						BucketID: nonEmpty(dec.BucketID, m.bucketCtrl.BucketForModel(dec.Resolved.Enum, dec.Resolved.Label)), UpdateBucket: true, Now: now})
 					if err != nil {
@@ -1356,7 +1506,7 @@ func (m *Manager) triggerDeferredDispatches(ctx context.Context) {
 		m.scheduleActiveConvsSync()
 	}
 	for _, wk := range allWakes {
-		m.waker.ScheduleEvent(wk)
+		m.scheduleEligibleWake(wk)
 	}
 }
 

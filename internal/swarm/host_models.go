@@ -158,6 +158,10 @@ func (m *Manager) recoveryModelsSnapshot() []lsclient.ModelInfo {
 	return m.bucketCtrl.ModelsSnapshot()
 }
 
+func (m *Manager) recoveryModelsSnapshotFiltered(guideAllowed func(enum, label, alias string) bool) []lsclient.ModelInfo {
+	return applyGuideFilterToModels(m.recoveryModelsSnapshot(), guideAllowed)
+}
+
 // A catalog can outlive its request while peer selection or host I/O is in
 // progress. Reserve both sequences in the same order, without holding locks
 // across the fetch. A rejected response must never drive model selection.
@@ -740,14 +744,58 @@ func pinnedCodexDecision(eval *cascadeEvalContext, m lsclient.ModelInfo, request
 	return dec, nil
 }
 
+func selectCodexEligibleForTier(eval *cascadeEvalContext, models []lsclient.ModelInfo, tier string, avoidCheckpoints []string, guideAllowed func(enum, label, alias string) bool) (lsclient.ModelInfo, string, bool) {
+	work := models
+	cloned := false
+	for range len(models) {
+		best, ok := selectCodexModelForTier(eval, work, tier, avoidCheckpoints)
+		if !ok {
+			return lsclient.ModelInfo{}, "", false
+		}
+		outEnum := codexEnumWithTierEffort(best, tier)
+		if !best.Disabled && guidePermits(guideAllowed, outEnum, nonEmpty(best.Label, best.ModelEnum), best.ModelEnum) {
+			return best, outEnum, true
+		}
+		if !cloned {
+			work = slices.Clone(models)
+			cloned = true
+		}
+		disabledAny := false
+		for i := range work {
+			if !work[i].Disabled && strings.EqualFold(work[i].ModelEnum, best.ModelEnum) {
+				work[i].Disabled = true
+				disabledAny = true
+			}
+		}
+		if !disabledAny {
+			return lsclient.ModelInfo{}, "", false
+		}
+	}
+	return lsclient.ModelInfo{}, "", false
+}
+
 func resolveCodexCascade(models []lsclient.ModelInfo, req CascadeRequest) (CascadeDecision, error) {
+	if req.ModelsExplicit && len(models) == 0 {
+		return CascadeDecision{}, fmt.Errorf("%w: no eligible live Codex model in explicit catalog for %q", errNoGuideModel, req.Requested)
+	}
+	models = applyGuideFilterToModels(models, req.GuideAllowed)
 	eval := buildCascadeEvalContext(models, req.Buckets, req.Congestion, req.Now)
 	requestedTrim := strings.TrimSpace(req.Requested)
 	isAuto, _ := placement.ParseAutoRequest(requestedTrim, req.CostTier, req.IsAuto)
 
 	if placement.ShouldUseStrictPin(requestedTrim, isAuto, req.StrictPin, req.AllowSpillover) {
 		if m, ok := matchCodexModelInCatalog(models, requestedTrim); ok {
-			return pinnedCodexDecision(eval, m, requestedTrim, "pinned")
+			if m.Disabled {
+				return CascadeDecision{}, fmt.Errorf("%w: pinned Codex model %q is disabled or ineligible", errNoGuideModel, requestedTrim)
+			}
+			pinDec, err := pinnedCodexDecision(eval, m, requestedTrim, "pinned")
+			if err != nil {
+				return CascadeDecision{}, err
+			}
+			if !guidePermits(req.GuideAllowed, pinDec.Resolved.Enum, pinDec.Resolved.Label, pinDec.Alias) {
+				return CascadeDecision{}, fmt.Errorf("%w: pinned Codex model %q is ineligible", errNoGuideModel, pinDec.Resolved.Enum)
+			}
+			return pinDec, nil
 		}
 		return CascadeDecision{}, fmt.Errorf("model %q not found in live Codex catalog", requestedTrim)
 	}
@@ -756,13 +804,19 @@ func resolveCodexCascade(models []lsclient.ModelInfo, req CascadeRequest) (Casca
 		if m, ok := matchCodexModelInCatalog(models, requestedTrim); ok && isCodexModelHealthy(eval, m, false) {
 			avoid := makeAvoidCheckpointSet(req.AvoidCheckpoints)
 			if len(avoid) == 0 || !avoid[InferModelCheckpoint(m.Label, m.ModelEnum, "")] {
-				return pinnedCodexDecision(eval, m, requestedTrim, "primary")
+				primDec, err := pinnedCodexDecision(eval, m, requestedTrim, "primary")
+				if err != nil {
+					return CascadeDecision{}, err
+				}
+				if guidePermits(req.GuideAllowed, primDec.Resolved.Enum, primDec.Resolved.Label, primDec.Alias) {
+					return primDec, nil
+				}
 			}
 		}
 	}
 
 	targetTier := inferCodexTargetTier(requestedTrim, req)
-	best, ok := selectCodexModelForTier(eval, models, targetTier, req.AvoidCheckpoints)
+	best, bestEnum, ok := selectCodexEligibleForTier(eval, models, targetTier, req.AvoidCheckpoints, req.GuideAllowed)
 	if !ok {
 		return CascadeDecision{}, fmt.Errorf("no eligible live Codex model found for %q (tier=%s)", req.Requested, targetTier)
 	}
@@ -777,6 +831,7 @@ func resolveCodexCascade(models []lsclient.ModelInfo, req CascadeRequest) (Casca
 		op = "primary"
 	}
 	dec := decisionFromModel(eval, best, best.ModelEnum, op, cascaded, false, "", note)
+	origDec := dec
 	if req.WarmLease && !eval.cong.IsDegraded(stripCodexEffortSuffix(req.CurrentEnum), req.CurrentLabel) {
 		current := req.CurrentEnum
 		req.CurrentEnum = stripCodexEffortSuffix(req.CurrentEnum)
@@ -789,12 +844,21 @@ func resolveCodexCascade(models []lsclient.ModelInfo, req CascadeRequest) (Casca
 		}, dec)
 		if dec.Operator == "sticky_keep" {
 			if current != req.CurrentEnum {
-				dec.Resolved.Enum = current
+				restoredOK := false
+				if curM, found := matchCodexModelInCatalog(models, current); found && !curM.Disabled {
+					_, restoredOK = catalogRouteEffort(curM, current)
+				}
+				if restoredOK && guidePermits(req.GuideAllowed, current, dec.Resolved.Label, dec.Alias) {
+					dec.Resolved.Enum = current
+					return dec, nil
+				}
+				dec = origDec
+			} else {
+				return dec, nil
 			}
-			return dec, nil
 		}
 	}
-	dec.Resolved.Enum = codexEnumWithTierEffort(best, targetTier)
+	dec.Resolved.Enum = bestEnum
 	return dec, nil
 }
 
@@ -806,6 +870,10 @@ func codexEnumWithTierEffort(model lsclient.ModelInfo, tier string) string {
 }
 
 func selectNextCodexVerticalRung(req VerticalEscalationRequest) (alias, enum, label, family, note string, fallbackFrom3P, ok bool) {
+	if req.ModelsExplicit && len(req.Models) == 0 {
+		return "", "", "", "", "", false, false
+	}
+	req.Models = applyGuideFilterToModels(req.Models, req.GuideAllowed)
 	curEnum := strings.TrimSpace(req.CurrentEnum)
 	curLabel := strings.TrimSpace(req.CurrentLabel)
 	curReq := strings.TrimSpace(req.CurrentRequested)
@@ -829,7 +897,8 @@ func selectNextCodexVerticalRung(req VerticalEscalationRequest) (alias, enum, la
 		for _, rung := range req.CustomLadder[start+1:] {
 			candidate, found := codexRecoveryModel(eval, models, rung, req.QuotaClass, req.Role)
 			if found && !strings.EqualFold(stripCodexEffortSuffix(candidate.Enum), stripCodexEffortSuffix(curEnum)) &&
-				(start >= 0 || InferModelCostRank(candidate.Label, candidate.Enum, "") > curRank) {
+				(start >= 0 || InferModelCostRank(candidate.Label, candidate.Enum, "") > curRank) &&
+				guidePermits(req.GuideAllowed, candidate.Enum, candidate.Label, stripCodexEffortSuffix(candidate.Enum)) {
 				return stripCodexEffortSuffix(candidate.Enum), candidate.Enum, candidate.Label, "openai", "codex vertical escalation on custom ladder -> " + candidate.Enum, false, true
 			}
 		}
@@ -837,28 +906,59 @@ func selectNextCodexVerticalRung(req VerticalEscalationRequest) (alias, enum, la
 	}
 	avoid := makeAvoidCheckpointSet(req.AvoidCheckpoints)
 	if req.JumpToCeiling {
-		cands := buildCodexCandidates(eval, req.Models, curEnum, avoid)
-		if picked, r, degraded, found := placement.SelectVertical(cands, curRank, maxRank, true, codexExtraCmp(req.Models)); found {
-			best := req.Models[picked.Index]
-			suffix := ""
-			if degraded {
-				suffix = " (degraded fallback)"
+		work := req.Models
+		cloned := false
+		for range len(req.Models) {
+			cands := buildCodexCandidates(eval, work, curEnum, avoid)
+			picked, r, degraded, found := placement.SelectVertical(cands, curRank, maxRank, true, codexExtraCmp(work))
+			if !found {
+				break
 			}
-			return best.ModelEnum, best.ModelEnum, nonEmpty(best.Label, best.ModelEnum), "openai",
-				fmt.Sprintf("codex jump-to-ceiling escalation R%d->R%d%s -> %s", curRank, r, suffix, best.ModelEnum), false, true
+			best := work[picked.Index]
+			if !best.Disabled && guidePermits(req.GuideAllowed, best.ModelEnum, nonEmpty(best.Label, best.ModelEnum), best.ModelEnum) {
+				suffix := ""
+				if degraded {
+					suffix = " (degraded fallback)"
+				}
+				return best.ModelEnum, best.ModelEnum, nonEmpty(best.Label, best.ModelEnum), "openai",
+					fmt.Sprintf("codex jump-to-ceiling escalation R%d->R%d%s -> %s", curRank, r, suffix, best.ModelEnum), false, true
+			}
+			if !cloned {
+				work = slices.Clone(req.Models)
+				cloned = true
+			}
+			work[picked.Index].Disabled = true
 		}
 		return "", "", "", "", "", false, false
 	}
-	cands := buildCodexCandidates(eval, models, curEnum, avoid)
-	if picked, r, _, found := placement.SelectVertical(cands, curRank, maxRank, false, codexExtraCmp(models)); found {
-		best := models[picked.Index]
-		return best.ModelEnum, codexEnumWithTierEffort(best, CostTierFromRank(r)), nonEmpty(best.Label, best.ModelEnum), "openai",
-			fmt.Sprintf("codex vertical escalation R%d->R%d -> %s", curRank, r, best.ModelEnum), false, true
+	work := models
+	cloned := false
+	for range len(models) {
+		cands := buildCodexCandidates(eval, work, curEnum, avoid)
+		picked, r, _, found := placement.SelectVertical(cands, curRank, maxRank, false, codexExtraCmp(work))
+		if !found {
+			break
+		}
+		best := work[picked.Index]
+		outEnum := codexEnumWithTierEffort(best, CostTierFromRank(r))
+		if !best.Disabled && guidePermits(req.GuideAllowed, outEnum, nonEmpty(best.Label, best.ModelEnum), best.ModelEnum) {
+			return best.ModelEnum, outEnum, nonEmpty(best.Label, best.ModelEnum), "openai",
+				fmt.Sprintf("codex vertical escalation R%d->R%d -> %s", curRank, r, best.ModelEnum), false, true
+		}
+		if !cloned {
+			work = slices.Clone(models)
+			cloned = true
+		}
+		work[picked.Index].Disabled = true
 	}
 	return "", "", "", "", "", false, false
 }
 
 func selectNextCodexAnnealRung(req AnnealingRequest, models []lsclient.ModelInfo) (alias, enum, label, family, note string, ok bool) {
+	if req.ModelsExplicit && len(models) == 0 {
+		return "", "", "", "", "", false
+	}
+	models = applyGuideFilterToModels(models, req.GuideAllowed)
 	curEnum := strings.TrimSpace(req.CurrentEnum)
 	curLabel := strings.TrimSpace(req.CurrentLabel)
 	curRank := InferModelCostRank(curLabel, curEnum, "")
@@ -873,11 +973,25 @@ func selectNextCodexAnnealRung(req AnnealingRequest, models []lsclient.ModelInfo
 
 	eval := buildCascadeEvalContextWithProfile(models, req.Buckets, req.Congestion, time.Time{}, req.ModelProfile)
 	models = codexRecoveryCandidates(eval, models, req.QuotaClass, req.Role, curRank-1)
-	cands := buildCodexCandidates(eval, models, curEnum, nil)
-	if picked, r, found := placement.SelectAnneal(cands, curRank, req.TaskCostTier, effQC, req.ReadOnly, req.AllowLiteFloor, codexExtraCmp(models)); found {
-		best := models[picked.Index]
-		return best.ModelEnum, codexEnumWithTierEffort(best, CostTierFromRank(r)), nonEmpty(best.Label, best.ModelEnum), "openai",
-			fmt.Sprintf("codex top-down anneal R%d->R%d (%s -> %s)", curRank, r, curDisplay, best.ModelEnum), true
+	work := models
+	cloned := false
+	for range len(models) {
+		cands := buildCodexCandidates(eval, work, curEnum, nil)
+		picked, r, found := placement.SelectAnneal(cands, curRank, req.TaskCostTier, effQC, req.ReadOnly, req.AllowLiteFloor, codexExtraCmp(work))
+		if !found {
+			break
+		}
+		best := work[picked.Index]
+		outEnum := codexEnumWithTierEffort(best, CostTierFromRank(r))
+		if !best.Disabled && guidePermits(req.GuideAllowed, outEnum, nonEmpty(best.Label, best.ModelEnum), best.ModelEnum) {
+			return best.ModelEnum, outEnum, nonEmpty(best.Label, best.ModelEnum), "openai",
+				fmt.Sprintf("codex top-down anneal R%d->R%d (%s -> %s)", curRank, r, curDisplay, best.ModelEnum), true
+		}
+		if !cloned {
+			work = slices.Clone(models)
+			cloned = true
+		}
+		work[picked.Index].Disabled = true
 	}
 	return "", "", "", "", "", false
 }

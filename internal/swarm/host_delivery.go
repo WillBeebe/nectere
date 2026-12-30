@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	swarmruntime "github.com/WillBeebe/nectere/v2/internal/swarm/runtime"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/state"
 )
@@ -18,9 +20,12 @@ const hostWakeKind = "host_wake_v1"
 // Keep the original bytes and recipient for idempotent host retries. A successful
 // RPC confirms message acceptance. Task completion requires its own commitment.
 type hostWakePayload struct {
-	Message     lsclient.SendMessageParams
-	Observation swarmruntime.WakeObservation
-	Enrollment  time.Time
+	Message           lsclient.SendMessageParams
+	Observation       swarmruntime.WakeObservation
+	Enrollment        time.Time
+	PolicySHA         string `json:"policy_sha256,omitempty"`
+	MemberModelEnum   string `json:"member_model_enum,omitempty"`
+	MemberModelSHA256 string `json:"member_model_sha256,omitempty"`
 }
 
 func (m *Manager) journalHostWake(ctx context.Context, o swarmruntime.WakeObservation, msg lsclient.SendMessageParams) error {
@@ -28,12 +33,21 @@ func (m *Manager) journalHostWake(ctx context.Context, o swarmruntime.WakeObserv
 	if err != nil {
 		return err
 	}
+	m.refreshChildEligibilitySnapshot(ls)
 	ls.mu.RLock()
 	mem := ls.aggregate.Member(o.MemberName)
-	if ls.aggregate.Status() != SwarmStatusActive || mem == nil || mem.State == MemberStateKilled || mem.ConversationID != o.ConversationID {
+	if ls.aggregate.Status() != SwarmStatusActive || mem == nil || mem.State == MemberStateKilled ||
+		mem.ConversationID != o.ConversationID || strings.TrimSpace(msg.CascadeID) != strings.TrimSpace(o.ConversationID) {
 		ls.mu.RUnlock()
 		return errors.New("host wake enrollment changed")
 	}
+	if eligErr := m.checkWakeObservationEligibilityLocked(ls, o, msg, ""); eligErr != nil {
+		ls.mu.RUnlock()
+		return eligErr
+	}
+	policySHA := modelguide.EligibilityPolicySHA()
+	memberModelEnum := mem.ModelEnum
+	memberModelSHA := claimModelSHA256(mem)
 	enrolled := mem.CreatedAt
 	o.Enrollment = enrolled
 	rootID := ls.swarmID
@@ -45,7 +59,10 @@ func (m *Manager) journalHostWake(ctx context.Context, o swarmruntime.WakeObserv
 	id := hostWakeKind + "/" + msg.ClientMessageID + "/" + enrolled.UTC().Format(time.RFC3339Nano)
 	rec, err := j.Get(o.SwarmID, id)
 	if errors.Is(err, os.ErrNotExist) {
-		payload, err := json.Marshal(hostWakePayload{Message: msg, Observation: o, Enrollment: enrolled})
+		payload, err := json.Marshal(hostWakePayload{
+			Message: msg, Observation: o, Enrollment: enrolled,
+			PolicySHA: policySHA, MemberModelEnum: memberModelEnum, MemberModelSHA256: memberModelSHA,
+		})
 		if err != nil {
 			return err
 		}
@@ -85,10 +102,27 @@ func (m *Manager) sendRecordedHostWake(ctx context.Context, rec state.OperationR
 	if err != nil {
 		return o, err
 	}
+	m.refreshChildEligibilitySnapshot(ls)
 	ls.mu.RLock()
 	mem := ls.aggregate.Member(rec.Actor)
 	valid := ls.aggregate.Status() == SwarmStatusActive && mem != nil && mem.State != MemberStateKilled && p.Enrollment.Equal(mem.CreatedAt) && mem.ConversationID == o.ConversationID
 	read := valid && o.Seq != 0 && o.DeliveryKey == "" && mem.LastReadSeq >= o.Seq
+	var eligErr error
+	if valid && rec.Phase != state.OperationConfirmed && !read {
+		curPolicySHA := modelguide.EligibilityPolicySHA()
+		switch {
+		case curPolicySHA == "" || modelguide.Err() != nil || modelguide.Active() == nil:
+			eligErr = errors.New("host wake model eligibility policy unavailable")
+		case strings.TrimSpace(p.PolicySHA) == "" || p.PolicySHA != curPolicySHA:
+			eligErr = fmt.Errorf("host wake eligibility policy_sha256 mismatch (got %q, want %q)", p.PolicySHA, curPolicySHA)
+		case mem.Transport != TransportExec && p.MemberModelEnum != "" && !strings.EqualFold(p.MemberModelEnum, mem.ModelEnum):
+			eligErr = fmt.Errorf("host wake member @%s model changed (%q -> %q)", mem.Name, p.MemberModelEnum, mem.ModelEnum)
+		case mem.Transport != TransportExec && p.MemberModelSHA256 != "" && p.MemberModelSHA256 != claimModelSHA256(mem):
+			eligErr = fmt.Errorf("host wake member @%s model fingerprint changed", mem.Name)
+		default:
+			eligErr = m.checkWakeObservationEligibilityLocked(ls, o, p.Message, p.PolicySHA)
+		}
+	}
 	ls.mu.RUnlock()
 	if !valid {
 		return o, errors.New("host wake enrollment expired")
@@ -99,9 +133,13 @@ func (m *Manager) sendRecordedHostWake(ctx context.Context, rec state.OperationR
 	advance := func(phase string) error {
 		rec.Revision++
 		rec.Phase = phase
-		rec.UpdatedAt = time.Now().UTC()
+		rec.UpdatedAt = maxTime(time.Now().UTC(), rec.UpdatedAt)
 		_, err := j.Advance(rec, rec.Revision-1)
 		return err
+	}
+	if eligErr != nil {
+		rec.Reason = eligErr.Error()
+		return o, errors.Join(eligErr, advance(state.OperationQuarantined))
 	}
 	if rec.Phase == state.OperationIntended {
 		if err := advance(state.OperationDispatching); err != nil {
@@ -150,6 +188,7 @@ func (m *Manager) resumeHostWakes(ctx context.Context) error {
 				continue
 			}
 			if ls, err := m.getLiveShallow(rec.SwarmID); err == nil {
+				m.refreshChildEligibilitySnapshot(ls)
 				ls.mu.RLock()
 				mem := ls.aggregate.Member(rec.Actor)
 				skip := mem == nil || mem.State == MemberStateKilled || mem.ConversationID != rec.FenceOwner || (rec.Phase == state.OperationConfirmed && mem.LastWokenSeq >= rec.ExpectedGeneration)

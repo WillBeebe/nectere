@@ -279,22 +279,66 @@ const (
 )
 
 type inboundRunHandle struct {
-	key               inboundExecKey
-	ctx               context.Context
-	cancel            context.CancelFunc
-	cascadeID         string
-	canceled          bool
-	cascadeCanceled   bool
-	midTaskSwitching  atomic.Bool
-	taperBusy         atomic.Bool
-	taperState        atomic.Uint32
-	switchEpoch       atomic.Uint64
-	switchMu          sync.Mutex
-	switchDone        chan struct{}
-	switchErr         error
-	guideWork         modelguide.Work
-	currentModelEnum  string
-	currentModelLabel string
+	key                 inboundExecKey
+	ctx                 context.Context
+	cancel              context.CancelFunc
+	cascadeID           string
+	canceled            bool
+	cascadeCanceled     bool
+	midTaskSwitching    atomic.Bool
+	taperBusy           atomic.Bool
+	taperState          atomic.Uint32
+	switchEpoch         atomic.Uint64
+	switchMu            sync.Mutex
+	switchDone          chan struct{}
+	switchErr           error
+	guideWork           modelguide.Work
+	eligibilityFacts    *modelguide.EligibilityFacts
+	eligibilityScope    modelguide.ProtectedScope
+	parentRevision      string
+	specRevision        int
+	eligibilityDenyCode string
+	eligibilityDenyMsg  string
+	eligibilityDenied   bool
+	currentModelEnum    string
+	currentModelLabel   string
+}
+
+func (r *inboundRunHandle) setEligibilityState(work modelguide.Work, res remoteEligibilityResult, specRevision int) {
+	if r == nil {
+		return
+	}
+	r.switchMu.Lock()
+	r.guideWork = work
+	if res.facts.Schema != "" {
+		r.eligibilityFacts = cloneEligibilityFacts(&res.facts)
+	}
+	r.eligibilityScope = mergeMonotonicScope(r.eligibilityScope, res.decision.EffectiveScope)
+	if r.parentRevision == "" && strings.TrimSpace(res.facts.ParentLinkage.Revision) != "" {
+		r.parentRevision = strings.TrimSpace(res.facts.ParentLinkage.Revision)
+	}
+	if r.specRevision == 0 && specRevision > 0 {
+		r.specRevision = specRevision
+	}
+	if !res.allowed() && !r.eligibilityDenied {
+		r.eligibilityDenied = true
+		r.eligibilityDenyCode = res.decision.Code
+		r.eligibilityDenyMsg = res.failureReason()
+	}
+	r.switchMu.Unlock()
+}
+
+func (r *inboundRunHandle) recordEligibilityDenial(code, reason string) {
+	if r == nil {
+		return
+	}
+	r.switchMu.Lock()
+	if !r.eligibilityDenied {
+		r.eligibilityDenied = true
+		r.eligibilityDenyCode = code
+		r.eligibilityDenyMsg = reason
+	}
+	r.switchMu.Unlock()
 }
 
 func (r *inboundRunHandle) setCurrentModel(enum, label string) {

@@ -42,6 +42,53 @@ func clearMemberWaitBarrier(member *model.MemberRecord) {
 	member.RedProbeFailures = 0
 }
 
+// MemberCursorGuard carries a caller-evaluated eligibility verdict for pure
+// ioNone cursor transitions. The zero value fails closed.
+// Pointer-containing fields precede scalar fields.
+type MemberCursorGuard struct {
+	PolicySHA         string
+	ExpectedPolicySHA string
+	Code              string
+	Reason            string
+	Allowed           bool
+}
+
+func (g MemberCursorGuard) check(memberName, op string) error {
+	gotSHA := strings.TrimSpace(g.PolicySHA)
+	wantSHA := strings.TrimSpace(g.ExpectedPolicySHA)
+	if wantSHA == "" || gotSHA == "" || gotSHA != wantSHA {
+		return fmt.Errorf("cannot %s @%s: stale or missing eligibility policy digest (got=%q want=%q)", op, memberName, gotSHA, wantSHA)
+	}
+	if !g.Allowed {
+		detail := strings.TrimSpace(g.Reason)
+		if detail == "" {
+			detail = strings.TrimSpace(g.Code)
+		}
+		if detail == "" {
+			detail = "eligibility denied"
+		}
+		return fmt.Errorf("cannot %s @%s: %s", op, memberName, detail)
+	}
+	return nil
+}
+
+func (a *Aggregate) ApplyMemberWaitGuarded(cmd MemberWaitCommand, guard MemberCursorGuard) (*model.MemberRecord, error) {
+	member, err := a.requireEnrollment(cmd.Expected)
+	if err != nil {
+		return nil, err
+	}
+	if member.State == model.MemberStateKilled {
+		return nil, fmt.Errorf("member @%s is killed", member.Name)
+	}
+	if a.meta == nil || cmd.Now.IsZero() {
+		return nil, fmt.Errorf("wait requires metadata and timestamp")
+	}
+	if err := guard.check(member.Name, "apply wait transition"); err != nil {
+		return nil, err
+	}
+	return a.ApplyMemberWait(cmd)
+}
+
 func (a *Aggregate) ApplyMemberWait(cmd MemberWaitCommand) (*model.MemberRecord, error) {
 	member, err := a.requireEnrollment(cmd.Expected)
 	if err != nil {
@@ -93,6 +140,20 @@ func (a *Aggregate) ApplyMemberWait(cmd MemberWaitCommand) (*model.MemberRecord,
 	return model.CloneMember(member), nil
 }
 
+func (a *Aggregate) RecordBoardPostGuarded(expected EnrollmentObservation, now time.Time, guard MemberCursorGuard) (*model.MemberRecord, error) {
+	member, err := a.requireEnrollment(expected)
+	if err != nil {
+		return nil, err
+	}
+	if member.State == model.MemberStateKilled {
+		return nil, fmt.Errorf("member @%s is killed", member.Name)
+	}
+	if err := guard.check(member.Name, "record board post"); err != nil {
+		return nil, err
+	}
+	return a.RecordBoardPost(expected, now)
+}
+
 func (a *Aggregate) RecordBoardPost(expected EnrollmentObservation, now time.Time) (*model.MemberRecord, error) {
 	member, err := a.requireEnrollment(expected)
 	if err != nil {
@@ -137,6 +198,20 @@ func (a *Aggregate) AdvancePromptCursor(expected EnrollmentObservation, seq uint
 	}
 	member.LastSeenPromptSeq = seq
 	return true
+}
+
+func (a *Aggregate) ResumeMemberForWorkGuarded(expected EnrollmentObservation, clearWait bool, now time.Time, guard MemberCursorGuard) (*model.MemberRecord, error) {
+	member, err := a.requireEnrollment(expected)
+	if err != nil {
+		return nil, err
+	}
+	if member.State == model.MemberStateKilled {
+		return nil, fmt.Errorf("member @%s is killed", member.Name)
+	}
+	if err := guard.check(member.Name, "resume member"); err != nil {
+		return nil, err
+	}
+	return a.ResumeMemberForWork(expected, clearWait, now)
 }
 
 // ResumeMemberForWork and MarkMemberMCPDetached are the stop-guard state
@@ -189,6 +264,23 @@ func (a *Aggregate) MarkMemberMCPDetached(expected EnrollmentObservation, now ti
 	}
 	a.setOwnedMemberState(member, "mcp_detached", now)
 	return model.CloneMember(member), nil
+}
+
+func (a *Aggregate) RecoverGhostWorkingMemberGuarded(expected EnrollmentObservation, now time.Time, guard MemberCursorGuard) (*model.MemberRecord, error) {
+	member, err := a.requireEnrollment(expected)
+	if err != nil {
+		return nil, err
+	}
+	if a.meta == nil || now.IsZero() {
+		return nil, fmt.Errorf("ghost working recovery requires metadata and timestamp")
+	}
+	if member.State != model.MemberStateWorking {
+		return nil, fmt.Errorf("member @%s is not working", expected.Name)
+	}
+	if err := guard.check(member.Name, "recover ghost member"); err != nil {
+		return nil, err
+	}
+	return a.RecoverGhostWorkingMember(expected, now)
 }
 
 // RecoverGhostWorkingMember transitions a 0-lease LS-IDLE member stuck in working

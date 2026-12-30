@@ -468,6 +468,7 @@ func (m *Manager) cancelTaskWithPreviewLocked(ls *liveSwarm, caller string, req 
 					commitment:   true,
 					taskName:     taskName,
 					generation:   priorGen,
+					deliveryKey:  fmt.Sprintf("stop-cancel-%s-g%d", taskName, priorGen),
 				})
 			}
 		}

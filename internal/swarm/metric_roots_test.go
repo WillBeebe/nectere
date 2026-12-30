@@ -571,6 +571,14 @@ func TestMetricRootsEligibilityAndExclusions(t *testing.T) {
 	h.advance(10 * time.Second)
 	explicitStress.finish(SwarmStatusCompleted, false)
 
+	// SpawnMember rightly fails closed (hold:unresolved_facts) on [unclassified] swarms;
+	// finish the [unclassified] root directly to preserve the metric-root exclusion check.
+	unclassified := h.initSwarm("conv-u1", "Run [unclassified]", "Normal", func(r *InitSwarmRequest) {
+		r.AutoDispatch = boolPtr(false)
+	})
+	h.advance(30 * time.Second)
+	unclassified.finish(SwarmStatusCompleted, false)
+
 	// 6. Tagged/prefixed benchmark, replay, stress, exercise, held-out, unclassified, replica.
 	excludedFixtures := []*swarmFixture{
 		child, cancelled, active, remoteParent, remoteCoord, explicitReplay, explicitStress,
@@ -580,7 +588,7 @@ func TestMetricRootsEligibilityAndExclusions(t *testing.T) {
 		finishSimple("conv-e1", "Run [exercise]", "Normal", SwarmStatusCompleted),
 		finishSimple("conv-h1", "Run [held-out]", "Normal", SwarmStatusCompleted),
 		finishSimple("conv-h2", "Normal", "usage_scope=held_out", SwarmStatusCompleted),
-		finishSimple("conv-u1", "Run [unclassified]", "Normal", SwarmStatusCompleted),
+		unclassified,
 		finishSimple("conv-rep1", "Run [replica]", "Normal", SwarmStatusCompleted),
 		finishSimple("exercise-conv-1", "Normal", "Normal", SwarmStatusCompleted),
 		finishSimple("held-out-conv-1", "Normal", "Normal", SwarmStatusCompleted),

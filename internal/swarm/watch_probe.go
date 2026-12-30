@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/reviewpolicy"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -35,6 +36,12 @@ type RemoteReviewTurnInspector interface {
 	InspectRemoteReviewTurn(ctx context.Context, swarmID string, mem *MemberRecord, task *TaskRecord) (RemoteReviewTurnStatus, error)
 }
 
+type permanentEligibilityError struct{ err error }
+
+func (e permanentEligibilityError) Error() string   { return e.err.Error() }
+func (e permanentEligibilityError) Unwrap() error   { return e.err }
+func (e permanentEligibilityError) Permanent() bool { return true }
+
 type remoteProbeCandidate struct {
 	swarmID         string
 	taskName        string
@@ -55,6 +62,8 @@ type remoteProbeCandidate struct {
 	pinnedOK      bool
 	identityOK    bool
 	sodOK         bool
+	eligibilityOK bool
+	policySHA     string
 	confirmedLoss bool
 }
 
@@ -434,7 +443,14 @@ func resolveRemoteComlinkProbeLocked(
 
 	// Validate strict separation of duties (SoD) and non-worker role invariants.
 	cand.sodOK = validateRemoteProbeSoDLocked(ls, rec, st, mem, cand.subjectWorkerID)
-	if cand.lifecycleOK && cand.pinnedOK && cand.assignmentOK && cand.identityOK && cand.sodOK && cand.transportKind == "comlink" {
+	curPolicySHA := strings.TrimSpace(modelguide.EligibilityPolicySHA())
+	if curPolicySHA != "" {
+		if dec := ls.reviewEligibilityLocked(mem, rec); dec.Allowed && strings.TrimSpace(dec.PolicySHA) == curPolicySHA {
+			cand.eligibilityOK = true
+			cand.policySHA = curPolicySHA
+		}
+	}
+	if cand.lifecycleOK && cand.pinnedOK && cand.assignmentOK && cand.identityOK && cand.sodOK && cand.eligibilityOK && cand.transportKind == "comlink" {
 		cand.taskSnap = cloneTask(rec)
 		cand.memSnap = cloneMember(mem)
 	}
@@ -752,6 +768,32 @@ func (m *Manager) probeRemoteComlinkReviewSlot(
 		action := evalRemoteProbeAction(cand, false, "unknown")
 		return ProbeSilentReviewResult{Action: action, Reviewer: cand.reviewer}, nil
 	}
+	if !cand.eligibilityOK || cand.memSnap == nil || cand.taskSnap == nil {
+		// eventum_probe.go may call resolveRemoteComlinkProbeLocked before refreshing
+		// a child swarm's parent eligibility snapshot; refresh once off-lock before
+		// failing closed so eligible child swarms are not starved and ineligible peers
+		// never receive a turn-inspection RPC or nil-snapshot dereference.
+		m.refreshChildEligibilitySnapshot(ls)
+		if err := m.rlockHydrated(ls); err == nil {
+			cand = resolveRemoteComlinkProbeLocked(m, ls, cand.swarmID, cand.taskName, cand.slotID, cand.reviewer, cand.generation, cand.epoch)
+			ls.mu.RUnlock()
+		}
+	}
+	if !cand.lifecycleOK || !cand.assignmentOK || !cand.pinnedOK || !cand.identityOK || !cand.sodOK {
+		action := evalRemoteProbeAction(cand, false, "unknown")
+		return ProbeSilentReviewResult{Action: action, Reviewer: cand.reviewer}, nil
+	}
+	if cand.confirmedLoss {
+		action := evalRemoteProbeAction(cand, true, "killed")
+		return ProbeSilentReviewResult{Action: action, Reviewer: cand.reviewer}, nil
+	}
+	if cand.transportKind != "comlink" {
+		action := evalRemoteProbeAction(cand, false, "unknown")
+		return ProbeSilentReviewResult{Action: action, Reviewer: cand.reviewer}, nil
+	}
+	if !cand.eligibilityOK || cand.memSnap == nil || cand.taskSnap == nil {
+		return ProbeSilentReviewResult{Action: "noop_not_pending", Reviewer: cand.reviewer}, nil
+	}
 
 	flightKey := watchProbeSlotKey{
 		mgr:      m,
@@ -787,23 +829,29 @@ func (m *Manager) probeRemoteComlinkReviewSlot(
 	}
 
 	// Re-verify all pinned custody, SoD, assignment, lifecycle, and dispatcher invariants under lock before dispatch.
+	m.refreshChildEligibilitySnapshot(ls)
 	if err := m.rlockHydrated(ls); err != nil {
 		return ProbeSilentReviewResult{Action: "noop_not_pending", Reviewer: cand.reviewer}, nil
 	}
 	latest := resolveRemoteComlinkProbeLocked(m, ls, cand.swarmID, cand.taskName, cand.slotID, cand.reviewer, cand.generation, cand.epoch)
 	ls.mu.RUnlock()
 
-	if !latest.lifecycleOK || !latest.assignmentOK || !latest.pinnedOK || !latest.identityOK || !latest.sodOK || latest.transportKind != "comlink" {
+	if !latest.lifecycleOK || !latest.assignmentOK || !latest.pinnedOK || !latest.identityOK || !latest.sodOK || !latest.eligibilityOK || latest.transportKind != "comlink" {
+		return ProbeSilentReviewResult{Action: "noop_not_pending", Reviewer: cand.reviewer}, nil
+	}
+	curPolicySHA := strings.TrimSpace(modelguide.EligibilityPolicySHA())
+	if curPolicySHA == "" || latest.policySHA != curPolicySHA || (strings.TrimSpace(cand.policySHA) != "" && strings.TrimSpace(cand.policySHA) != curPolicySHA) {
 		return ProbeSilentReviewResult{Action: "noop_not_pending", Reviewer: cand.reviewer}, nil
 	}
 	if latest.confirmedLoss {
 		return ProbeSilentReviewResult{Action: "confirmed_loss", Reviewer: latest.reviewer}, nil
 	}
 	if latest.memSnap == nil || latest.taskSnap == nil ||
-		latest.memSnap.PublicID != cand.memSnap.PublicID ||
-		latest.taskSnap.Generation != cand.taskSnap.Generation ||
-		latest.taskSnap.ReportHash != cand.taskSnap.ReportHash ||
-		latest.taskSnap.ReviewSubjectDigest != cand.taskSnap.ReviewSubjectDigest {
+		(cand.memSnap != nil && (latest.memSnap.PublicID != cand.memSnap.PublicID ||
+			(strings.TrimSpace(cand.memSnap.ModelEnum) != "" && !strings.EqualFold(strings.TrimSpace(cand.memSnap.ModelEnum), strings.TrimSpace(latest.memSnap.ModelEnum))))) ||
+		(cand.taskSnap != nil && (latest.taskSnap.Generation != cand.taskSnap.Generation ||
+			latest.taskSnap.ReportHash != cand.taskSnap.ReportHash ||
+			latest.taskSnap.ReviewSubjectDigest != cand.taskSnap.ReviewSubjectDigest)) {
 		return ProbeSilentReviewResult{Action: "noop_not_pending", Reviewer: latest.reviewer}, nil
 	}
 
@@ -817,7 +865,12 @@ func (m *Manager) probeRemoteComlinkReviewSlot(
 	handedOff = true
 
 	// Canonical remote review dispatch via Manager.dispatchRemote (same path as ReportWork & deliverReviewSlotRepairWake).
+	expectedModelEnum := latest.memSnap.ModelEnum
+	expectedPolicySHA := latest.policySHA
 	m.dispatchRemote(ls, latest.taskSnap, latest.memSnap, true, func(callCtx context.Context) error {
+		if !canDispatchRemoteReview(ls, latest.memSnap.Name, latest.taskSnap.Name, expectedModelEnum, expectedPolicySHA) {
+			return permanentEligibilityError{err: errEligibilityDenied}
+		}
 		watchProbeCoord.markSendStarted(flightKey, latest.generation, latest.epoch, latest.reportHash)
 		dErr := disp.DispatchRemoteReview(callCtx, latest.swarmID, latest.memSnap, latest.taskSnap, latest.primaryDig, latest.artBytes)
 		watchProbeCoord.markSendFinished(flightKey, latest.generation, latest.epoch, latest.reportHash, probeID, m.nowForLineage().UTC(), dErr)

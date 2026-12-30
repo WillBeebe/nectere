@@ -24,6 +24,7 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/rework"
 	"github.com/WillBeebe/nectere/v2/internal/harness"
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	taperpolicy "github.com/WillBeebe/nectere/v2/internal/modeltaper/policy"
 )
 
@@ -594,6 +595,10 @@ func memoryRoot(ls *liveSwarm) string {
 // checkpoint, member preferences and future turns unchanged. The host
 // catalog must explicitly support the adjacent effort.
 func memoryEffort(models []lsclient.ModelInfo, current, tier string, delta int) string {
+	return memoryEffortWithGuide(models, current, tier, delta, nil)
+}
+
+func memoryEffortWithGuide(models []lsclient.ModelInfo, current, tier string, delta int, guideAllowed func(enum, label, alias string) bool) string {
 	base, effort := codexmodel.SplitEffort(current)
 	levels := []string{"low", "medium", "high", "xhigh"}
 	i := slices.Index(levels, effort)
@@ -602,11 +607,37 @@ func memoryEffort(models []lsclient.ModelInfo, current, tier string, delta int) 
 		return current
 	}
 	for _, model := range models {
+		if model.Disabled {
+			continue
+		}
 		if model.ModelEnum == base && slices.Contains(model.SupportedReasoningEfforts, levels[i+delta]) {
-			return base + ":" + levels[i+delta]
+			cand := base + ":" + levels[i+delta]
+			if !guidePermits(guideAllowed, cand, nonEmpty(model.Label, base), base) {
+				return current
+			}
+			return cand
 		}
 	}
 	return current
+}
+
+func memoryEligibilityPredicateLocked(ls *liveSwarm, t *TaskRecord, member *MemberRecord) func(enum, label, alias string) bool {
+	if ls == nil || !ls.aggregate.Hydrated() {
+		return func(string, string, string) bool { return false }
+	}
+	if member != nil {
+		return memberGuidePredicateLocked(ls, member, t, true, false)
+	}
+	return func(enum, label, alias string) bool {
+		opt := ls.eligibilityOptionsForTaskLocked(nil, t)
+		var work modelguide.Work
+		if t != nil {
+			work = modelGuideWork(RoleWorker, t.CostTier, t.ReadOnly, t.RequiredAgent, t.Name, t.Purpose)
+		} else {
+			work = modelGuideWork(RoleWorker, "", false)
+		}
+		return evaluateEligibilityDecision(work, nil, t, opt, enum, label, alias).Allowed
+	}
 }
 
 func (m *Manager) memoryWakeModelLocked(ls *liveSwarm, t *TaskRecord, member *MemberRecord, current string, meta map[string]string) string {
@@ -620,6 +651,7 @@ func (m *Manager) memoryWakeModelLocked(ls *liveSwarm, t *TaskRecord, member *Me
 	if !p.StartRoutingEnabled || !isTaperActuatingMode(p.Mode) || p.TreatmentPct != 100 || !backend.Resident || src != DecisionTrafficSourceLive {
 		return current
 	}
+	guideAllowed := memoryEligibilityPredicateLocked(ls, t, member)
 	meta["duration_start_evaluated"] = "true"
 	if m.memory.rework {
 		// Both arms get the same pre-submission forecast. Only a flagged
@@ -635,13 +667,13 @@ func (m *Manager) memoryWakeModelLocked(ls *liveSwarm, t *TaskRecord, member *Me
 		meta["rework_risk_bps"] = strconv.Itoa(risk)
 		meta["rework_flag"] = strconv.FormatBool(flag)
 		if m.memory.adaptive {
-			return m.adaptiveRepairLocked(ls, t, current, flag, meta)
+			return m.adaptiveRepairWithGuideLocked(ls, t, member, current, flag, meta, guideAllowed)
 		}
 		if !flag || ls.memoryArm != experience.AssistArm {
 			return current
 		}
 		meta["rework_check"] = "true"
-		next := memoryEffort(m.recoveryModelsSnapshot(), current, t.CostTier, 1)
+		next := memoryEffortWithGuide(m.recoveryModelsSnapshotFiltered(guideAllowed), current, t.CostTier, 1, guideAllowed)
 		if next != current {
 			meta["rework_effort_requested"] = "true"
 			meta["duration_effort_requested"] = "true"
@@ -653,7 +685,7 @@ func (m *Manager) memoryWakeModelLocked(ls *liveSwarm, t *TaskRecord, member *Me
 	}
 	f := m.taskForecastLocked(ls, t)
 	delta := memoryPrior(f, t.ReadOnly, true, t.GraphDifficultyPrior) - t.GraphDifficultyPrior
-	next := memoryEffort(m.recoveryModelsSnapshot(), current, t.CostTier, delta)
+	next := memoryEffortWithGuide(m.recoveryModelsSnapshotFiltered(guideAllowed), current, t.CostTier, delta, guideAllowed)
 	if next != current {
 		meta["duration_effort_requested"] = "true"
 		if delta < 0 {

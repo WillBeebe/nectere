@@ -42,6 +42,7 @@ func (m *Manager) ReconcileRestartedSwarms() RestartRecoverySummary {
 	sort.Slice(swarms, func(i, j int) bool { return swarms[i].swarmID < swarms[j].swarmID })
 
 	for _, ls := range swarms {
+		m.refreshChildEligibilitySnapshot(ls)
 		if err := m.lockHydrated(ls); err != nil {
 			continue
 		}
@@ -69,7 +70,7 @@ func (m *Manager) ReconcileRestartedSwarms() RestartRecoverySummary {
 				}
 				if isRemoteSwarmMember(am) {
 					activeRemoteSet[t.Name] = struct{}{}
-				} else if isRestartWakeableLocalAssignee(am) {
+				} else if isRestartWakeableLocalAssignee(am) && ls.memberCursorGuardLocked(am, t.Name, false).Allowed {
 					localSet[am.Name] = struct{}{}
 					localTaskNames[t.Name] = struct{}{}
 				}
@@ -85,7 +86,7 @@ func (m *Manager) ReconcileRestartedSwarms() RestartRecoverySummary {
 						}
 						if isRemoteSwarmMember(wm) {
 							reportedRemoteSet[t.Name] = struct{}{}
-						} else if isRestartWakeableLocalWitness(wm) {
+						} else if isRestartWakeableLocalWitness(wm) && ls.memberCursorGuardLocked(wm, t.Name, true).Allowed {
 							localSet[wm.Name] = struct{}{}
 							localTaskNames[t.Name] = struct{}{}
 						}
@@ -112,7 +113,7 @@ func (m *Manager) ReconcileRestartedSwarms() RestartRecoverySummary {
 			if mem == nil || mem.State == MemberStateKilled || mem.ConversationID == "" || isRemoteSwarmMember(mem) {
 				continue
 			}
-			if memberHasPendingWake(mem) {
+			if memberHasPendingWake(mem) && ls.memberCursorGuardLocked(mem, "", mem.Role == RoleVerifier).Allowed {
 				preExistingWakes = append(preExistingWakes, wakeRequest{
 					swarmID:    ls.swarmID,
 					memberName: mem.Name,
@@ -128,7 +129,7 @@ func (m *Manager) ReconcileRestartedSwarms() RestartRecoverySummary {
 		if len(localSet) == 0 && !wakeCoord {
 			ls.mu.Unlock()
 			if m.waker != nil {
-				for _, wk := range preExistingWakes {
+				for _, wk := range m.filterEligibleWakeRequests(ls, preExistingWakes) {
 					m.waker.ScheduleEvent(wk)
 				}
 			}
@@ -234,7 +235,7 @@ func (m *Manager) ReconcileRestartedSwarms() RestartRecoverySummary {
 		ls.mu.Unlock()
 
 		if m.waker != nil {
-			for _, wk := range wakes {
+			for _, wk := range m.filterEligibleWakeRequests(ls, wakes) {
 				m.waker.ScheduleEvent(wk)
 			}
 		}

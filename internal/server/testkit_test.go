@@ -38,6 +38,9 @@ func (l *tkStubLS) GetModels(context.Context) ([]lsclient.ModelInfo, error) {
 	return append([]lsclient.ModelInfo(nil), l.models...), nil
 }
 func (l *tkStubLS) ResolveModel(_ context.Context, q string) (lsclient.ResolvedModel, error) {
+	if enum, label, _, _, ok := swarm.CanonicalModelSpec(q); ok && enum != "" {
+		return lsclient.ResolvedModel{Enum: enum, Label: label}, nil
+	}
 	return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_PRO_HIGH", Label: q}, nil
 }
 func (l *tkStubLS) StartCascade(context.Context, lsclient.StartCascadeParams) (string, error) {

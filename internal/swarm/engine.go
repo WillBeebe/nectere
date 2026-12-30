@@ -490,6 +490,7 @@ func (m *Manager) RecordMCPActivity(convID string) {
 		if !needsRecovery {
 			continue
 		}
+		m.refreshChildEligibilitySnapshot(ls)
 		if m.lockHydrated(ls) != nil {
 			continue
 		}
@@ -499,15 +500,21 @@ func (m *Manager) RecordMCPActivity(convID string) {
 		}
 		changed := false
 		if mem = ls.aggregate.Member(cm.MemberName); mem != nil && mem.State != MemberStateKilled && mem.ConversationID == cid {
+			resumedOK := true
 			if mem.State == MemberStateMCPDetached {
-				if _, rErr := ls.aggregate.ResumeMemberForWork(lifecycle.ObserveEnrollment(mem), false, now); rErr == nil {
+				guard := ls.memberCursorGuardLocked(mem, "", mem.Role == RoleVerifier)
+				if _, rErr := ls.aggregate.ResumeMemberForWorkGuarded(lifecycle.ObserveEnrollment(mem), false, now, guard); rErr == nil {
 					changed = true
+				} else {
+					resumedOK = false
 				}
 			}
-			for _, ev := range ls.aggregate.Attention() {
-				if ev.Pending && ev.Kind == "mcp_detached" && ev.MemberName == mem.Name {
-					if _, rErr := ls.aggregate.ResolveAttention(ev, " [auto-resolved: member MCP activity resumed]"); rErr == nil {
-						changed = true
+			if resumedOK {
+				for _, ev := range ls.aggregate.Attention() {
+					if ev.Pending && ev.Kind == "mcp_detached" && ev.MemberName == mem.Name {
+						if _, rErr := ls.aggregate.ResolveAttention(ev, " [auto-resolved: member MCP activity resumed]"); rErr == nil {
+							changed = true
+						}
 					}
 				}
 			}
@@ -853,6 +860,8 @@ func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBac
 	m.waker.SetSwarmPrefixCallback(m.buildMultiSwarmWakePrefix)
 	m.waker.SetSteeringPrefixCallback(m.buildMemberSteeringWakeContext)
 	m.waker.SetCancelRemoteCallback(m.cancelRemoteTask)
+	m.waker.SetScheduleGuard(m.checkWakeEligibility)
+	m.waker.SetPreSendGuard(m.CheckWakeSendEligibility)
 	m.promptSupervisor = newSwarmPromptSupervisor(m, ls, m.hostRuntime, 800*time.Millisecond)
 
 	if err := m.loadExistingSwarms(); err != nil {

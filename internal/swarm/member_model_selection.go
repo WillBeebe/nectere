@@ -12,6 +12,7 @@ import (
 
 	"github.com/WillBeebe/nectere/v2/internal/faritext"
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -169,6 +170,179 @@ func (ls *liveSwarm) inferSpawnCostTierLocked(taskName, taskPrefix string) strin
 	return tier
 }
 
+func buildCandidateMember(mem *MemberRecord, names ...string) MemberRecord {
+	cand := *mem
+	if len(names) > 0 {
+		cand.ModelEnum = names[0]
+		cand.ModelLabel = ""
+		cand.ModelRequested = ""
+		if len(names) > 1 {
+			cand.ModelLabel = names[1]
+		}
+		if len(names) > 2 {
+			cand.ModelRequested = names[2]
+		}
+		fam := inferModelFamily(cand.ModelLabel, cand.ModelEnum, cand.ModelRequested)
+		if fam == "other" {
+			fam = ""
+		}
+		cand.ModelFamily = fam
+		cand.ProviderFamily = fam
+	}
+	return cand
+}
+
+func (ls *liveSwarm) lookupTaskLocked(taskName string) *TaskRecord {
+	if ls == nil || !ls.aggregate.Hydrated() {
+		return nil
+	}
+	raw := strings.TrimSpace(taskName)
+	if raw == "" {
+		return nil
+	}
+	if t := ls.aggregate.Task(sanitizeName(raw)); t != nil {
+		return t
+	}
+	return ls.aggregate.Task(raw)
+}
+
+func (ls *liveSwarm) primaryActiveTaskForMemberLocked(memberName string) *TaskRecord {
+	if ls == nil || !ls.aggregate.Hydrated() || strings.TrimSpace(memberName) == "" {
+		return nil
+	}
+	for _, a := range ls.aggregate.ActiveAssignments(memberName) {
+		if t := ls.lookupTaskLocked(a.Name); t != nil {
+			return t
+		}
+		return &TaskRecord{
+			Name:          a.Name,
+			Purpose:       a.Purpose,
+			CostTier:      a.CostTier,
+			ReadOnly:      a.ReadOnly,
+			RequiredAgent: a.RequiredAgent,
+		}
+	}
+	if inFlight := ls.inFlightClaimByAssignee[memberName]; inFlight != "" {
+		if t := ls.lookupTaskLocked(inFlight); t != nil {
+			return t
+		}
+	}
+	for _, tn := range ls.aggregate.TaskOrder() {
+		if t := ls.aggregate.Task(tn); t != nil && !IsTaskTerminalStatus(t.Status) && slices.Contains(t.RequiredWitnesses, memberName) {
+			return t
+		}
+	}
+	return nil
+}
+
+// checkMemberCandidateEligibilityLocked validates a candidate model for mem
+// against fari/model-eligibility/v1 across every active assignment, any
+// in-flight ClaimTask lease (inFlightClaimByAssignee), every non-terminal task
+// listing mem in RequiredWitnesses (regardless of role), and explicit rec.
+func checkMemberCandidateEligibilityLocked(ls *liveSwarm, mem *MemberRecord, rec *TaskRecord, codex, isFallback, clearPriorFallback bool, names ...string) error {
+	if mem == nil {
+		return nil
+	}
+	if ls == nil || !ls.aggregate.Hydrated() {
+		return checkEligibility(unresolvedEligibilityDecision(modelguide.ProtectedScope{}, "unhydrated swarm"), mem.Role)
+	}
+	cand := buildCandidateMember(mem, names...)
+	if clearPriorFallback {
+		cand.FallbackFrom3P = false
+	}
+	evalOpt := func(t *TaskRecord) eligibilityOptions {
+		opt := ls.eligibilityOptionsForTaskLocked(&cand, t)
+		applyMemberPinToEligibilityOptions(mem, &opt, codex, isFallback)
+		return opt
+	}
+	checkedWorker := make(map[string]bool)
+	checkedReview := make(map[string]bool)
+	checkWorker := func(t *TaskRecord, label string) error {
+		if t != nil {
+			if checkedWorker[t.Name] {
+				return nil
+			}
+			checkedWorker[t.Name] = true
+		}
+		if err := checkEligibility(eligibilityForTask(&cand, t, evalOpt(t)), RoleWorker); err != nil {
+			if t != nil {
+				return fmt.Errorf("%s %q: %w", label, t.Name, err)
+			}
+			return err
+		}
+		return nil
+	}
+	checkReview := func(t *TaskRecord) error {
+		if t != nil {
+			if checkedReview[t.Name] {
+				return nil
+			}
+			checkedReview[t.Name] = true
+		}
+		if err := checkEligibility(reviewEligibility(&cand, t, evalOpt(t)), RoleVerifier); err != nil {
+			if t != nil {
+				return fmt.Errorf("review task %q: %w", t.Name, err)
+			}
+			return err
+		}
+		return nil
+	}
+	for _, a := range ls.aggregate.ActiveAssignments(mem.Name) {
+		t := ls.lookupTaskLocked(a.Name)
+		if t == nil {
+			t = &TaskRecord{
+				Name:          a.Name,
+				Purpose:       a.Purpose,
+				CostTier:      a.CostTier,
+				ReadOnly:      a.ReadOnly,
+				RequiredAgent: a.RequiredAgent,
+			}
+		}
+		if err := checkWorker(t, "task"); err != nil {
+			return err
+		}
+	}
+	if inFlight := ls.inFlightClaimByAssignee[mem.Name]; inFlight != "" {
+		t := ls.lookupTaskLocked(inFlight)
+		if t == nil {
+			return checkEligibility(unresolvedEligibilityDecision(modelguide.ProtectedScope{}, fmt.Sprintf("in-flight claim task %q missing", inFlight)), RoleWorker)
+		}
+		if err := checkWorker(t, "in-flight task"); err != nil {
+			return err
+		}
+	}
+	for _, t := range ls.aggregate.Tasks() {
+		if t == nil || IsTaskTerminalStatus(t.Status) || !slices.Contains(t.RequiredWitnesses, mem.Name) {
+			continue
+		}
+		if err := checkReview(t); err != nil {
+			return err
+		}
+	}
+	if rec != nil {
+		if mem.Role == RoleVerifier || slices.Contains(rec.RequiredWitnesses, mem.Name) {
+			if err := checkReview(rec); err != nil {
+				return err
+			}
+		} else if err := checkWorker(rec, "task"); err != nil {
+			return err
+		}
+	}
+	if len(checkedWorker) == 0 && len(checkedReview) == 0 {
+		if mem.Role == RoleVerifier {
+			return checkReview(nil)
+		}
+		return checkEligibility(eligibilityForTask(&cand, nil, evalOpt(nil)), mem.Role)
+	}
+	return nil
+}
+
+func memberGuidePredicateLocked(ls *liveSwarm, mem *MemberRecord, rec *TaskRecord, codex, clearPriorFallback bool) func(enum, label, alias string) bool {
+	return func(enum, label, alias string) bool {
+		return checkMemberCandidateEligibilityLocked(ls, mem, rec, codex, false, clearPriorFallback, enum, label, alias) == nil
+	}
+}
+
 // SwitchModel updates a member's pinned model for subsequent turns without killing its conversation.
 func (m *Manager) SwitchModel(ctx context.Context, swarmID, callerConvID, targetName, modelQuery string) (*MemberRecord, error) {
 	ls, caller, err := m.resolveSwarmAndMember(swarmID, callerConvID)
@@ -187,6 +361,7 @@ func (m *Manager) SwitchModel(ctx context.Context, swarmID, callerConvID, target
 	if err != nil {
 		return nil, err
 	}
+	m.refreshChildEligibilitySnapshot(ls)
 
 	ls.mu.Lock()
 	unlocked := false
@@ -199,7 +374,7 @@ func (m *Manager) SwitchModel(ctx context.Context, swarmID, callerConvID, target
 	if err != nil {
 		return nil, err
 	}
-	if err := checkMemberModelGuideLocked(ls, mem, "", enum, label, modelQuery); err != nil {
+	if err := checkMemberCandidateEligibilityLocked(ls, mem, nil, m.isCodexMember(mem), false, true, enum, label, modelQuery); err != nil {
 		return nil, err
 	}
 	newFamily := inferModelFamily(label, enum, modelQuery)
@@ -228,8 +403,15 @@ func (m *Manager) SwitchModel(ctx context.Context, swarmID, callerConvID, target
 	if m.bucketCtrl != nil {
 		newBucketID = m.bucketCtrl.BucketForModel(nonEmpty(enum, modelQuery), label)
 	}
-	mem, switchErr := ls.aggregate.SwitchMemberModel(lifecycle.MemberModelSwitch{Expected: lifecycle.ObserveEnrollment(mem), Requested: modelQuery, Enum: enum, Label: label, Family: newFamily,
-		CostTier: CostTierFromRank(newRank), BucketID: newBucketID, UpdateBucket: m.bucketCtrl != nil, ExplicitPin: m.isCodexMember(mem) || (callerRec != nil && callerRec.Role == RoleCoordinator), Now: now})
+	sw := lifecycle.MemberModelSwitch{
+		Expected: lifecycle.ObserveEnrollment(mem), Requested: modelQuery, Enum: enum, Label: label, Family: newFamily,
+		CostTier: CostTierFromRank(newRank), BucketID: newBucketID, UpdateBucket: m.bucketCtrl != nil,
+		ExplicitPin: m.isCodexMember(mem) || (callerRec != nil && callerRec.Role == RoleCoordinator), Now: now,
+	}
+	if guardErr := prepareMemberModelSwitchGuardLocked(ls, mem, ls.primaryActiveTaskForMemberLocked(mem.Name), &sw, true); guardErr != nil {
+		return nil, guardErr
+	}
+	mem, switchErr := ls.aggregate.SwitchMemberModel(sw)
 	if switchErr != nil {
 		return nil, switchErr
 	}
@@ -399,6 +581,14 @@ func (m *Manager) tryAnnealMemberModelWithMinRankLocked(ls *liveSwarm, mem *Memb
 		trigger = "wtu_ctx"
 	}
 
+	rec := ls.lookupTaskLocked(taskName)
+	if rec == nil {
+		rec = ls.primaryActiveTaskForMemberLocked(mem.Name)
+	}
+	guideAllowed := memberGuidePredicateLocked(ls, mem, rec, codex, false)
+	modelsExplicit := len(models) > 0 || codex
+	models = applyGuideFilterToModels(models, guideAllowed)
+
 	taskReadOnly, taskCostTier := memberAnnealTaskContextLocked(ls, mem, taskName)
 	warmLease := mem.KickoffDelivered || mem.TasksCompleted > 0 || mem.ContractPosted || mem.StepAnnealEligible || mem.PostCount > 0
 	curLabel := nonEmpty(mem.ModelLabel, mem.ModelRequested)
@@ -418,9 +608,11 @@ func (m *Manager) tryAnnealMemberModelWithMinRankLocked(ls *liveSwarm, mem *Memb
 		Buckets:        bc,
 		ModelProfile:   driverModelProfile(m.ls),
 		Congestion:     cong,
+		GuideAllowed:   guideAllowed,
+		ModelsExplicit: modelsExplicit,
 	})
 	if !ok || nextEnum == "" || strings.EqualFold(nextEnum, mem.ModelEnum) ||
-		checkMemberModelGuideLocked(ls, mem, taskName, nextEnum, nextLabel, alias) != nil {
+		checkMemberCandidateEligibilityLocked(ls, mem, rec, codex, false, false, nextEnum, nextLabel, alias) != nil {
 		return false, ""
 	}
 	newRank := InferModelCostRank(nextLabel, nextEnum, alias)
@@ -455,12 +647,16 @@ func (m *Manager) tryAnnealMemberModelWithMinRankLocked(ls *liveSwarm, mem *Memb
 	if codex {
 		prevModelRef = nonEmpty(mem.ModelEnum, prevModelRef)
 	}
-	next, err := ls.aggregate.AdaptMemberModel(lifecycle.AutomaticModelChange{
+	ch := lifecycle.AutomaticModelChange{
 		Expected: lifecycle.ObserveMemberModel(mem), Kind: lifecycle.ModelAnneal,
 		Requested: nonEmpty(alias, nextEnum), Enum: nextEnum, Label: nextLabel,
 		Family: nonEmpty(nextFam, inferModelFamily(nextLabel, nextEnum, alias)), CostTier: CostTierFromRank(newRank),
 		BucketID: newBid, UpdateBucket: true, PreviousModel: prevModelRef, Now: now,
-	})
+	}
+	if err := prepareAutomaticModelChangeGuardLocked(ls, mem, rec, &ch); err != nil {
+		return false, ""
+	}
+	next, err := ls.aggregate.AdaptMemberModel(ch)
 	if err != nil {
 		return false, ""
 	}
@@ -540,7 +736,7 @@ func (m *Manager) maybeAnnealEligibleWorkerLocked(ls *liveSwarm, mem *MemberReco
 // rungs, and cascading exhausted 3P verifiers to checkpoint-diverse Google models unless
 // RequireStrictCrossFamily is set) without killing its conversation.
 func (manager *Manager) escalateMemberLocked(ls *liveSwarm, memberName, reason string, liveCodexModels []lsclient.ModelInfo) (string, bool) {
-	return manager.escalateMemberForTaskWithOptionsLocked(ls, memberName, reason, nil, false, liveCodexModels)
+	return manager.escalateMemberForTaskWithOptionsLocked(ls, memberName, reason, ls.primaryActiveTaskForMemberLocked(memberName), false, liveCodexModels)
 }
 
 func (manager *Manager) escalateMemberForTaskLocked(ls *liveSwarm, memberName, reason string, rec *TaskRecord) (string, bool) {
@@ -552,13 +748,16 @@ func (manager *Manager) escalateMemberForTaskLocked(ls *liveSwarm, memberName, r
 // via SelectNextVerticalRung. When jumpToCeiling is true, it jumps directly to the
 // highest healthy rung under maxCostTierRankLocked instead of stepping 1 rung at a time.
 func (manager *Manager) escalateMemberWithOptionsLocked(ls *liveSwarm, memberName, reason string, jumpToCeiling bool) (string, bool) {
-	return manager.escalateMemberForTaskWithOptionsLocked(ls, memberName, reason, nil, jumpToCeiling, nil)
+	return manager.escalateMemberForTaskWithOptionsLocked(ls, memberName, reason, ls.primaryActiveTaskForMemberLocked(memberName), jumpToCeiling, nil)
 }
 
 func (manager *Manager) escalateMemberForTaskWithOptionsLocked(ls *liveSwarm, memberName, reason string, rec *TaskRecord, jumpToCeiling bool, liveCodexModels []lsclient.ModelInfo) (string, bool) {
 	mem := ls.aggregate.Member(memberName)
 	if mem == nil || mem.State == MemberStateKilled {
 		return "", false
+	}
+	if rec == nil {
+		rec = ls.primaryActiveTaskForMemberLocked(memberName)
 	}
 	codex := manager.isCodexMember(mem)
 	if (mem.ExplicitModelPin && (!mem.AllowSpillover || codex)) || (codex && !IsCodexModelCatalog(liveCodexModels)) {
@@ -585,18 +784,22 @@ func (manager *Manager) escalateMemberForTaskWithOptionsLocked(ls *liveSwarm, me
 		cong = manager.CongestionSnapshot()
 	}
 	reheatedLabel := ""
-	taskName := ""
-	if rec != nil {
-		taskName = rec.Name
+	guideAllowed := memberGuidePredicateLocked(ls, mem, rec, codex, false)
+	hasLiveCatalog := codex
+	for _, m := range models {
+		if m.QuotaKnown || m.Disabled || strings.TrimSpace(m.BucketID) != "" {
+			hasLiveCatalog = true
+			break
+		}
 	}
 	if mem.AnnealStep > 0 && (mem.InitialModel != "" || mem.AnnealedFrom != "") {
 		reheatQuery := nonEmpty(mem.AnnealedFrom, mem.InitialModel)
-		if alias, nextEnum, nextLabel, nextFam, nextBid, nextRank, rOK := resolveMemberReheat(mem, reheatQuery, models, bc, cong, codex); rOK &&
+		if alias, nextEnum, nextLabel, nextFam, nextBid, nextRank, rOK := resolveMemberReheatWithGuide(mem, reheatQuery, models, codex, bc, cong, codex, guideAllowed); rOK &&
 			!strings.EqualFold(nextEnum, mem.ModelEnum) &&
 			(maxRank <= 0 || nextRank <= maxRank) {
 			bucketBlocked := bc != nil && nextBid != "" &&
 				(bc.IsBucketFrozen(nextBid) || (!UsesVerifierReserve(mem.QuotaClass, mem.Role) && bc.IsVerifierReserveActive(nextBid)))
-			if !bucketBlocked && checkMemberModelGuideLocked(ls, mem, taskName, nextEnum, nextLabel, alias) == nil {
+			if !bucketBlocked && checkMemberCandidateEligibilityLocked(ls, mem, rec, codex, false, false, nextEnum, nextLabel, alias) == nil {
 				prevEnumRaw, prevLabelRaw, prevReqRaw := mem.ModelEnum, mem.ModelLabel, mem.ModelRequested
 				prevLabel := nonEmpty(mem.ModelLabel, nonEmpty(mem.ModelRequested, "default"))
 				now := time.Now().UTC()
@@ -607,11 +810,15 @@ func (manager *Manager) escalateMemberForTaskWithOptionsLocked(ls *liveSwarm, me
 				if rec != nil && rec.Generation > blockGen {
 					blockGen = rec.Generation
 				}
-				next, err := ls.aggregate.AdaptMemberModel(lifecycle.AutomaticModelChange{
+				ch := lifecycle.AutomaticModelChange{
 					Expected: lifecycle.ObserveMemberModel(mem), Kind: lifecycle.ModelReheat,
 					Requested: alias, Enum: nextEnum, Label: nextLabel, Family: nextFam, CostTier: CostTierFromRank(nextRank),
 					BucketID: nextBid, UpdateBucket: true, BlockGeneration: blockGen, Now: now,
-				})
+				}
+				if err := prepareAutomaticModelChangeGuardLocked(ls, mem, rec, &ch); err != nil {
+					return "", false
+				}
+				next, err := ls.aggregate.AdaptMemberModel(ch)
 				if err != nil {
 					return "", false
 				}
@@ -687,13 +894,6 @@ func (manager *Manager) escalateMemberForTaskWithOptionsLocked(ls *liveSwarm, me
 		customLadder = ls.aggregate.EscalationLadder()
 	}
 
-	hasLiveCatalog := codex
-	for _, m := range models {
-		if m.QuotaKnown || m.Disabled || strings.TrimSpace(m.BucketID) != "" {
-			hasLiveCatalog = true
-			break
-		}
-	}
 	var evalModels []lsclient.ModelInfo
 	if hasLiveCatalog {
 		evalModels = models
@@ -702,7 +902,8 @@ func (manager *Manager) escalateMemberForTaskWithOptionsLocked(ls *liveSwarm, me
 		// entry so SelectNextVerticalRung still honors the canonical ladder while still enforcing
 		// MaxRank and skipping any actually-frozen/disabled catalog rungs.
 		if !codex && !jumpToCeiling && !UsesVerifierReserve(mem.QuotaClass, mem.Role) {
-			if _, defEnum, defLabel, defFam, defOK := NextEscalationTarget(mem.ModelEnum, mem.ModelLabel, mem.ModelRequested, ls.aggregate.EscalationLadder()); defOK && defFam == "google" {
+			if defAlias, defEnum, defLabel, defFam, defOK := NextEscalationTarget(mem.ModelEnum, mem.ModelLabel, mem.ModelRequested, ls.aggregate.EscalationLadder()); defOK && defFam == "google" &&
+				guidePermits(guideAllowed, defEnum, defLabel, defAlias) {
 				defInModels := false
 				for _, m := range models {
 					if strings.EqualFold(strings.TrimSpace(m.ModelEnum), strings.TrimSpace(defEnum)) {
@@ -724,6 +925,7 @@ func (manager *Manager) escalateMemberForTaskWithOptionsLocked(ls *liveSwarm, me
 				}
 			}
 		}
+		evalModels = applyGuideFilterToModels(evalModels, guideAllowed)
 	}
 
 	alias, nextEnum, nextLabel, nextFam, escNote, fallbackFrom3P, ok := SelectNextVerticalRung(VerticalEscalationRequest{
@@ -741,6 +943,8 @@ func (manager *Manager) escalateMemberForTaskWithOptionsLocked(ls *liveSwarm, me
 		Buckets:                  bc,
 		ModelProfile:             driverModelProfile(manager.ls),
 		Congestion:               cong,
+		GuideAllowed:             guideAllowed,
+		ModelsExplicit:           hasLiveCatalog,
 	})
 	if !ok {
 		if codex || strings.Contains(escNote, ErrStrictCrossFamilyExhausted.Error()) || jumpToCeiling {
@@ -751,7 +955,7 @@ func (manager *Manager) escalateMemberForTaskWithOptionsLocked(ls *liveSwarm, me
 		}
 		// Offline/sparse-catalog fallback clamped strictly to maxCostTierRankLocked().
 		a2, e2, l2, f2, ok2 := NextEscalationTarget(mem.ModelEnum, mem.ModelLabel, mem.ModelRequested, ls.aggregate.EscalationLadder())
-		if !ok2 {
+		if !ok2 || !guidePermits(guideAllowed, e2, l2, a2) {
 			if reheatedLabel != "" {
 				return reheatedLabel, true
 			}
@@ -784,7 +988,7 @@ func (manager *Manager) escalateMemberForTaskWithOptionsLocked(ls *liveSwarm, me
 		}
 		alias, nextEnum, nextLabel, nextFam, ok = a2, e2, l2, f2, true
 	}
-	if !ok || checkMemberModelGuideLocked(ls, mem, taskName, nextEnum, nextLabel, alias) != nil {
+	if !ok || checkMemberCandidateEligibilityLocked(ls, mem, rec, codex, fallbackFrom3P, false, nextEnum, nextLabel, alias) != nil {
 		if reheatedLabel != "" {
 			return reheatedLabel, true
 		}
@@ -806,12 +1010,19 @@ func (manager *Manager) escalateMemberForTaskWithOptionsLocked(ls *liveSwarm, me
 	if rec != nil && rec.Generation > blockGen {
 		blockGen = rec.Generation
 	}
-	next, err := ls.aggregate.AdaptMemberModel(lifecycle.AutomaticModelChange{
+	ch := lifecycle.AutomaticModelChange{
 		Expected: lifecycle.ObserveMemberModel(mem), Kind: lifecycle.ModelEscalate,
 		Requested: alias, Enum: nextEnum, Label: nextLabel, Family: nextFam,
 		CostTier: CostTierFromRank(InferModelCostRank(nextLabel, nextEnum, alias)), BucketID: bucket, UpdateBucket: bc != nil,
 		FallbackFrom3P: fallbackFrom3P, PreviousModel: prevReq, BlockGeneration: blockGen, Now: now,
-	})
+	}
+	if err := prepareAutomaticModelChangeGuardLocked(ls, mem, rec, &ch); err != nil {
+		if reheatedLabel != "" {
+			return reheatedLabel, true
+		}
+		return "", false
+	}
+	next, err := ls.aggregate.AdaptMemberModel(ch)
 	if err != nil {
 		if reheatedLabel != "" {
 			return reheatedLabel, true
@@ -878,15 +1089,22 @@ func (manager *Manager) escalateMemberForTaskWithOptionsLocked(ls *liveSwarm, me
 }
 
 func resolveMemberReheat(mem *MemberRecord, query string, models []lsclient.ModelInfo, bc *BucketQuotaController, cong CongestionSnapshot, codex bool) (alias, enum, label, family, bucketID string, rank int, ok bool) {
+	return resolveMemberReheatWithGuide(mem, query, models, false, bc, cong, codex, nil)
+}
+
+func resolveMemberReheatWithGuide(mem *MemberRecord, query string, models []lsclient.ModelInfo, modelsExplicit bool, bc *BucketQuotaController, cong CongestionSnapshot, codex bool, guideAllowed func(enum, label, alias string) bool) (alias, enum, label, family, bucketID string, rank int, ok bool) {
 	if !codex {
-		return resolveModelSpecForSwarm(query, models, bc)
+		return resolveModelSpecForSwarmWithGuide(query, models, modelsExplicit, bc, guideAllowed)
 	}
+	models = applyGuideFilterToModels(models, guideAllowed)
 	eval := buildCascadeEvalContext(models, bc, cong, time.Time{})
 	res, found := codexRecoveryModel(eval, models, query, mem.QuotaClass, mem.Role)
-	if !found || strings.EqualFold(stripCodexEffortSuffix(res.Enum), stripCodexEffortSuffix(mem.ModelEnum)) {
+	baseAlias := stripCodexEffortSuffix(res.Enum)
+	if !found || strings.EqualFold(baseAlias, stripCodexEffortSuffix(mem.ModelEnum)) ||
+		!guidePermits(guideAllowed, res.Enum, res.Label, baseAlias) {
 		return "", "", "", "", "", 0, false
 	}
-	return stripCodexEffortSuffix(res.Enum), res.Enum, res.Label, "openai", bc.BucketForModel(res.Enum, res.Label),
+	return baseAlias, res.Enum, res.Label, "openai", bc.BucketForModel(res.Enum, res.Label),
 		InferModelCostRank(res.Label, res.Enum, ""), true
 }
 
@@ -895,7 +1113,8 @@ func (m *Manager) tryCascadeMemberModelLocked(ls *liveSwarm, mem *MemberRecord, 
 	if ls == nil || m == nil || m.bucketCtrl == nil || mem == nil || mem.State == MemberStateKilled {
 		return false, ""
 	}
-	if len(models) == 0 {
+	hardPinned := isMemberHardPinned(mem)
+	if hardPinned || len(models) == 0 {
 		return false, ""
 	}
 	var avoidCheckpoints []string
@@ -920,6 +1139,14 @@ func (m *Manager) tryCascadeMemberModelLocked(ls *liveSwarm, mem *MemberRecord, 
 	if curBid != "" {
 		burn30m = m.bucketCtrl.RollingBurnPctPerHr(curBid, 30*time.Minute, now)
 	}
+	rec := ls.lookupTaskLocked(taskName)
+	if rec == nil {
+		rec = ls.primaryActiveTaskForMemberLocked(mem.Name)
+	}
+	codex := m.isCodexMember(mem)
+	guideAllowed := memberGuidePredicateLocked(ls, mem, rec, codex, false)
+	curEligible := checkMemberCandidateEligibilityLocked(ls, mem, rec, codex, false, false) == nil
+	filteredModels := applyGuideFilterToModels(models, guideAllowed)
 	costTier := nonEmpty(mem.CostTier, taskCtx.DeclaredCostTier)
 	prevModel := nonEmpty(mem.ModelEnum, nonEmpty(mem.ModelRequested, mem.ModelLabel))
 	recoveryReq := CascadeRequest{
@@ -927,10 +1154,11 @@ func (m *Manager) tryCascadeMemberModelLocked(ls *liveSwarm, mem *MemberRecord, 
 		Role:                     mem.Role,
 		QuotaClass:               mem.QuotaClass,
 		CostTier:                 costTier,
-		AllowSpillover:           true,
+		AllowSpillover:           !hardPinned && (mem.AllowSpillover || !mem.ExplicitModelPin),
+		StrictPin:                hardPinned,
 		RequireStrictCrossFamily: ls.aggregate.RequireStrictCrossFamily(),
 		IsAuto:                   false,
-		WarmLease:                mem.KickoffDelivered,
+		WarmLease:                mem.KickoffDelivered && curEligible,
 		AvoidCheckpoints:         avoidCheckpoints,
 		CurrentEnum:              mem.ModelEnum,
 		CurrentLabel:             mem.ModelLabel,
@@ -943,9 +1171,11 @@ func (m *Manager) tryCascadeMemberModelLocked(ls *liveSwarm, mem *MemberRecord, 
 		Buckets:                  m.bucketCtrl,
 		ModelProfile:             driverModelProfile(m.ls),
 		Congestion:               m.CongestionSnapshot(),
+		GuideAllowed:             guideAllowed,
+		ModelsExplicit:           true,
 	}
 	populateCascadePhase2Fields(&recoveryReq, m, swarmID, costTier, taskCtx)
-	dec, err := m.resolveMemberQuotaRecovery(mem, models, ls.maxCostTierRankLocked(), recoveryReq)
+	dec, err := m.resolveMemberQuotaRecovery(mem, filteredModels, ls.maxCostTierRankLocked(), recoveryReq)
 	var expID, arm string
 	if err == nil && dec.Resolved.Enum != "" {
 		switch {
@@ -969,7 +1199,8 @@ func (m *Manager) tryCascadeMemberModelLocked(ls *liveSwarm, mem *MemberRecord, 
 		return false, ""
 	}
 	newAlias := nonEmpty(dec.Alias, dec.Resolved.Enum)
-	if checkMemberModelGuideLocked(ls, mem, taskName, dec.Resolved.Enum, dec.Resolved.Label, newAlias) != nil {
+	isFallback := dec.FallbackFrom3P || dec.Cascaded || !strings.EqualFold(dec.Resolved.Enum, mem.ModelEnum)
+	if checkMemberCandidateEligibilityLocked(ls, mem, rec, codex, isFallback, false, dec.Resolved.Enum, dec.Resolved.Label, newAlias) != nil {
 		return false, ""
 	}
 	newRank := InferModelCostRank(dec.Resolved.Label, dec.Resolved.Enum, newAlias)
@@ -990,12 +1221,16 @@ func (m *Manager) tryCascadeMemberModelLocked(ls *liveSwarm, mem *MemberRecord, 
 	prevLabel := nonEmpty(mem.ModelLabel, nonEmpty(mem.ModelRequested, "default"))
 	prevReq := nonEmpty(mem.ModelRequested, prevLabel)
 	now = m.nowForLineage().UTC()
-	next, applyErr := ls.aggregate.AdaptMemberModel(lifecycle.AutomaticModelChange{
+	ch := lifecycle.AutomaticModelChange{
 		Expected: lifecycle.ObserveMemberModel(mem), Kind: lifecycle.ModelCascade,
 		Requested: newAlias, Enum: dec.Resolved.Enum, Label: dec.Resolved.Label,
 		Family: nonEmpty(dec.Family, inferModelFamily(dec.Resolved.Label, dec.Resolved.Enum, newAlias)), CostTier: CostTierFromRank(newRank),
 		BucketID: newBid, UpdateBucket: true, FallbackFrom3P: dec.FallbackFrom3P, PreviousModel: prevReq, Now: now,
-	})
+	}
+	if err := prepareAutomaticModelChangeGuardLocked(ls, mem, rec, &ch); err != nil {
+		return false, ""
+	}
+	next, applyErr := ls.aggregate.AdaptMemberModel(ch)
 	if applyErr != nil {
 		return false, ""
 	}
@@ -1012,6 +1247,7 @@ func (m *Manager) tryCascadeMemberModelLocked(ls *liveSwarm, mem *MemberRecord, 
 		"to_alias":   mem.ModelRequested,
 		"operator":   dec.Operator,
 	}
+	addCascadeIdentityMeta(meta, mem, prevEnumRaw, prevReqRaw)
 	if mem.BucketID != "" {
 		meta["bucket_id"] = mem.BucketID
 	}

@@ -41,6 +41,9 @@ func (stubLS) GetModels(context.Context) ([]lsclient.ModelInfo, error) {
 	return []lsclient.ModelInfo{{Label: "Gemini Pro Max", ModelEnum: "MODEL_GEMINI_PRO_MAX"}, {Label: "Gemini Pro (High)", ModelEnum: "MODEL_GEMINI_PRO_HIGH"}}, nil
 }
 func (stubLS) ResolveModel(_ context.Context, q string) (lsclient.ResolvedModel, error) {
+	if enum, label, _, _, ok := swarm.CanonicalModelSpec(q); ok && enum != "" {
+		return lsclient.ResolvedModel{Enum: enum, Label: label}, nil
+	}
 	return lsclient.ResolvedModel{Enum: "MODEL_GEMINI_PRO_HIGH", Label: q}, nil
 }
 func (s stubLS) StartCascade(ctx context.Context, p lsclient.StartCascadeParams) (string, error) {

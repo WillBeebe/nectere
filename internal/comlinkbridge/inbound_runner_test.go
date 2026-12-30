@@ -597,11 +597,11 @@ func TestInboundRunnerPermissionPolicyClamping(t *testing.T) {
 		}
 
 		meta := InboundMessageContext{PeerNumber: rig.parentNum, PeerPubID: rig.parentPub.ID(), ProtoVersion: ComlinkProtoV2, MsgID: "msg-clamp-1"}
-		must(t, rig.workerHandler.HandleTaskDispatch(ctx, meta, remoteOpMessage{NectereOp: OpTaskDispatch, SwarmID: "sw-clamp", MemberName: "w1", TaskName: "t_strict", Generation: 1, PermissionPolicy: schema.PermissionPolicyYOLO}))
+		must(t, rig.workerHandler.HandleTaskDispatch(ctx, meta, withTestDispatchGuide(remoteOpMessage{NectereOp: OpTaskDispatch, SwarmID: "sw-clamp", MemberName: "w1", TaskName: "t_strict", Generation: 1, PermissionPolicy: schema.PermissionPolicyYOLO}, false)))
 		decW := mustRecv(t, rig.workerLS.permCh, 3*time.Second, "worker HandlePermission")
 		check(t, !decW.Allow, "expected strict host to deny write_file, got %+v", decW)
 
-		must(t, rig.verifierHandler.HandleReviewRequest(ctx, meta, remoteOpMessage{NectereOp: OpReviewRequest, SwarmID: "sw-clamp", MemberName: "v1", TaskName: "t_strict", Generation: 1, PermissionPolicy: schema.PermissionPolicyYOLO, ArtifactPreview: "artifact"}))
+		must(t, rig.verifierHandler.HandleReviewRequest(ctx, meta, withTestDispatchGuide(remoteOpMessage{NectereOp: OpReviewRequest, SwarmID: "sw-clamp", MemberName: "v1", TaskName: "t_strict", Generation: 1, PermissionPolicy: schema.PermissionPolicyYOLO, ArtifactPreview: "artifact"}, true)))
 		decV := mustRecv(t, rig.verifierLS.permCh, 3*time.Second, "verifier HandlePermission")
 		check(t, !decV.Allow, "expected clamped verifier to deny rm -rf, got %+v", decV)
 	})
@@ -630,7 +630,7 @@ func TestInboundRunnerDeduplication(t *testing.T) {
 	rig.workerLS.replyFn = func(string, lsclient.StartCascadeParams, lsclient.SendMessageParams) string { return "dedup-ok" }
 
 	meta := InboundMessageContext{PeerNumber: rig.parentNum, PeerPubID: rig.parentPub.ID(), ProtoVersion: ComlinkProtoV2, MsgID: "msg-dedup-1"}
-	opGen1 := remoteOpMessage{NectereOp: OpTaskDispatch, SwarmID: "sw-dedup", MemberName: "W1", TaskName: "t_dedup", Generation: 1}
+	opGen1 := withTestDispatchGuide(remoteOpMessage{NectereOp: OpTaskDispatch, SwarmID: "sw-dedup", MemberName: "W1", TaskName: "t_dedup", Generation: 1}, false)
 	must(t, rig.workerHandler.HandleTaskDispatch(ctx, meta, opGen1))
 	mustRecv(t, rig.workerLS.startedCh, 3*time.Second, "first StartCascade")
 	firstCID := mustRecv(t, rig.workerLS.waitEnterCh, 3*time.Second, "first WaitForConversationFullyIdle")
@@ -663,6 +663,7 @@ func TestInboundRunnerDeduplication(t *testing.T) {
 
 	meta4, opGen2 := meta, opGen1
 	meta4.MsgID, opGen2.Generation = "msg-dedup-4", 2
+	opGen2 = withTestDispatchGuide(opGen2, false)
 	must(t, rig.workerHandler.HandleTaskDispatch(ctx, meta4, opGen2))
 	mustRecv(t, rig.workerLS.startedCh, 3*time.Second, "gen-2 StartCascade")
 	check(t, rig.workerLS.startCount() == 2, "expected StartCascade=2 for gen=2, got %d", rig.workerLS.startCount())

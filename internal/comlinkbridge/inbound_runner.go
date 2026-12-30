@@ -275,16 +275,15 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 	if h.isRunCanceled(handle) {
 		return false
 	}
-	advice := inboundGuide(op, resolved, false)
-	if !advice.Allowed {
-		sendFailure(advice.Reason, nil, nil)
+	elRes := revalidateInboundEligibility(meta, op, resolved, false, true)
+	if handle != nil {
+		handle.setEligibilityState(elRes.advice.Work, elRes, op.SpecRevision)
+	}
+	if !elRes.allowed() {
+		sendFailure(elRes.failureReason(), nil, nil)
 		return true
 	}
-	if handle != nil {
-		handle.switchMu.Lock()
-		handle.guideWork = advice.Work
-		handle.switchMu.Unlock()
-	}
+	advice := elRes.advice
 	if op.ArtifactPacketRef != nil && op.ArtifactPreview == "" {
 		verified, err := h.fetchInboundArtifactPacket(runCtx, meta, *op.ArtifactPacketRef, op.ArtifactSHA256)
 		if err != nil {
@@ -601,11 +600,15 @@ func (h *InboundDaemonHandler) executeInboundReview(meta InboundMessageContext, 
 		return false
 	}
 
-	advice := inboundGuide(op, resolved, true)
-	if !advice.Allowed {
-		sendReview(true, advice.Reason)
+	elRes := revalidateInboundEligibility(meta, op, resolved, true, true)
+	if handle != nil {
+		handle.setEligibilityState(elRes.advice.Work, elRes, op.SpecRevision)
+	}
+	if !elRes.allowed() {
+		sendReview(true, elRes.failureReason())
 		return true
 	}
+	advice := elRes.advice
 	if op.ArtifactPacketRef != nil && op.ArtifactPreview == "" {
 		verified, err := h.fetchInboundArtifactPacket(runCtx, meta, *op.ArtifactPacketRef, op.ArtifactSHA256)
 		if err != nil {

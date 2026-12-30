@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	"strings"
 	"time"
 
@@ -340,17 +339,6 @@ func (h *InboundDaemonHandler) HandleMidTaskTaper(ctx context.Context, meta Inbo
 		})
 		return nil
 	}
-	run.switchMu.Lock()
-	work := run.guideWork
-	run.switchMu.Unlock()
-	if work.Role == "" {
-		work = modelguide.Classify("worker", "", false, taskName)
-	}
-	advice := modelguide.Evaluate(modelguide.Match(targetEnum, targetLabel), work)
-	if !advice.Allowed {
-		sendAck(MidTaskTaperAck{Skipped: true, Reason: "model_guide_denied", Error: advice.Reason})
-		return nil
-	}
 	if !run.taperBusy.CompareAndSwap(false, true) {
 		sendAck(MidTaskTaperAck{
 			Switched:  false,
@@ -361,6 +349,12 @@ func (h *InboundDaemonHandler) HandleMidTaskTaper(ctx context.Context, meta Inbo
 		return nil
 	}
 	defer run.taperBusy.Store(false)
+	elRes := revalidateTaperEligibility(meta, op, run, targetEnum, targetLabel, false)
+	if !elRes.allowed() {
+		sendAck(MidTaskTaperAck{Skipped: true, Reason: elRes.taperReason(), Error: elRes.failureReason()})
+		return nil
+	}
+	advice := elRes.advice
 
 	if ctx == nil {
 		ctx = context.Background()
@@ -588,19 +582,32 @@ func (h *InboundDaemonHandler) HandleMidTaskTaper(ctx context.Context, meta Inbo
 		// so the paused cascade is not left stranded.
 		var fallbackErr error
 		if prevEnum != "" && (!strings.EqualFold(prevEnum, targetEnum) || req.Compact || strings.TrimSpace(req.CheckpointModel) != "") && h.isRunActiveForTaper(key, run) {
-			fCtx, fCancel := context.WithTimeout(taperCtx, defaultMidTaskActionTimeout)
-			fallbackErr = h.opts.LS.SendUserCascadeMessage(fCtx, lsclient.SendMessageParams{
-				CascadeID:       cascadeID,
-				Prompt:          buildRemoteMidTaskContinuationPrompt(prevLabel, prevEnum, prevLabel, prevEnum, taskName, gen, false),
-				PlanModel:       prevEnum,
-				ClientMessageID: msgID + "-fallback",
-			})
-			fCancel()
-			if fallbackErr == nil {
-				if h.isRunActiveForTaper(key, run) {
-					resumed = true
-				} else {
-					cancelCascadeBounded(h.opts.LS, cascadeID)
+			fbRes := revalidateTaperEligibility(meta, op, run, prevEnum, prevLabel, !strings.EqualFold(prevEnum, targetEnum))
+			if !fbRes.allowed() {
+				fallbackErr = fmt.Errorf("%w: fallback resume denied (code=%s reason=%s)", ErrModelEligibilityRejected, fbRes.decision.Code, fbRes.failureReason())
+				if fbRes.decision.Verdict == "deny" {
+					run.recordEligibilityDenial(fbRes.decision.Code, fbRes.failureReason())
+				}
+			} else {
+				fCtx, fCancel := context.WithTimeout(taperCtx, defaultMidTaskActionTimeout)
+				fallbackErr = h.opts.LS.SendUserCascadeMessage(fCtx, lsclient.SendMessageParams{
+					CascadeID:       cascadeID,
+					Prompt:          buildRemoteMidTaskContinuationPrompt(prevLabel, prevEnum, prevLabel, prevEnum, taskName, gen, false),
+					PlanModel:       prevEnum,
+					ClientMessageID: msgID + "-fallback",
+				})
+				fCancel()
+				if fallbackErr == nil {
+					if h.isRunActiveForTaper(key, run) {
+						persistRes := fbRes
+						// Preserve monotonic stricter eligibility facts/scope without latching
+						// the transient per-attempt IsFallback flag onto future primary tapers.
+						persistRes.facts.Policy.IsFallback = elRes.facts.Policy.IsFallback
+						run.setEligibilityState(persistRes.advice.Work, persistRes, op.SpecRevision)
+						resumed = true
+					} else {
+						cancelCascadeBounded(h.opts.LS, cascadeID)
+					}
 				}
 			}
 		}
@@ -643,6 +650,7 @@ func (h *InboundDaemonHandler) HandleMidTaskTaper(ctx context.Context, meta Inbo
 
 	appliedLabel := nonEmptyString(targetLabel, targetEnum)
 	run.setCurrentModel(targetEnum, appliedLabel)
+	run.setEligibilityState(elRes.advice.Work, elRes, op.SpecRevision)
 	usage := collectCascadeTokenUsageDetail(taperCtx, h.opts.LS, cascadeID)
 	if usage == nil {
 		usage = cloneTokenUsage(ss.Usage)

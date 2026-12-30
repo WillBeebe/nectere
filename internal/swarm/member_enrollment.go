@@ -14,6 +14,7 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/execagents"
 	"github.com/WillBeebe/nectere/v2/internal/harness"
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	"github.com/WillBeebe/nectere/v2/internal/nodesched"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
@@ -205,6 +206,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 		return nil, errors.New("brief is required when spawning a member")
 	}
 
+	m.refreshChildEligibilitySnapshot(ls)
 	ls.mu.RLock()
 	if !ls.aggregate.Hydrated() {
 		ls.mu.RUnlock()
@@ -305,10 +307,8 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 	var modelEnum, modelLabel, cascadeNote, cascadeWarn, bucketID, originalModel string
 	var fallbackFrom3P bool
 	rawReqModel := strings.TrimSpace(req.Model)
-	if rawReqModel != "" && effectiveQC != QuotaClassZeroToken {
-		if err := checkModelGuide(guide.work, rawReqModel); err != nil {
-			return nil, err
-		}
+	if err := guide.preCheckSpawn(effectiveQC, reqProviderFamily, rawReqModel, req.StrictModelPin); err != nil {
+		return nil, err
 	}
 	pinPolicy, pinDecision, err := evaluateMemberPinPolicy(memberPinPolicyInput{
 		RawModel:         rawReqModel,
@@ -396,7 +396,8 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 				(wasEmptyModelReq || isAutoReq) && reqProviderFamily == "" && effectiveRequiredHostKind == "" &&
 				harness.NeedsCrossFamilyOffload(m.localDriverMeta(localHK), defaultWitnessStrategy) {
 				peers, _ := loadPeers()
-				if offloadFamily, offloadHK, ok := detectCrossFamilyVerifierOffload(peers, localHK, prefHostKind); ok {
+				if offloadFamily, offloadHK, ok := detectCrossFamilyVerifierOffload(peers, localHK, prefHostKind); ok &&
+					!(guide.isMLInvolved() && strings.EqualFold(offloadFamily, "anthropic")) {
 					requestedFamily = offloadFamily
 					foreignToLocal = true
 					crossFamilyOffload = true
@@ -507,6 +508,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 					ltForAuto = nil
 				}
 				requestedModel = resolveAutoModelForTaskWithFamily(role, effectiveQC, width.workerWidth, width.verifierSlot, width.totalVerifiers, inferredTier, inferredReadOnly, multiFileConc, reqProviderFamily, ltForAuto)
+				requestedModel = guide.resolveAutoMLVerifier(role, reqProviderFamily, inferredTier, requestedModel)
 			}
 			if isAuto && maxRankCapPre > 0 && requestedModel != "" {
 				requestedModel = clampAutoModelToMaxRank(requestedModel, role, maxRankCapPre)
@@ -552,7 +554,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 					spawnDec, hasSpawnDec = dec, true
 				}
 				if cErr != nil {
-					if codexCatalog || errors.Is(cErr, ErrStrictCrossFamilyExhausted) || errors.Is(cErr, errNoGuideModel) {
+					if codexCatalog || errors.Is(cErr, ErrStrictCrossFamilyExhausted) || errors.Is(cErr, errNoGuideModel) || errors.Is(cErr, errEligibilityDenied) {
 						return fmt.Errorf("resolve model %q: %w", requestedModel, cErr)
 					}
 					res, rErr := m.ls.ResolveModel(ctx, requestedModel)
@@ -618,7 +620,28 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 			}
 		}
 		if effectiveQC != QuotaClassZeroToken {
-			if err := checkModelGuide(guide.work, modelEnum, modelLabel, requestedModel); err != nil {
+			candMem := &MemberRecord{
+				Name:             name,
+				Role:             role,
+				Agent:            agentName,
+				ModelEnum:        modelEnum,
+				ModelLabel:       modelLabel,
+				ModelRequested:   requestedModel,
+				ModelFamily:      inferModelFamily(modelLabel, modelEnum, requestedModel),
+				ProviderFamily:   reqProviderFamily,
+				FallbackFrom3P:   fallbackFrom3P,
+				ExplicitModelPin: explicitPin,
+				CapabilityTags:   slices.Clone(req.CapabilityTags),
+				Brief:            req.Brief,
+			}
+			postOpt := eligibilityOptions{
+				StrictPin:  pinPolicy.ForceStrictNoSpill,
+				IsFallback: fallbackFrom3P,
+			}
+			if hasSpawnDec && spawnDec.Cascaded {
+				candMem.ModelRequested = ""
+			}
+			if err := checkEligibility(guide.evaluate(postOpt, candMem, modelEnum, modelLabel, requestedModel), guide.work.Role); err != nil {
 				return err
 			}
 		}
@@ -920,6 +943,9 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 					ModelRequested: requestedModel, ModelEnum: modelEnum, ModelLabel: modelLabel,
 					ModelFamily: modelFamily, ProviderFamily: providerFamily, CostTier: costTier, Brief: req.Brief,
 				}
+				if err := guide.preCheckDisclosure(remoteRec, effectiveQC, TransportComlink, providerFamily, requestedModel, modelEnum, modelLabel, comlinkPeer, localModelDeferred, pinPolicy.ForceStrictNoSpill); err != nil {
+					return nil, err
+				}
 				var cid string
 				cid, rerr = disp.RegisterRemoteMember(ctx, swarmID, remoteRec)
 				if rerr == nil {
@@ -990,6 +1016,17 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 	}
 	if transportMode != TransportComlink && transportMode != TransportExec {
 		if m.ls != nil {
+			localCand := &MemberRecord{
+				Name: name, Role: role, Agent: agentName,
+				Transport: transportMode, ActualTransport: transportMode,
+				ProviderFamily: providerFamily, ModelFamily: modelFamily,
+				ModelRequested: requestedModel, ModelEnum: modelEnum, ModelLabel: modelLabel,
+				Brief: req.Brief,
+			}
+			if err := guide.preCheckDisclosure(localCand, effectiveQC, transportMode, providerFamily, requestedModel, modelEnum, modelLabel, "", localModelDeferred, pinPolicy.ForceStrictNoSpill); err != nil {
+				cleanupWS()
+				return nil, err
+			}
 			convID, err = m.executionHost().StartCascade(ctx, lsclient.StartCascadeParams{
 				AgentName:      agentName,
 				RequestedModel: modelEnum,
@@ -1149,6 +1186,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 			}
 		}()
 	}
+	m.refreshChildEligibilitySnapshot(ls)
 	ls.mu.Lock()
 	if !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive {
 		st := ""
@@ -1173,6 +1211,16 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 			cancel()
 		}
 		return nil, fmt.Errorf("member @%s already exists in swarm %s", name, ls.aggregate.SwarmID())
+	}
+	if err := ls.checkFinalEnrollmentEligibilityLocked(guide, req, rec, effectiveQC, transportMode, role, localModelDeferred, pinPolicy.ForceStrictNoSpill); err != nil {
+		ls.mu.Unlock()
+		cleanupWS()
+		if transportMode != TransportExec && transportMode != TransportComlink && m.ls != nil && convID != "" {
+			cCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = m.executionHost().CancelCascadeInvocation(cCtx, convID, true)
+			cancel()
+		}
+		return nil, err
 	}
 	needsHTTPMCPExecAuth := transportMode != TransportComlink && transportMode != TransportExec && driverNeedsHTTPMCPExecAuth(m.ls) && convID != "" && !activeconv.IsSyntheticConvID(convID)
 	if transportMode == TransportExec || needsHTTPMCPExecAuth {
@@ -1227,6 +1275,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 	}
 	rec = enrolled
 	enrolledCommitted = true
+	ls.recordMemberEligibilityLocked(rec)
 	entry, _ := m.appendBoardLocked(ls, BoardEntry{
 		Kind:     BoardKindChat,
 		Action:   "member_spawned",
@@ -1302,6 +1351,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 			enrolledObs := lifecycle.ObserveEnrollment(rec)
 			ls.mu.Unlock()
 			m.dynamicModel.prepareClaimTask(ls, caller, claimReq)
+			m.refreshChildEligibilitySnapshot(ls)
 			ls.mu.Lock()
 			swarmInactive := !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive
 			st := ""
@@ -1322,6 +1372,16 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 				}
 				return nil, fmt.Errorf("member @%s enrollment changed before task claim", name)
 			}
+			curDeferred := localModelDeferred && strings.TrimSpace(curMem.ModelEnum) == "" && strings.TrimSpace(curMem.ModelLabel) == ""
+			if err := ls.checkFinalEnrollmentEligibilityLocked(guide, req, curMem, effectiveQC, transportMode, role, curDeferred, pinPolicy.ForceStrictNoSpill); err != nil {
+				eff := ls.takePostUnlockEffectsLocked()
+				coordConvForCleanup := ls.aggregate.CoordinatorConvID()
+				createdAt := curMem.CreatedAt
+				ls.mu.Unlock()
+				m.runPostUnlockEffects(eff)
+				_, cleanupErr := m.killMemberEnrollment(ctx, swarmID, coordConvForCleanup, name, false, createdAt)
+				return nil, errors.Join(err, cleanupErr)
+			}
 		}
 		taskRec, wk, claimErr := m.claimTaskLocked(ls, caller, claimReq, true, "", 0, false)
 		if wk != nil {
@@ -1331,16 +1391,21 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 			claimedNote = fmt.Sprintf("\nNote: automatic claim of task %q deferred (%v).", req.TaskName, claimErr)
 		} else {
 			claimedGuide = taskRec.ModelGuide.Prompt()
-			claimedNote = fmt.Sprintf("\nAssigned Nexum TaskLease: task=%q generation=%d protocol=%s (witness=@%s).\nTask Purpose: %s\nAcceptance Criteria: %s",
-				taskRec.Name, taskRec.Generation, shortStr(taskRec.ProtocolID, 12), strings.Join(taskRec.RequiredWitnesses, ",@"),
-				taskRec.Purpose, taskRec.AcceptanceCriteria)
-			if len(taskRec.OwnedPaths) > 0 {
-				claimedNote += fmt.Sprintf("\nOwned Paths (exclusive shared-filesystem lease): %s", strings.Join(taskRec.OwnedPaths, ", "))
-			}
-			if len(taskRec.ContextRefs) > 0 {
-				if curTask := ls.aggregate.Task(taskRec.Name); curTask != nil {
-					if ctxNote := ls.formatContextRefsSnippetLocked(curTask); ctxNote != "" {
-						claimedNote += "\n" + ctxNote
+			if guide.isProtected() && !taskRec.ModelGuide.Allowed {
+				claimedGuide = ""
+				claimedNote = fmt.Sprintf("\nNote: automatic claim of task %q held by model guide eligibility (%s).", req.TaskName, taskRec.ModelGuide.Reason)
+			} else {
+				claimedNote = fmt.Sprintf("\nAssigned Nexum TaskLease: task=%q generation=%d protocol=%s (witness=@%s).\nTask Purpose: %s\nAcceptance Criteria: %s",
+					taskRec.Name, taskRec.Generation, shortStr(taskRec.ProtocolID, 12), strings.Join(taskRec.RequiredWitnesses, ",@"),
+					taskRec.Purpose, taskRec.AcceptanceCriteria)
+				if len(taskRec.OwnedPaths) > 0 {
+					claimedNote += fmt.Sprintf("\nOwned Paths (exclusive shared-filesystem lease): %s", strings.Join(taskRec.OwnedPaths, ", "))
+				}
+				if len(taskRec.ContextRefs) > 0 {
+					if curTask := ls.aggregate.Task(taskRec.Name); curTask != nil {
+						if ctxNote := ls.formatContextRefsSnippetLocked(curTask); ctxNote != "" {
+							claimedNote += "\n" + ctxNote
+						}
 					}
 				}
 			}
@@ -1366,6 +1431,24 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 	var spawnRouteSnap RouteDecisionSnapshot
 	if m.resolveTelemetryStore() != nil && cp != nil {
 		spawnRouteSnap = m.captureSpawnRouteSnapshotLocked(ls, req, cp, guide, spawnCascReq, spawnDec, hasSpawnDec, liveModels, inferredTierPre, costTier, inferredReadOnly, multiFileConc, width.workerWidth, explicitPin && !cp.AllowSpillover)
+	}
+	var kickOpt eligibilityOptions
+	var kickTask *TaskRecord
+	if effectiveQC != QuotaClassZeroToken {
+		if taskKey := sanitizeName(req.TaskName); taskKey != "" {
+			if liveTask := ls.aggregate.Task(taskKey); liveTask != nil {
+				kickTask = cloneTask(liveTask)
+				kickOpt = ls.eligibilityOptionsForTaskLocked(cp, liveTask, spawnRequestWitnesses(req)...)
+			} else {
+				kickOpt = ls.eligibilityOptionsForTaskLocked(cp, nil)
+			}
+		} else {
+			kickOpt = ls.eligibilityOptionsForTaskLocked(cp, nil)
+		}
+		kickOpt.Hints = append(kickOpt.Hints, req.Brief, req.Agent)
+		kickOpt.Hints = append(kickOpt.Hints, req.ScopedPaths...)
+		kickOpt.StrictPin = pinPolicy.ForceStrictNoSpill
+		kickOpt.IsFallback = cp != nil && cp.FallbackFrom3P
 	}
 	ls.mu.Unlock()
 	m.runPostUnlockEffects(eff)
@@ -1425,20 +1508,50 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 		}
 		kickoff := formatRoleKickoffWithTemplate(name, role, swarmTitle, swarmID, swarmGoal, wsNote, claimedNote, entry.Seq, caller, req.Brief, kickoffTpl)
 		kickoffModelEnum := modelEnum
-		if cp != nil && cp.ModelEnum != "" {
+		kickoffModelLabel := modelLabel
+		kickoffRequestedModel := requestedModel
+		if cp != nil {
 			kickoffModelEnum = cp.ModelEnum
+			kickoffModelLabel = cp.ModelLabel
+			kickoffRequestedModel = cp.ModelRequested
 		}
-		if claimedGuide == "" {
-			claimedGuide = modelGuideAdvice(guide.work, kickoffModelEnum, modelLabel, requestedModel).Prompt()
+		if effectiveQC != QuotaClassZeroToken {
+			kickMem := cp
+			if kickMem != nil && hasSpawnDec && spawnDec.Cascaded {
+				cpCopy := cloneMember(kickMem)
+				cpCopy.ModelRequested = ""
+				kickMem = cpCopy
+				kickoffRequestedModel = ""
+			}
+			var kickDec modelguide.EligibilityDecision
+			if role == RoleVerifier && kickTask != nil {
+				kickDec = reviewEligibility(kickMem, kickTask, kickOpt)
+			} else {
+				kickDec = evaluateEligibilityDecision(guide.work, kickMem, kickTask, kickOpt, kickoffModelEnum, kickoffModelLabel, kickoffRequestedModel)
+			}
+			if !kickDec.Allowed {
+				eligErr := checkEligibility(kickDec, guide.work.Role)
+				if cp != nil {
+					_, cleanupErr := m.killMemberEnrollment(ctx, swarmID, coordinatorConvIDForExec, name, false, cp.CreatedAt)
+					return nil, errors.Join(eligErr, cleanupErr)
+				}
+				return nil, eligErr
+			}
+			if claimedGuide == "" {
+				claimedGuide = eligibilityDecisionToAdvice(kickDec, guide.work, kickDec.Advice.Model).Prompt()
+			}
+		} else if claimedGuide == "" {
+			claimedGuide = modelGuideAdvice(guide.work, kickoffModelEnum, kickoffModelLabel, kickoffRequestedModel).Prompt()
 		}
+		planModel := nonEmpty(kickoffModelEnum, modelEnum)
 		kickoff += claimedGuide
 		if sendErr := m.executionHost().Continue(ctx, lsclient.SendMessageParams{
 			CascadeID:       convID,
 			Prompt:          kickoff,
-			PlanModel:       kickoffModelEnum,
+			PlanModel:       planModel,
 			ClientMessageID: fmt.Sprintf("nectere-brief-%s-%s", swarmID, name),
 		}); sendErr != nil && lsclient.IsRateLimitErr(sendErr) {
-			m.handleMemberRateLimit(swarmID, name, kickoffModelEnum)
+			m.handleMemberRateLimit(swarmID, name, planModel)
 		}
 	}
 

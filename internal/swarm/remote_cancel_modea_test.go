@@ -141,6 +141,10 @@ func TestRemoteCancelModeA_WakeRouter(t *testing.T) {
 		})
 		wantTrue(t, strings.HasPrefix(rm.ConversationID, "comlink:"), "expected comlink convID, got %q", rm.ConversationID)
 
+		// Isolate callback ComlinkPeer wiring from engine ScheduleGuard using synthetic task ID "t_mgr".
+		f.mgr.waker.SetScheduleGuard(nil)
+		f.mgr.waker.SetPreSendGuard(nil)
+
 		// No panic when dispatcher doesn't implement RemoteTaskCanceler; after wiring fed it populates Peer.
 		f.mgr.waker.ScheduleEvent(wakeRequest{
 			swarmID:    f.id,

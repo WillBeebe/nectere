@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
 	"github.com/WillBeebe/nectere/v2/internal/telemetry"
 	"github.com/WillBeebe/nexum/v3/pactum"
@@ -395,7 +394,6 @@ func (f *RemoteOperations) DispatchRemoteTaskWithNotes(ctx context.Context, swar
 	if err != nil {
 		return err
 	}
-	peerNum, canSendNow, protoVer, peerSupportsGitRef, peerSupportsROSync := route.peerNumber, route.canSendNow, route.protoVersion, route.supportsGitRef, route.supportsROCommitSync
 	normMem := normalizeMember(mem.Name)
 
 	wsURIs, swarmPermPolicy := f.swarmMetadata(swarmID)
@@ -407,6 +405,52 @@ func (f *RemoteOperations) DispatchRemoteTaskWithNotes(ctx context.Context, swar
 	if permPolicy == "" {
 		permPolicy = swarmPermPolicy
 	}
+
+	op := remoteOpMessage{
+		NectereOp:          OpTaskDispatch,
+		ProtoVersion:       route.protoVersion,
+		MsgID:              newMsgID(),
+		SwarmID:            swarmID,
+		MemberName:         normMem,
+		TaskName:           task.Name,
+		TaskID:             task.TaskID,
+		Generation:         task.Generation,
+		SpecRevision:       task.SpecRevision,
+		Purpose:            task.Purpose,
+		AcceptanceCriteria: task.AcceptanceCriteria,
+		Outputs:            append([]string(nil), task.Outputs...),
+		DissentPolicy:      task.DissentPolicy,
+		Witnesses:          append([]string(nil), witnessNames...),
+		Brief:              mem.Brief,
+		Agent:              mem.Agent,
+		ModelRequested:     mem.ModelRequested,
+		ModelEnum:          mem.ModelEnum,
+		ModelLabel:         mem.ModelLabel,
+		CostTier:           costTier,
+		PermissionPolicy:   permPolicy,
+		WorkspaceURIs:      wsURIs,
+		OwnedPaths:         append([]string(nil), task.OwnedPaths...),
+		ReadPaths:          append([]string(nil), task.ReadPaths...),
+		ReadOnly:           task.ReadOnly,
+		ReworkNotes:        strings.TrimSpace(reworkNotes),
+	}
+	return f.dispatchRemoteTaskOp(ctx, swarmID, normMem, route, mem, task, witnessNames, wsURIs, costTier, op)
+}
+
+func (f *RemoteOperations) dispatchRemoteTaskOp(
+	ctx context.Context,
+	swarmID, normMem string,
+	route operationRoute,
+	mem *swarm.MemberRecord,
+	task *swarm.TaskRecord,
+	witnessNames, wsURIs []string,
+	costTier string,
+	op remoteOpMessage,
+) (retErr error) {
+	if _, elErr := prepareAndValidateOutboundEligibility(&op, route, mem, task, costTier, false); elErr != nil {
+		return elErr
+	}
+	peerNum, canSendNow, protoVer, peerSupportsGitRef, peerSupportsROSync := route.peerNumber, route.canSendNow, route.protoVersion, route.supportsGitRef, route.supportsROCommitSync
 
 	var codeSyncSpec *CodeSyncSpec
 	var codeSyncSHA string
@@ -486,41 +530,13 @@ func (f *RemoteOperations) DispatchRemoteTaskWithNotes(ctx context.Context, swar
 		return fmt.Errorf("remote member @%s closed before dispatch", normMem)
 	}
 
-	op := remoteOpMessage{
-		NectereOp:             OpTaskDispatch,
-		ProtoVersion:          protoVer,
-		MsgID:                 newMsgID(),
-		SwarmID:               swarmID,
-		MemberName:            normMem,
-		TaskName:              task.Name,
-		TaskID:                task.TaskID,
-		Generation:            task.Generation,
-		Purpose:               task.Purpose,
-		AcceptanceCriteria:    task.AcceptanceCriteria,
-		Outputs:               append([]string(nil), task.Outputs...),
-		DissentPolicy:         task.DissentPolicy,
-		Witnesses:             append([]string(nil), witnessNames...),
-		Brief:                 mem.Brief,
-		Agent:                 mem.Agent,
-		ModelRequested:        mem.ModelRequested,
-		ModelEnum:             mem.ModelEnum,
-		ModelLabel:            mem.ModelLabel,
-		CostTier:              costTier,
-		PermissionPolicy:      permPolicy,
-		WorkspaceURIs:         wsURIs,
-		OwnedPaths:            append([]string(nil), task.OwnedPaths...),
-		ReadPaths:             append([]string(nil), task.ReadPaths...),
-		ReadOnly:              task.ReadOnly,
-		ReworkNotes:           strings.TrimSpace(reworkNotes),
-		CodeSync:              codeSyncSpec,
-		CodeSyncSHA256:        codeSyncSHA,
-		CodeSyncs:             codeSyncs,
-		CodeSyncSHA256s:       codeSyncSHAs,
-		PactumAgreement:       pactumAmendment,
-		PactumAgreementDigest: pactumDigest,
-		PactumRevision:        pactumRev,
-	}
-	dispatchGuide(&op, task.ModelGuide)
+	op.CodeSync = codeSyncSpec
+	op.CodeSyncSHA256 = codeSyncSHA
+	op.CodeSyncs = codeSyncs
+	op.CodeSyncSHA256s = codeSyncSHAs
+	op.PactumAgreement = pactumAmendment
+	op.PactumAgreementDigest = pactumDigest
+	op.PactumRevision = pactumRev
 	payload, err := json.Marshal(op)
 	if err != nil {
 		return err
@@ -859,22 +875,6 @@ func (f *RemoteOperations) DispatchRemoteReview(ctx context.Context, swarmID str
 		return err
 	}
 	wsURIs, swarmPermPolicy := f.swarmMetadata(swarmID)
-
-	// A v2 verifier circuit that is not online yet would get this frame queued and later
-	// flushed without any git_bundle transfer, i.e. a code-less review the witness cannot
-	// materialize. When a deliverable commit exists, wait briefly for the circuit, then fail
-	// the dispatch (the swarm layer retries and escalates) rather than queue CodeSync: nil.
-	if !route.canSendNow && route.protoVersion == ComlinkProtoV2 {
-		if deliverableSHA := reviewDeliverableTargetSHA(ctx, swarmID, task, wsURIs); deliverableSHA != "" {
-			route = f.awaitReviewRouteOnline(ctx, swarmID, mem, route)
-			if !route.canSendNow && route.protoVersion == ComlinkProtoV2 {
-				return fmt.Errorf("comlinkbridge: review_request for deliverable %s cannot carry code_sync while the peer circuit is not online (swarm=%s member=%s task=%s gen=%d); refusing to queue review without code",
-					shortSeedSHA(deliverableSHA), swarmID, normMem, task.Name, task.Generation)
-			}
-		}
-	}
-	peerNum, canSendNow, protoVer, peerSupportsGitRef, peerSupportsROSync := route.peerNumber, route.canSendNow, route.protoVersion, route.supportsGitRef, route.supportsROCommitSync
-
 	costTier := mem.CostTier
 	if costTier == "" {
 		costTier = task.CostTier
@@ -883,6 +883,75 @@ func (f *RemoteOperations) DispatchRemoteReview(ctx context.Context, swarmID str
 	if permPolicy == "" {
 		permPolicy = swarmPermPolicy
 	}
+
+	op := remoteOpMessage{
+		NectereOp:          OpReviewRequest,
+		ProtoVersion:       route.protoVersion,
+		MsgID:              newMsgID(),
+		SwarmID:            swarmID,
+		MemberName:         normMem,
+		TaskName:           task.Name,
+		TaskID:             task.TaskID,
+		Generation:         task.Generation,
+		SpecRevision:       task.SpecRevision,
+		Purpose:            task.Purpose,
+		Assignee:           task.Assignee,
+		AcceptanceCriteria: task.AcceptanceCriteria,
+		ReportSummary:      task.ReportSummary,
+		ArtifactDigest:     artifactDigest,
+		ArtifactPreview:    string(artifactBytes),
+		Brief:              mem.Brief,
+		Agent:              mem.Agent,
+		ModelRequested:     mem.ModelRequested,
+		ModelEnum:          mem.ModelEnum,
+		ModelLabel:         mem.ModelLabel,
+		CostTier:           costTier,
+		PermissionPolicy:   permPolicy,
+		WorkspaceURIs:      wsURIs,
+		OwnedPaths:         append([]string(nil), task.OwnedPaths...),
+		ReadPaths:          append([]string(nil), task.ReadPaths...),
+		SiblingScopes:      f.swarmSiblingScopes(swarmID, task.Name),
+		ReadOnly:           task.ReadOnly,
+	}
+	return f.dispatchRemoteReviewOp(ctx, swarmID, normMem, route, mem, task, wsURIs, costTier, artifactDigest, artifactBytes, op)
+}
+
+func (f *RemoteOperations) dispatchRemoteReviewOp(
+	ctx context.Context,
+	swarmID, normMem string,
+	route operationRoute,
+	mem *swarm.MemberRecord,
+	task *swarm.TaskRecord,
+	wsURIs []string,
+	costTier, artifactDigest string,
+	artifactBytes []byte,
+	op remoteOpMessage,
+) (retErr error) {
+	if _, elErr := prepareAndValidateOutboundEligibility(&op, route, mem, task, costTier, true); elErr != nil {
+		return elErr
+	}
+
+	// A v2 verifier circuit that is not online yet would get this frame queued and later
+	// flushed without any git_bundle transfer, i.e. a code-less review the witness cannot
+	// materialize. When a deliverable commit exists, wait briefly for the circuit, then fail
+	// the dispatch (the swarm layer retries and escalates) rather than queue CodeSync: nil.
+	if !route.canSendNow && route.protoVersion == ComlinkProtoV2 {
+		if deliverableSHA := reviewDeliverableTargetSHA(ctx, swarmID, task, wsURIs); deliverableSHA != "" {
+			prevPeer, prevProto := route.peerNumber, route.protoVersion
+			route = f.awaitReviewRouteOnline(ctx, swarmID, mem, route)
+			if route.peerNumber != prevPeer || route.protoVersion != prevProto {
+				op.ProtoVersion = route.protoVersion
+				if _, elErr := prepareAndValidateOutboundEligibility(&op, route, mem, task, costTier, true); elErr != nil {
+					return elErr
+				}
+			}
+			if !route.canSendNow && route.protoVersion == ComlinkProtoV2 {
+				return fmt.Errorf("comlinkbridge: review_request for deliverable %s cannot carry code_sync while the peer circuit is not online (swarm=%s member=%s task=%s gen=%d); refusing to queue review without code",
+					shortSeedSHA(deliverableSHA), swarmID, normMem, task.Name, task.Generation)
+			}
+		}
+	}
+	peerNum, canSendNow, protoVer, peerSupportsGitRef, peerSupportsROSync := route.peerNumber, route.canSendNow, route.protoVersion, route.supportsGitRef, route.supportsROCommitSync
 
 	var codeSyncSpec *CodeSyncSpec
 	var codeSyncSHA string
@@ -923,39 +992,11 @@ func (f *RemoteOperations) DispatchRemoteReview(ctx context.Context, swarmID str
 		}
 	}
 
-	op := remoteOpMessage{
-		NectereOp:          OpReviewRequest,
-		ProtoVersion:       protoVer,
-		MsgID:              newMsgID(),
-		SwarmID:            swarmID,
-		MemberName:         normMem,
-		TaskName:           task.Name,
-		TaskID:             task.TaskID,
-		Generation:         task.Generation,
-		Purpose:            task.Purpose,
-		Assignee:           task.Assignee,
-		AcceptanceCriteria: task.AcceptanceCriteria,
-		ReportSummary:      task.ReportSummary,
-		ArtifactDigest:     artifactDigest,
-		ArtifactPreview:    string(artifactBytes),
-		Brief:              mem.Brief,
-		Agent:              mem.Agent,
-		ModelRequested:     mem.ModelRequested,
-		ModelEnum:          mem.ModelEnum,
-		ModelLabel:         mem.ModelLabel,
-		CostTier:           costTier,
-		PermissionPolicy:   permPolicy,
-		WorkspaceURIs:      wsURIs,
-		OwnedPaths:         append([]string(nil), task.OwnedPaths...),
-		ReadPaths:          append([]string(nil), task.ReadPaths...),
-		SiblingScopes:      f.swarmSiblingScopes(swarmID, task.Name),
-		ReadOnly:           task.ReadOnly,
-		CodeSync:           codeSyncSpec,
-		CodeSyncSHA256:     codeSyncSHA,
-		CodeSyncs:          codeSyncs,
-		CodeSyncSHA256s:    codeSyncSHAs,
-	}
-	dispatchGuide(&op, modelguide.Evaluate(modelguide.Match(mem.ModelEnum, mem.ModelLabel, mem.ModelRequested), modelguide.Classify("review", task.CostTier, true)))
+	op.ProtoVersion = protoVer
+	op.CodeSync = codeSyncSpec
+	op.CodeSyncSHA256 = codeSyncSHA
+	op.CodeSyncs = codeSyncs
+	op.CodeSyncSHA256s = codeSyncSHAs
 	payload, err := json.Marshal(op)
 	if err != nil {
 		return err

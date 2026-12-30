@@ -829,7 +829,7 @@ func TestInboundDaemon_VerifierFarmDedicatedSlotPartitioning(t *testing.T) {
 
 	// Saturate worker capacity with 3 distinct workers; only 2 may enter execSem while the 3rd blocks on workerExecSem.
 	for i := 1; i <= 3; i++ {
-		must(t, dh.HandleTaskDispatch(ctx, InboundMessageContext{PeerNumber: parentNum, PeerPubID: parentPub.ID(), ProtoVersion: ComlinkProtoV2, MsgID: fmt.Sprintf("m-w-%d", i)}, remoteOpMessage{
+		must(t, dh.HandleTaskDispatch(ctx, InboundMessageContext{PeerNumber: parentNum, PeerPubID: parentPub.ID(), ProtoVersion: ComlinkProtoV2, MsgID: fmt.Sprintf("m-w-%d", i)}, withTestDispatchGuide(remoteOpMessage{
 			NectereOp:  OpTaskDispatch,
 			SwarmID:    "swm-vf-part",
 			MemberName: fmt.Sprintf("w-%d", i),
@@ -837,7 +837,7 @@ func TestInboundDaemon_VerifierFarmDedicatedSlotPartitioning(t *testing.T) {
 			Generation: 1,
 			ReadOnly:   true,
 			Agent:      "nexum-worker",
-		}))
+		}, false)))
 	}
 	for i := 0; i < 2; i++ {
 		_ = mustRecv(t, ls.workerStarted, 2*time.Second, fmt.Sprintf("worker %d started", i+1))
@@ -851,7 +851,7 @@ func TestInboundDaemon_VerifierFarmDedicatedSlotPartitioning(t *testing.T) {
 	// Dispatch 2 verifiers while all worker slots are saturated and worker #3 is queued:
 	// both verifiers must enter immediately via their 2 reserved execSem slots without starvation.
 	for i := 1; i <= 2; i++ {
-		must(t, dh.HandleReviewRequest(ctx, InboundMessageContext{PeerNumber: parentNum, PeerPubID: parentPub.ID(), ProtoVersion: ComlinkProtoV2, MsgID: fmt.Sprintf("m-v-%d", i)}, remoteOpMessage{
+		must(t, dh.HandleReviewRequest(ctx, InboundMessageContext{PeerNumber: parentNum, PeerPubID: parentPub.ID(), ProtoVersion: ComlinkProtoV2, MsgID: fmt.Sprintf("m-v-%d", i)}, withTestDispatchGuide(remoteOpMessage{
 			NectereOp:  OpReviewRequest,
 			SwarmID:    "swm-vf-part",
 			MemberName: fmt.Sprintf("v-%d", i),
@@ -859,7 +859,7 @@ func TestInboundDaemon_VerifierFarmDedicatedSlotPartitioning(t *testing.T) {
 			Generation: 1,
 			ReadOnly:   true,
 			Agent:      "nexum-verifier",
-		}))
+		}, true)))
 	}
 	for i := 0; i < 2; i++ {
 		_ = mustRecv(t, ls.reviewStarted, 2*time.Second, fmt.Sprintf("verifier %d started without starvation", i+1))

@@ -158,7 +158,11 @@ func (m *Manager) resolveTaskWithSpecCleanupLocked(ls *liveSwarm, caller string,
 	if !valOut.Ok {
 		return nil, nil, nil, nil, resolveValidationErr(taskName, outcome, req, rec, successorSpecsCopy, valOut)
 	}
+	settlementPolicySHA := strings.TrimSpace(modelguide.EligibilityPolicySHA())
 	if outcome == "accept" {
+		if eligErr := verifyTaskAcceptanceEligibilityLocked(ls, rec, settlementPolicySHA); eligErr != nil {
+			return nil, nil, nil, nil, eligErr
+		}
 		if specGroup := strings.TrimSpace(rec.SpeculativeGroup); specGroup != "" {
 			alreadyWinner := hasVerifiedSpeculativeWinnerLocked(ls, taskName, specGroup)
 			gateOut, gErr := RacerPolicySettlementGate(RacerPolicySettlementGateInput{
@@ -244,6 +248,9 @@ func (m *Manager) resolveTaskWithSpecCleanupLocked(ls *liveSwarm, caller string,
 		if !ls.aggregate.MatchesTaskVersion(taskName, resolveInput.Expected) {
 			return nil, nil, nil, nil, fmt.Errorf("task %q changed while verifying the required method", taskName)
 		}
+		if eligErr := verifyTaskAcceptanceEligibilityLocked(ls, ls.aggregate.Task(taskName), settlementPolicySHA); eligErr != nil {
+			return nil, nil, nil, nil, eligErr
+		}
 	}
 	var cowLandPlan *settlementCoWLandingPlan
 	var cowLandRes *workspacecow.LandingResult
@@ -262,6 +269,9 @@ func (m *Manager) resolveTaskWithSpecCleanupLocked(ls *liveSwarm, caller string,
 				return nil, nil, nil, nil, fmt.Errorf("task %q changed while landing CoW workspace", taskName)
 			}
 			rec = ls.aggregate.Task(taskName)
+			if eligErr := verifyTaskAcceptanceEligibilityLocked(ls, rec, settlementPolicySHA); eligErr != nil {
+				return nil, nil, nil, nil, eligErr
+			}
 		}
 	}
 	delivery, err := ls.coordinateTaskChangeLocked(caller, req.CallerConvID, outcome, rec, req, false)
@@ -278,7 +288,10 @@ func (m *Manager) resolveTaskWithSpecCleanupLocked(ls *liveSwarm, caller string,
 		settlementIntent = settlementCheckpoint{Version: 1, Commit: resolveInput,
 			Actor:       lifecycle.MemberIdentity{Name: actor.Name, ConversationID: actor.ConversationID, PublicID: actor.PublicID, CreatedAt: actor.CreatedAt},
 			Worker:      lifecycle.MemberIdentity{Name: worker.Name, ConversationID: worker.ConversationID, PublicID: worker.PublicID, CreatedAt: worker.CreatedAt},
-			AutoReclaim: req.AutoReclaim, ReclaimAssignee: autoReclaimAssignee, ReclaimWitnesses: slices.Clone(autoReclaimWitnesses)}
+			AutoReclaim: req.AutoReclaim, ReclaimAssignee: autoReclaimAssignee, ReclaimWitnesses: slices.Clone(autoReclaimWitnesses),
+			PolicySHA:        settlementPolicySHA,
+			WorkerModelEnum:  worker.ModelEnum,
+			ClaimModelSHA256: rec.ClaimModelSHA256}
 		if err := artsStore.SyncArtifacts(slices.Collect(maps.Values(resolveInput.Artifacts))); err != nil {
 			return nil, nil, nil, nil, err
 		}
@@ -335,6 +348,14 @@ func (m *Manager) resolveTaskWithSpecCleanupLocked(ls *liveSwarm, caller string,
 			err = ls.retainTaskJournalLocked(settlementJournal, opTok, ErrSettlementOutcomeUnknown, err)
 		}
 		return nil, nil, nil, nil, err
+	}
+	if outcome == "accept" {
+		if eligErr := verifyTaskAcceptanceEligibilityLocked(ls, rec, settlementPolicySHA); eligErr != nil {
+			if settlementJournal != nil {
+				eligErr = ls.retainTaskJournalLocked(settlementJournal, opTok, ErrSettlementOutcomeUnknown, eligErr)
+			}
+			return nil, nil, nil, nil, eligErr
+		}
 	}
 	var dissentNotes []string
 	for _, rev := range rec.Reviews {
@@ -502,7 +523,7 @@ func (m *Manager) resolveTaskWithSpecCleanupLocked(ls *liveSwarm, caller string,
 	affectedSwarms = append(affectedSwarms, m.releaseTaskPathsAndNotifyLocked(ls, taskName)...)
 	am := ls.aggregate.Member(priorAssignee)
 	pf, _ := reviewsettle.TryAppEvalResolvePostFlags(outcome, req.AutoReclaim, effectiveDisposition, true, req.WakeAssignee, "", "", priorAssignee != "", am != nil && am.State != MemberStateKilled, am != nil && am.ConversationID != "", false, false)
-	if pf.WakeRejectedAssignee {
+	if pf.WakeRejectedAssignee && ls.eligibilityForTaskLocked(am, rec).Allowed {
 		wakes = append(wakes, wakeRequest{swarmID: ls.aggregate.SwarmID(), memberName: priorAssignee, convID: am.ConversationID, modelEnum: am.ModelEnum, seq: ls.aggregate.BoardSeq(), reason: fmt.Sprintf("task %q rejected: %s", taskName, nonEmpty(req.Reason, "awaiting re-lease")), commitment: true})
 	}
 	if pf.ClearCalibration {
@@ -651,7 +672,7 @@ func (m *Manager) autoReclaimRejectedTaskLocked(ls *liveSwarm, caller, taskName,
 	if len(dissentNotes) > 0 {
 		reclaimReason += " | Dissent: " + strings.Join(dissentNotes, "; ")
 	}
-	if !deferRework && m.reworkAssigneeUnavailableLocked(ls, rec, autoReclaimAssignee) {
+	if !deferRework && (m.reworkAssigneeUnavailableLocked(ls, rec, autoReclaimAssignee) || !ls.isMemberEligibleForTaskLocked(autoReclaimAssignee, rec)) {
 		if picked, wits, defR, _ := m.resolveAutoReclaimTargetLocked(ls, rec, autoReclaimAssignee, priorAssignee, strings.TrimSpace(req.ReassignTo) != "", req.AutoSettled); !defR && len(wits) > 0 {
 			autoReclaimAssignee, autoReclaimWitnesses = picked, wits
 		} else {
@@ -698,9 +719,16 @@ func (m *Manager) autoReclaimRejectedTaskLocked(ls *liveSwarm, caller, taskName,
 			setBlock(am)
 			ls.dirtySet.MarkMember(autoReclaimAssignee)
 		}
-		if escPlan.DoInfraCascade && m.maybeCascadeRemoteWorkerForDispatchLocked(ls, am, taskName) {
-			am = ls.aggregate.Member(autoReclaimAssignee)
-			reclaimReason += fmt.Sprintf(" [quota-cascaded @%s -> %s]", autoReclaimAssignee, am.ModelLabel)
+		if escPlan.DoInfraCascade {
+			prevAM := cloneMember(am)
+			if m.maybeCascadeRemoteWorkerForDispatchLocked(ls, am, taskName) {
+				am = ls.aggregate.Member(autoReclaimAssignee)
+				if am == nil || !ls.eligibilityForTaskLocked(am, rec).Allowed {
+					am = restoreMemberModelLocked(ls, prevAM, now)
+				} else {
+					reclaimReason += fmt.Sprintf(" [quota-cascaded @%s -> %s]", autoReclaimAssignee, am.ModelLabel)
+				}
+			}
 		}
 		if escPlan.TryEscalate {
 			escReason := fmt.Sprintf("blocking witness dissent on %q (gen %d->%d)", taskName, rec.Generation, nextGen)
@@ -708,17 +736,23 @@ func (m *Manager) autoReclaimRejectedTaskLocked(ls *liveSwarm, caller, taskName,
 				escReason = fmt.Sprintf("final rework-exhausted top-rung re-heat on %q (gen %d->%d)", taskName, rec.Generation, nextGen)
 			}
 			finalReheatFrom = nonEmpty(am.ModelLabel, nonEmpty(am.ModelRequested, "default"))
+			prevAM := cloneMember(am)
 			if newLabel, escalated := m.escalateMemberForTaskWithOptionsLocked(ls, autoReclaimAssignee, escReason, rec, escPlan.JumpToCeiling, req.liveCodexModels); escalated {
-				if cur := ls.aggregate.Member(autoReclaimAssignee); cur != nil && cur.AnnealBlockedGen < nextGen {
-					setBlock(cur)
-				}
 				am = ls.aggregate.Member(autoReclaimAssignee)
-				tag := []string{"re-heated", "final-reheat", "auto-escalated"}[escPlan.EscalateTagMode]
-				if escPlan.EscalateTagMode == 1 {
-					finalReheatApplied, finalReheatTo = true, newLabel
+				if am == nil || !ls.eligibilityForTaskLocked(am, rec).Allowed {
+					am = restoreMemberModelLocked(ls, prevAM, now)
+				} else {
+					if cur := ls.aggregate.Member(autoReclaimAssignee); cur != nil && cur.AnnealBlockedGen < nextGen {
+						setBlock(cur)
+					}
+					am = ls.aggregate.Member(autoReclaimAssignee)
+					tag := []string{"re-heated", "final-reheat", "auto-escalated"}[escPlan.EscalateTagMode]
+					if escPlan.EscalateTagMode == 1 {
+						finalReheatApplied, finalReheatTo = true, newLabel
+					}
+					reclaimReason += fmt.Sprintf(" [%s @%s -> %s]", tag, autoReclaimAssignee, newLabel)
+					ls.dirtySet.MarkMember(autoReclaimAssignee)
 				}
-				reclaimReason += fmt.Sprintf(" [%s @%s -> %s]", tag, autoReclaimAssignee, newLabel)
-				ls.dirtySet.MarkMember(autoReclaimAssignee)
 			}
 		}
 	}
@@ -777,6 +811,35 @@ func (m *Manager) autoReclaimRejectedTaskLocked(ls *liveSwarm, caller, taskName,
 		leaseHeld = true
 	} else {
 		affectedSwarms = append(affectedSwarms, m.releaseTaskPathsAndNotifyLocked(ls, taskName)...)
+	}
+	if !ls.isMemberEligibleForTaskLocked(autoReclaimAssignee, rec) {
+		affectedSwarms = append(affectedSwarms, m.releaseTaskPathsAndNotifyLocked(ls, taskName)...)
+		if rec != nil && rec.PendingReclaim != nil {
+			if cleared, cErr := ls.aggregate.RecordReclaimIntent(taskName, lifecycle.VersionOf(rec), opTok, nil); cErr == nil && cleared != nil {
+				rec = cleared
+			}
+		}
+		ls.dirtySet.MarkTask(taskName)
+		return nil, unlocked, wakes, affectedSwarms, fmt.Errorf("resolved %q as reject, but auto_reclaim failed: assignee @%s ineligible: %w", taskName, autoReclaimAssignee, checkEligibility(ls.eligibilityForTaskLocked(ls.aggregate.Member(autoReclaimAssignee), rec), RoleWorker))
+	}
+	if slices.ContainsFunc(autoReclaimWitnesses, func(wn string) bool {
+		return !evalReviewGuideLocked(ls, ls.aggregate.Member(wn), rec).Allowed
+	}) {
+		if expanded, ok, wErr := m.selectIndependentReworkWitnessesWithErrLocked(ls, rec, autoReclaimAssignee); ok && len(expanded) > 0 {
+			autoReclaimWitnesses = expanded
+		} else {
+			affectedSwarms = append(affectedSwarms, m.releaseTaskPathsAndNotifyLocked(ls, taskName)...)
+			if rec != nil && rec.PendingReclaim != nil {
+				if cleared, cErr := ls.aggregate.RecordReclaimIntent(taskName, lifecycle.VersionOf(rec), opTok, nil); cErr == nil && cleared != nil {
+					rec = cleared
+				}
+			}
+			ls.dirtySet.MarkTask(taskName)
+			if wErr == nil {
+				wErr = errors.New("no eligible independent rework witnesses")
+			}
+			return nil, unlocked, wakes, affectedSwarms, fmt.Errorf("resolved %q as reject, but auto_reclaim failed: %w", taskName, wErr)
+		}
 	}
 	var prepareErr error
 	if rec, prepareErr = ls.aggregate.PrepareTaskReclaim(taskName, lifecycle.VersionOf(rec), opTok, guidedReviewEnabledForSwarm(ls)); prepareErr != nil {
@@ -876,15 +939,22 @@ func (m *Manager) selectIndependentReworkWitnessesWithErrLocked(ls *liveSwarm, r
 		wits = selected
 	} else if rec != nil {
 		for _, wn := range rec.RequiredWitnesses {
-			if ls.isEligibleDisjointWitnessLocked(wn, assignee, am) {
+			if ls.isEligibleDisjointWitnessLocked(wn, assignee, am) && evalReviewGuideLocked(ls, ls.aggregate.Member(wn), rec).Allowed {
 				wits = append(wits, wn)
 			}
 		}
 	}
 	if len(wits) == 0 {
-		wits = m.selectWitnessesLocked(ls, &TaskRecord{}, assignee, ClaimTaskRequest{})
+		var selRec *TaskRecord
+		if rec != nil {
+			selRec = cloneTask(rec)
+			selRec.RequiredWitnesses = nil
+		}
+		wits = m.selectWitnessesLocked(ls, selRec, assignee, ClaimTaskRequest{})
 	}
-	if len(wits) == 0 || slices.ContainsFunc(wits, func(wn string) bool { return !ls.isEligibleDisjointWitnessLocked(wn, assignee, am) }) {
+	if len(wits) == 0 || slices.ContainsFunc(wits, func(wn string) bool {
+		return !ls.isEligibleDisjointWitnessLocked(wn, assignee, am) || !evalReviewGuideLocked(ls, ls.aggregate.Member(wn), rec).Allowed
+	}) {
 		return nil, false, nil
 	}
 	return wits, true, nil
@@ -892,6 +962,9 @@ func (m *Manager) selectIndependentReworkWitnessesWithErrLocked(ls *liveSwarm, r
 
 func (m *Manager) findIdleReworkWorkerLocked(ls *liveSwarm, rec *TaskRecord, excludeMember string) *MemberRecord {
 	return m.bestIdleReworkWorkerLocked(ls, rec, excludeMember, func(name string) bool {
+		if !ls.isMemberEligibleForTaskLocked(name, rec) {
+			return false
+		}
 		_, _, hasID, err := ls.vault.Identity(name)
 		_, witOK := m.selectIndependentReworkWitnessesLocked(ls, rec, name)
 		return err == nil && hasID && witOK
@@ -934,15 +1007,23 @@ func (ls *liveSwarm) hasOpenAccordsLocked() bool {
 
 func (m *Manager) resolveAutoReclaimTargetLocked(ls *liveSwarm, rec *TaskRecord, target, fallback string, explicitReassign, autoSettled bool) (string, []string, bool, error) {
 	chosen := nonEmpty(target, fallback)
-	unavail := m.reworkAssigneeUnavailableLocked(ls, rec, chosen)
+	am, exists := ls.aggregate.LookupMember(chosen)
+	live := exists && am.State != MemberStateKilled
+	chosenEligible := live && ls.isMemberEligibleForTaskLocked(chosen, rec)
+	unavail := live && (m.reworkAssigneeUnavailableLocked(ls, rec, chosen) || !chosenEligible)
 	var idle *MemberRecord
 	if unavail && (autoSettled || !explicitReassign) {
 		idle = m.findIdleReworkWorkerLocked(ls, rec, chosen)
 		if idle != nil {
 			chosen = idle.Name
+			am, exists = ls.aggregate.LookupMember(chosen)
+			live = exists && am.State != MemberStateKilled
+			chosenEligible = live
 		}
 	}
-	am, exists := ls.aggregate.LookupMember(chosen)
+	if live && !chosenEligible && explicitReassign && !autoSettled {
+		return "", nil, false, fmt.Errorf("auto_reclaim assignee @%s ineligible: %w", chosen, checkEligibility(ls.eligibilityForTaskLocked(am, rec), RoleWorker))
+	}
 	hasID := false
 	if exists && ls.vault != nil {
 		_, _, hasID, _ = ls.vault.Identity(chosen)
@@ -972,6 +1053,9 @@ func (m *Manager) resolveAutoReclaimTargetLocked(ls *liveSwarm, rec *TaskRecord,
 			return "", nil, false, fmt.Errorf("auto_reclaim blocked for assignee @%s: %w", chosen, wErr)
 		}
 		return "", nil, false, fmt.Errorf("auto_reclaim cannot satisfy Nexum witness independence for assignee @%s", chosen)
+	}
+	if !chosenEligible {
+		return "", nil, false, fmt.Errorf("auto_reclaim assignee @%s ineligible: %w", chosen, checkEligibility(ls.eligibilityForTaskLocked(am, rec), RoleWorker))
 	}
 	return chosen, wits, false, nil
 }
@@ -1039,6 +1123,7 @@ func (m *Manager) ResolveTaskWithCleanup(req ResolveTaskRequest) (*TaskRecord, [
 	if err != nil {
 		return nil, nil, err
 	}
+	m.refreshChildEligibilitySnapshot(ls)
 	ls.mu.Lock()
 	locked := true
 	defer func() {
@@ -1092,6 +1177,7 @@ func (m *Manager) ResolveTasksBatch(req ResolveTasksBatchRequest) (*ResolveBatch
 	if err != nil {
 		return nil, err
 	}
+	m.refreshChildEligibilitySnapshot(ls)
 	ls.mu.Lock()
 	locked := true
 	defer func() {

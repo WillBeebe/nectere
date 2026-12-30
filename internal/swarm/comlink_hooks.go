@@ -10,6 +10,7 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 	swarmruntime "github.com/WillBeebe/nectere/v2/internal/swarm/runtime"
 	"github.com/WillBeebe/nexum/v3/pactum"
+	"log"
 	"os"
 	"strings"
 	"time"
@@ -1087,7 +1088,11 @@ func (m *Manager) DispatchRemoteChildSwarm(ctx context.Context, peer, parentSwar
 	if err := m.ValidateRemoteChildReview(parentSwarmID); err != nil {
 		return err
 	}
-	_, err := dispatchComlinkRaw[DelegationGrant, struct{}](m, ctx, "delegation grant", &grant, true, func(c context.Context, rd FederationRawHookDispatcher, grantRaw json.RawMessage) (struct{}, error) {
+	env, err := m.prepareRemoteChildDelegation(peer, parentSwarmID, parentTaskName, grant)
+	if err != nil {
+		return err
+	}
+	_, err = dispatchComlinkRaw[remoteChildGrantEnvelope, struct{}](m, ctx, "delegation grant", &env, true, func(c context.Context, rd FederationRawHookDispatcher, grantRaw json.RawMessage) (struct{}, error) {
 		var seedRaw json.RawMessage
 		if len(seed) > 0 {
 			b, err := json.Marshal(seed)
@@ -1306,41 +1311,78 @@ func (m *Manager) WakeRemoteMember(ctx context.Context, peer string, wake Member
 // liveSwarm.mu.RLock (and may acquire liveSwarm.mu.Lock during hydration),
 // deadlocking on recursive read locking if a writer waits on liveSwarm.mu.Lock.
 func (m *Manager) dispatchExternalWakeRequest(r wakeRequest) bool {
-	if m == nil || m.closing.Load() {
-		return false
-	}
 	convID := strings.TrimSpace(r.convID)
 	if convID == "" || isComlinkConvID(convID) {
 		return false
 	}
+	if m == nil || m.closing.Load() {
+		return r.cancelRemote
+	}
 	swarmID := strings.TrimSpace(r.swarmID)
 	if swarmID == "" {
-		return false
+		return r.cancelRemote
 	}
 	ls, err := m.getLiveShallow(swarmID)
 	if err != nil || ls == nil {
-		return false
+		return r.cancelRemote
+	}
+	if !r.cancelRemote {
+		m.refreshChildEligibilitySnapshot(ls)
 	}
 	ls.mu.RLock()
 	if !ls.aggregate.Hydrated() {
 		ls.mu.RUnlock()
-		return false
+		return r.cancelRemote
 	}
-	var mem *MemberRecord
-	if mn := normalizeMemberName(r.memberName); mn != "" {
-		mem = ls.aggregate.Member(mn)
-	}
-	if mem == nil {
-		for _, cand := range ls.aggregate.Members() {
-			if cand != nil && strings.TrimSpace(cand.ConversationID) == convID {
-				mem = cand
-				break
-			}
+	if r.cancelRemote {
+		cancelReq, reason, ok := validateNonSyntheticRemoteCancelLocked(ls, swarmID, r, convID)
+		ls.mu.RUnlock()
+		if !ok {
+			log.Printf("[nectere/wake] external_cancel_blocked swarm=%s member=%s seq=%d err=%s", swarmID, r.memberName, r.seq, reason)
+			return true
 		}
+		if _, ok := m.getFederationDispatcher().(RemoteTaskCanceler); !ok {
+			log.Printf("[nectere/wake] external_cancel_dropped swarm=%s member=%s seq=%d err=remote task canceler unavailable", cancelReq.SwarmID, cancelReq.MemberName, r.seq)
+			return true
+		}
+		if !m.launchAsync(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = m.cancelRemoteTask(ctx, cancelReq)
+		}) {
+			log.Printf("[nectere/wake] external_cancel_dropped swarm=%s member=%s seq=%d err=manager closing", cancelReq.SwarmID, cancelReq.MemberName, r.seq)
+		}
+		return true
 	}
-	if mem == nil || mem.State == MemberStateKilled || mem.Transport != TransportComlink || isComlinkConvID(mem.ConversationID) {
+	mem := lookupExternalWakeMemberLocked(ls, r.memberName, convID)
+	if mem == nil || mem.Transport != TransportComlink || isComlinkConvID(mem.ConversationID) {
 		ls.mu.RUnlock()
 		return false
+	}
+	if mem.State == MemberStateKilled {
+		ls.mu.RUnlock()
+		log.Printf("[nectere/wake] external_wake_blocked swarm=%s member=%s seq=%d err=member is killed", swarmID, mem.Name, r.seq)
+		return true
+	}
+	if eligErr := m.checkWakeEligibilityLocked(ls, wakeEligibilityOptions{
+		swarmID:               swarmID,
+		memberName:            mem.Name,
+		convID:                convID,
+		destCascadeID:         strings.TrimSpace(mem.ConversationID),
+		modelEnum:             r.modelEnum,
+		tasks:                 wakeTaskIdentitiesForRequest(r, false),
+		requireConvMatch:      true,
+		requirePlanModelMatch: strings.TrimSpace(r.modelEnum) != "",
+		requireAssignment:     true,
+	}); eligErr != nil {
+		ls.mu.RUnlock()
+		log.Printf("[nectere/wake] external_wake_blocked swarm=%s member=%s seq=%d err=%v", swarmID, mem.Name, r.seq, eligErr)
+		return true
+	}
+	if reqPeer, livePeer := strings.TrimSpace(r.peer), strings.TrimSpace(mem.ComlinkPeer); reqPeer != "" && livePeer != "" && reqPeer != livePeer {
+		ls.mu.RUnlock()
+		log.Printf("[nectere/wake] external_wake_blocked swarm=%s member=%s seq=%d err=peer mismatch (%q != %q)", swarmID, mem.Name, r.seq, reqPeer, livePeer)
+		return true
 	}
 	peer := nonEmpty(strings.TrimSpace(r.peer), strings.TrimSpace(mem.ComlinkPeer))
 	if peer == "" {

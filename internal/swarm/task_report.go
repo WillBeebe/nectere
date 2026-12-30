@@ -1,6 +1,7 @@
 package swarm
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/WillBeebe/nectere/v2/internal/activeconv"
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/critic"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/commitment"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/reviewpolicy"
@@ -85,19 +87,7 @@ func reportModelID(mem *MemberRecord) string {
 // Freeze this with the report command. Reusing a member after delivery must
 // neither invalidate a clean report nor rehabilitate a mixed one.
 func reportModelStable(task *TaskRecord, mem *MemberRecord, supplied *nex.ExecutionAttestation) bool {
-	if task.ClaimModelSHA256 == "" || claimModelSHA256(mem) != task.ClaimModelSHA256 {
-		return false
-	}
-	id := reportModelID(mem)
-	if id == "" {
-		return false
-	}
-	if supplied != nil && strings.TrimSpace(supplied.ModelID) != "" {
-		return strings.TrimSpace(supplied.ModelID) == id
-	}
-	// The local default attestation reflects the member snapshot. A remote
-	// executor needs to supply its own concrete model identity.
-	return mem.Transport != TransportComlink
+	return reportModelStableWithPolicy(task, mem, supplied, "")
 }
 
 // buildExecutionAttestationWithMetadata builds an ExecutionAttestation while
@@ -121,7 +111,9 @@ func buildExecutionAttestationWithMetadata(mem *MemberRecord, override *nex.Exec
 		return nil
 	}
 	var att nex.ExecutionAttestation
-	if mem != nil {
+	// Never synthesize execution model identity for a remote Comlink peer from
+	// the parent's enrolled MemberRecord when the peer omitted attestation.
+	if mem != nil && !isRemoteComlinkMember(mem) {
 		modelID := reportModelID(mem)
 		att = nex.ExecutionAttestation{
 			ProviderFamily: truncateText(strings.TrimSpace(mem.ModelFamily), 64),
@@ -273,6 +265,7 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	// Pre-lock phase: inspect referenced child swarms, auto-finish if requested,
 	// reject any still-active child swarm, and build/store signed ChildSwarmProofRollups
 	// strictly BEFORE acquiring parentLS.mu.Lock() (zero parent->child->parent deadlock!).
+	m.refreshChildEligibilitySnapshot(ls)
 	ls.mu.RLock()
 	preRec, preOK := ls.aggregate.LookupTask(taskName)
 	if !preOK {
@@ -347,6 +340,11 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 		expectedGen = preRec.Generation
 	}
 	if isStagedSubSlot {
+		preMem := ls.aggregate.Member(caller)
+		if _, eligErr := verifyWorkerReportEligibilityLocked(ls, preMem, preRec, req.Attestation, strings.TrimSpace(modelguide.EligibilityPolicySHA()), reportModelStable(preRec, preMem, req.Attestation), preWorkOutcome); eligErr != nil {
+			ls.mu.RUnlock()
+			return nil, eligErr
+		}
 		contributionGeneration := preRec.Generation
 		ls.mu.RUnlock()
 		return m.stageContributionSubSlot(ls, caller, taskName, preSlot, req, contributionGeneration, delivery)
@@ -625,6 +623,15 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 		callerConvID = callerMem.ConversationID
 	}
 	stableModel := reportModelStable(rec, callerMem, req.Attestation)
+	workerEligDec, workerEligErr := verifyWorkerReportEligibilityLocked(ls, callerMem, rec, req.Attestation, strings.TrimSpace(modelguide.EligibilityPolicySHA()), stableModel, workOutcome)
+	if workerEligErr != nil {
+		ls.releaseTaskOpLocked(taskName, opTok, opOwned)
+		ls.mu.Unlock()
+		return nil, workerEligErr
+	}
+	reportPolicySHA := strings.TrimSpace(workerEligDec.PolicySHA)
+	reportModelEnum, reportModelLabel, reportModelReq, reportClaimSHA := callerMem.ModelEnum, callerMem.ModelLabel, callerMem.ModelRequested, rec.ClaimModelSHA256
+	reportMemberModelSHA := claimModelSHA256(callerMem)
 	workAtt := buildExecutionAttestationWithMetadata(callerMem, req.Attestation, serverMetadataHash)
 	h := rec.AttemptHeight
 	if h >= rec.WorkByHeight {
@@ -841,7 +848,8 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 					ioErr = fmt.Errorf("task %q state changed before report attempt", taskName)
 				} else {
 					journalReport, ioErr = m.beginTaskJournalLocked(ls, reportOperationKind, caller, taskName, commit.Expected,
-						reportCheckpoint{Version: 1, Member: reportMember, Commit: commit, Prepared: preparedReport, Transition: reportTransition, Streaming: sealedStream})
+						reportCheckpoint{Version: 1, Member: reportMember, Commit: commit, Prepared: preparedReport, Transition: reportTransition, Streaming: sealedStream,
+							PolicySHA: reportPolicySHA, WorkerModelEnum: reportModelEnum, WorkerModelLabel: reportModelLabel, WorkerModelReq: reportModelReq, ClaimModelSHA256: reportClaimSHA, PeerAttested: hasConcretePeerModelAttestation(req.Attestation)})
 				}
 				ls.mu.Unlock()
 			}
@@ -892,7 +900,11 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 		ls.mu.Unlock()
 		return nil, ioErr
 	}
-	if !ls.aggregate.MatchesTaskVersion(taskName, lifecycle.TaskVersion{Generation: snapGen, ProtocolHead: snapHead, Status: snapStatus}) || (journalReport != nil && !reportMember.MatchesEnrollment(ls.aggregate.Member(caller))) {
+	liveTask := ls.aggregate.Task(taskName)
+	liveCaller := ls.aggregate.Member(caller)
+	if liveTask == nil || !ls.aggregate.MatchesTaskVersion(taskName, lifecycle.TaskVersion{Generation: snapGen, ProtocolHead: snapHead, Status: snapStatus}) || (journalReport != nil && !reportMember.MatchesEnrollment(liveCaller)) ||
+		(liveCaller != nil && (liveCaller.ModelEnum != reportModelEnum || liveCaller.ModelLabel != reportModelLabel || liveCaller.ModelRequested != reportModelReq || claimModelSHA256(liveCaller) != reportMemberModelSHA)) ||
+		liveTask.ClaimModelSHA256 != reportClaimSHA {
 		err := fmt.Errorf("task %q state changed concurrently during work report", taskName)
 		if journalReport != nil {
 			err = ls.retainTaskJournalLocked(journalReport, opTok, ErrReportOutcomeUnknown, err)
@@ -901,6 +913,16 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 		ls.mu.Unlock()
 		return nil, err
 	}
+	liveStableModel := reportModelStableWithPolicy(liveTask, liveCaller, req.Attestation, reportPolicySHA)
+	if _, eligErr := verifyWorkerReportEligibilityLocked(ls, liveCaller, liveTask, req.Attestation, reportPolicySHA, liveStableModel, workOutcome); eligErr != nil {
+		if journalReport != nil {
+			eligErr = ls.retainTaskJournalLocked(journalReport, opTok, ErrReportOutcomeUnknown, eligErr)
+		}
+		ls.releaseTaskOpLocked(taskName, opTok, opOwned)
+		ls.mu.Unlock()
+		return nil, eligErr
+	}
+	reportTransition.ReportModelStable = reportTransition.ReportModelStable && liveStableModel
 	now := m.nowForLineage().UTC()
 	reportTransition.Receipt, reportTransition.Now = reportReceipt, now
 	curTaskForSpec := ls.aggregate.Task(taskName)
@@ -1193,86 +1215,125 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	cascadedRemote := false
 	deferLocalVerifiers := m.hasActiveTurnLoop()
 	var deferredLocalVerifiers []string
+	var deferredLocalWakes map[string]wakeRequest
+	buildReviewWake := func(wn string, wm *MemberRecord, revDec modelguide.EligibilityDecision) wakeRequest {
+		formattedCriteria := formatWakeAcceptanceCriteriaWithStore(arts, swarmID, taskName, rec.AcceptanceCriteria, maxWakeTaskTextLen)
+		actionHint := fmt.Sprintf("- Review task %q (assignee=@%s, outcome=%s, sha256=%s, %d bytes): %s | Criteria: %s -> call `nex_artifact_read(swarm_id=%q, task_name=%q)` then `nex_witness_review(swarm_id=%q, task_name=%q, dissent=false|true, assessment=\"...\")`.",
+			taskName, caller, workOutcome, artRef.Digest, artRef.Size, truncateText(rec.ReportSummary, 160), formattedCriteria, swarmID, taskName, swarmID, taskName)
+		if req.scriptum != nil {
+			actionHint += fmt.Sprintf(" Use `nex_workspace(action=\"scriptum_read\", swarm_id=%q, task_name=%q)` to replay the submitted patch before review. The checkout still contains the base file.", swarmID, taskName)
+		}
+		if slices.Contains(rec.RequiredWitnesses, wn) && revDec.Allowed {
+			actionHint += revDec.Advice.Prompt()
+		}
+		if cal := ls.formatSplitCalibrationForWitnessLocked(rec, wn); cal != "" {
+			actionHint += cal
+		}
+		if autoVerifyHint := formatAutoVerifyWakeHint(autoVerifyReceipt, autoVerifyRef); autoVerifyHint != "" {
+			actionHint += autoVerifyHint
+		}
+		if wakeDiffSummary != "" {
+			actionHint += " | Scoped Diff: " + wakeDiffSummary
+		}
+		if n6Suffix := witnessDiffCtx.FormatWakeSuffix(swarmID); n6Suffix != "" {
+			actionHint += n6Suffix
+		}
+		if wn == RoleCoordinator && !slices.Contains(rec.RequiredWitnesses, RoleCoordinator) {
+			if workOutcome == nex.WorkSpecDefect {
+				actionHint = fmt.Sprintf("- Task %q reported specification_defect_reported by @%s (sha256=%s, %d bytes): %s -> after witness confirmation, renegotiate via `nex_task_resolve(swarm_id=%q, task_name=%q, outcome=\"reject\", disposition=\"renegotiate\", successor_specs=[...], reason=\"...\")` (or `disposition=\"refuse\"`; AutoSettle will NOT blindly rework).",
+					taskName, caller, artRef.Digest, artRef.Size, truncateText(rec.ReportSummary, 160), swarmID, taskName)
+			} else if skipWitnessWakeOnInfraFailure {
+				actionHint = fmt.Sprintf("- Task %q reported failed_safely (infra/remote/code_sync failure) by @%s (sha256=%s, %d bytes): %s -> skipped LLM witness wakes to save quota; retry as gen+1 via `nex_task_resolve(swarm_id=%q, task_name=%q, outcome=\"reject\", auto_reclaim=true, reason=\"...\")` (closes this attempt as incomplete; no witness review needed) or close via `outcome=\"incomplete\"`.",
+					taskName, caller, artRef.Digest, artRef.Size, truncateText(rec.ReportSummary, 160), swarmID, taskName)
+			} else {
+				actionHint = fmt.Sprintf("- Task %q reported %s by @%s (sha256=%s, %d bytes): %s -> inspect and decide via `nex_task_resolve(swarm_id=%q, task_name=%q, outcome=..., reason=\"...\")`.",
+					taskName, workOutcome, caller, artRef.Digest, artRef.Size, truncateText(rec.ReportSummary, 160), swarmID, taskName)
+			}
+		}
+		return wakeRequest{
+			swarmID:      swarmID,
+			memberName:   wn,
+			convID:       wm.ConversationID,
+			modelEnum:    wm.ModelEnum,
+			seq:          entry.Seq,
+			reason:       fmt.Sprintf("review requested on task %q (digest %.12s)", taskName, artRef.Digest),
+			actionPrompt: actionHint,
+			urgent:       true, // 50ms urgent handoff to witness
+			commitment:   true,
+			freshStatus:  true,
+			review:       slices.Contains(rec.RequiredWitnesses, wn),
+			taskName:     taskName,
+			generation:   rec.Generation,
+			deliveryKey:  reportWakeDeliveryKey(taskName, rec.Generation, entry.Seq),
+		}
+	}
+	evalMentionEligibility := func(wn string, wm *MemberRecord) modelguide.EligibilityDecision {
+		if slices.Contains(rec.RequiredWitnesses, wn) || wm.Role == RoleVerifier {
+			return ls.reviewEligibilityLocked(wm, rec)
+		}
+		return ls.eligibilityForTaskLocked(wm, rec)
+	}
+	var dispatchedMentions []string
 	for _, wn := range mentions {
 		if wn == caller {
 			continue
 		}
 		if wm := ls.aggregate.Member(wn); wm != nil && wm.State != MemberStateKilled {
+			isReqWitness := slices.Contains(rec.RequiredWitnesses, wn)
+			isCoordNotifyOnly := wn == RoleCoordinator && !isReqWitness
 			if wm.Transport == TransportComlink {
+				prevWM := cloneMember(wm)
 				if m.maybeCascadeRemoteVerifierForDispatchLocked(ls, wm, taskName) {
-					cascadedRemote = true
+					cascadedRemote, wm = true, cmp.Or(ls.aggregate.Member(wn), wm)
+					if !isCoordNotifyOnly && !evalMentionEligibility(wn, wm).Allowed {
+						wm = restoreMemberModelLocked(ls, prevWM, now)
+					}
+				}
+				if !isCoordNotifyOnly && (wm == nil || !evalMentionEligibility(wn, wm).Allowed) {
+					continue
 				}
 				remoteReviews = append(remoteReviews, cloneMember(wm))
+				dispatchedMentions = append(dispatchedMentions, wn)
 				continue
 			}
 			if wm.Transport == TransportExec || activeconv.IsExecConvID(wm.ConversationID) {
-				if m.execProcesses.Load() != nil && slices.Contains(rec.RequiredWitnesses, wn) {
+				if m.execProcesses.Load() != nil && isReqWitness && ls.reviewEligibilityLocked(wm, rec).Allowed {
 					execReviews = append(execReviews, wm)
+					dispatchedMentions = append(dispatchedMentions, wn)
 				}
 				continue
 			}
-			// When TurnLoop is active, local verifier wakes for assigned witnesses are
-			// gated by ActionStartVerification against real pool capacity instead of
-			// unconditionally waking parked reviewers.
-			if deferLocalVerifiers && wm.Role == RoleVerifier && slices.Contains(rec.RequiredWitnesses, wn) {
+			if deferLocalVerifiers && wm.Role == RoleVerifier && isReqWitness {
+				revDec := ls.reviewEligibilityLocked(wm, rec)
+				if !revDec.Allowed {
+					continue
+				}
 				deferredLocalVerifiers = append(deferredLocalVerifiers, wn)
+				if deferredLocalWakes == nil {
+					deferredLocalWakes = make(map[string]wakeRequest)
+				}
+				deferredLocalWakes[wn] = buildReviewWake(wn, wm, revDec)
 				continue
 			}
-			if m.maybeCascadeLocalVerifierForDispatchLocked(ls, wm, taskName) {
-				cascadedRemote = true
-				if updated := ls.aggregate.Member(wn); updated != nil {
-					wm = updated
-				}
-			} else if m.maybeApplyVerifierTieringLocked(ls, wm, rec) {
-				cascadedRemote = true
-				if updated := ls.aggregate.Member(wn); updated != nil {
-					wm = updated
+			prevWM := cloneMember(wm)
+			if m.maybeCascadeLocalVerifierForDispatchLocked(ls, wm, taskName) || m.maybeApplyVerifierTieringLocked(ls, wm, rec) {
+				cascadedRemote, wm = true, cmp.Or(ls.aggregate.Member(wn), wm)
+				if !isCoordNotifyOnly && !evalMentionEligibility(wn, wm).Allowed {
+					wm = restoreMemberModelLocked(ls, prevWM, now)
 				}
 			}
-			formattedCriteria := formatWakeAcceptanceCriteriaWithStore(arts, swarmID, taskName, rec.AcceptanceCriteria, maxWakeTaskTextLen)
-			actionHint := fmt.Sprintf("- Review task %q (assignee=@%s, outcome=%s, sha256=%s, %d bytes): %s | Criteria: %s -> call `nex_artifact_read(swarm_id=%q, task_name=%q)` then `nex_witness_review(swarm_id=%q, task_name=%q, dissent=false|true, assessment=\"...\")`.",
-				taskName, caller, workOutcome, artRef.Digest, artRef.Size, truncateText(rec.ReportSummary, 160), formattedCriteria, swarmID, taskName, swarmID, taskName)
-			if req.scriptum != nil {
-				actionHint += fmt.Sprintf(" Use `nex_workspace(action=\"scriptum_read\", swarm_id=%q, task_name=%q)` to replay the submitted patch before review. The checkout still contains the base file.", swarmID, taskName)
-			}
-			if slices.Contains(rec.RequiredWitnesses, wn) {
-				actionHint += reviewGuide(wm, rec).Prompt()
-			}
-			if cal := ls.formatSplitCalibrationForWitnessLocked(rec, wn); cal != "" {
-				actionHint += cal
-			}
-			if autoVerifyHint := formatAutoVerifyWakeHint(autoVerifyReceipt, autoVerifyRef); autoVerifyHint != "" {
-				actionHint += autoVerifyHint
-			}
-			if wakeDiffSummary != "" {
-				actionHint += " | Scoped Diff: " + wakeDiffSummary
-			}
-			if n6Suffix := witnessDiffCtx.FormatWakeSuffix(swarmID); n6Suffix != "" {
-				actionHint += n6Suffix
-			}
-			if wn == RoleCoordinator && !slices.Contains(rec.RequiredWitnesses, RoleCoordinator) {
-				if workOutcome == nex.WorkSpecDefect {
-					actionHint = fmt.Sprintf("- Task %q reported specification_defect_reported by @%s (sha256=%s, %d bytes): %s -> after witness confirmation, renegotiate via `nex_task_resolve(swarm_id=%q, task_name=%q, outcome=\"reject\", disposition=\"renegotiate\", successor_specs=[...], reason=\"...\")` (or `disposition=\"refuse\"`; AutoSettle will NOT blindly rework).",
-						taskName, caller, artRef.Digest, artRef.Size, truncateText(rec.ReportSummary, 160), swarmID, taskName)
-				} else if skipWitnessWakeOnInfraFailure {
-					actionHint = fmt.Sprintf("- Task %q reported failed_safely (infra/remote/code_sync failure) by @%s (sha256=%s, %d bytes): %s -> skipped LLM witness wakes to save quota; retry as gen+1 via `nex_task_resolve(swarm_id=%q, task_name=%q, outcome=\"reject\", auto_reclaim=true, reason=\"...\")` (closes this attempt as incomplete; no witness review needed) or close via `outcome=\"incomplete\"`.",
-						taskName, caller, artRef.Digest, artRef.Size, truncateText(rec.ReportSummary, 160), swarmID, taskName)
-				} else {
-					actionHint = fmt.Sprintf("- Task %q reported %s by @%s (sha256=%s, %d bytes): %s -> inspect and decide via `nex_task_resolve(swarm_id=%q, task_name=%q, outcome=..., reason=\"...\")`.",
-						taskName, workOutcome, caller, artRef.Digest, artRef.Size, truncateText(rec.ReportSummary, 160), swarmID, taskName)
+			var revDec modelguide.EligibilityDecision
+			if !isCoordNotifyOnly {
+				if wm == nil {
+					continue
+				}
+				revDec = evalMentionEligibility(wn, wm)
+				if !revDec.Allowed {
+					continue
 				}
 			}
-			wakes = append(wakes, wakeRequest{
-				swarmID:      swarmID,
-				memberName:   wn,
-				convID:       wm.ConversationID,
-				modelEnum:    wm.ModelEnum,
-				seq:          entry.Seq,
-				reason:       fmt.Sprintf("review requested on task %q (digest %.12s)", taskName, artRef.Digest),
-				actionPrompt: actionHint,
-				urgent:       true, // 50ms urgent handoff to witness
-				commitment:   true,
-			})
+			wakes = append(wakes, buildReviewWake(wn, wm, revDec))
+			dispatchedMentions = append(dispatchedMentions, wn)
 		}
 	}
 	if cascadedRemote {
@@ -1281,17 +1342,7 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	m.endExperimentWorkerLocked(ls, rec, ls.aggregate.Member(caller))
 	// Defer opening review usage windows for local verifiers handed to TurnLoop
 	// so windows open only when ActionStartVerification actually dispatches them.
-	if len(deferredLocalVerifiers) == 0 {
-		m.startExperimentReviewsLocked(ls, rec, mentions)
-	} else {
-		dispatchedMentions := make([]string, 0, len(mentions))
-		for _, wn := range mentions {
-			if !slices.Contains(deferredLocalVerifiers, wn) {
-				dispatchedMentions = append(dispatchedMentions, wn)
-			}
-		}
-		m.startExperimentReviewsLocked(ls, rec, dispatchedMentions)
-	}
+	m.startExperimentReviewsLocked(ls, rec, dispatchedMentions)
 	jevSig := m.snapshotJevReportSignalLocked(ls, rec, caller, workOutcome, req.Content)
 	if m.dynamicModel != nil {
 		m.dynamicModel.onTaskReportedLocked(ls, rec, ls.aggregate.Member(caller), workOutcome)
@@ -1337,30 +1388,72 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	m.jevOnReportWork(jevSig)
 	m.NotifyTaskReportedOrAccepted(swarmID, taskName)
 	if len(deferredLocalVerifiers) > 0 {
-		if ctrl := m.TurnLoop(); ctrl != nil {
-			ctrl.recordDeferredReviewWitnesses(swarmID, taskName, cp.Generation, deferredLocalVerifiers)
+		for _, wn := range recordDeferredReviewWitnessesOrFallback(m.TurnLoop(), swarmID, taskName, cp.Generation, deferredLocalVerifiers) {
+			if wk, ok := deferredLocalWakes[wn]; ok {
+				m.waker.ScheduleEvent(wk)
+			}
 		}
 	}
 	m.onTurnLoopWorkReported(swarmID, caller, cp, workOutcome)
 	return cp, nil
 }
 
+func reportWakeDeliveryKey(taskName string, gen, seq uint64) string {
+	return fmt.Sprintf("report-%s-g%d-s%d", sanitizeTurnLoopToken(taskName, 32), gen, seq)
+}
+
+func recordDeferredReviewWitnessesOrFallback(ctrl *TurnLoopController, swarmID, taskName string, gen uint64, witnesses []string) []string {
+	if len(witnesses) == 0 {
+		return nil
+	}
+	if ctrl == nil || ctrl.closed.Load() {
+		return witnesses
+	}
+	ctrl.recordDeferredReviewWitnesses(swarmID, taskName, gen, witnesses)
+	ctrl.mu.Lock()
+	defer ctrl.mu.Unlock()
+	if ctrl.closed.Load() {
+		return witnesses
+	}
+	st := ctrl.swarms[swarmID]
+	if st == nil {
+		return witnesses
+	}
+	var missing []string
+	for _, wn := range witnesses {
+		wKey := fmt.Sprintf("%s:%d:%s", taskName, gen, wn)
+		if !st.deferredWitness[wKey] && !st.dispatchedWitness[wKey] {
+			missing = append(missing, wn)
+		}
+	}
+	return missing
+}
+
 // dispatchRemoteReviewsAsync delivers OpReviewRequest (including E2EE git_bundle CodeSync)
 // to each remote Comlink witness with a 2m per-attempt deadline and 3x backoff retry so
 // 30+ simultaneous task completions never silently drop a witness review.
 func (m *Manager) dispatchRemoteReviewsAsync(ls *liveSwarm, swarmID string, taskCp *TaskRecord, artDigest string, rawBytes []byte, remoteReviews []*MemberRecord) {
-	if m == nil || taskCp == nil || len(remoteReviews) == 0 {
+	if m == nil || ls == nil || taskCp == nil || len(remoteReviews) == 0 {
 		return
 	}
 	disp := m.getFederationDispatcher()
 	if disp == nil {
 		return
 	}
+	m.refreshChildEligibilitySnapshot(ls)
 	for _, rm := range remoteReviews {
 		if rm == nil {
 			continue
 		}
+		expectedEnum := strings.TrimSpace(rm.ModelEnum)
+		expectedPolicySHA := strings.TrimSpace(modelguide.EligibilityPolicySHA())
+		if !canDispatchRemoteReview(ls, rm.Name, taskCp.Name, expectedEnum, expectedPolicySHA) {
+			continue
+		}
 		m.dispatchRemote(ls, taskCp, rm, true, func(ctx context.Context) error {
+			if !canDispatchRemoteReview(ls, rm.Name, taskCp.Name, expectedEnum, expectedPolicySHA) {
+				return permanentEligibilityError{err: errEligibilityDenied}
+			}
 			return disp.DispatchRemoteReview(ctx, swarmID, rm, taskCp, artDigest, rawBytes)
 		})
 	}
@@ -1384,6 +1477,10 @@ func reportReceiptFromV3(r commitment.ReportReceiptV3) lifecycle.ReportReceipt {
 	}
 }
 func (m *Manager) stageContributionSubSlot(ls *liveSwarm, caller, taskName, slot string, req ReportWorkRequest, expectedGen uint64, delivery localReceipt) (*TaskRecord, error) {
+	return m.stageContributionSubSlotWithStore(ls, caller, taskName, slot, req, expectedGen, delivery, nil)
+}
+
+func (m *Manager) stageContributionSubSlotWithStore(ls *liveSwarm, caller, taskName, slot string, req ReportWorkRequest, expectedGen uint64, delivery localReceipt, storeFn func(slot, content, mediaType string) (nex.ArtifactRef, error)) (*TaskRecord, error) {
 	ls.mu.Lock()
 	rec, ok := ls.aggregate.LookupTask(taskName)
 	if !ok {
@@ -1407,6 +1504,18 @@ func (m *Manager) stageContributionSubSlot(ls *liveSwarm, caller, taskName, slot
 		ls.mu.Unlock()
 		return nil, fmt.Errorf("slot %q is not declared in task %q outputs (%v)", slot, taskName, rec.Outputs)
 	}
+	callerMem := ls.aggregate.Member(caller)
+	stagePolicySHA := strings.TrimSpace(modelguide.EligibilityPolicySHA())
+	stageDec, eligErr := verifyWorkerReportEligibilityLocked(ls, callerMem, rec, req.Attestation, stagePolicySHA, reportModelStableWithPolicy(rec, callerMem, req.Attestation, stagePolicySHA), nex.WorkCompleted)
+	if eligErr != nil {
+		ls.mu.Unlock()
+		return nil, eligErr
+	}
+	stagePolicySHA = strings.TrimSpace(stageDec.PolicySHA)
+	stageModelEnum, stageModelLabel, stageModelReq := callerMem.ModelEnum, callerMem.ModelLabel, callerMem.ModelRequested
+	stageModelSHA, stageClaimSHA := claimModelSHA256(callerMem), rec.ClaimModelSHA256
+	stageProviderFam, stagePeer := callerMem.ProviderFamily, callerMem.ComlinkPeer
+	stageMember := lifecycle.MemberIdentity{Name: callerMem.Name, ConversationID: callerMem.ConversationID, PublicID: callerMem.PublicID, CreatedAt: callerMem.CreatedAt}
 	opTok, opOwned, opErr := ls.acquireTaskOpLocked(taskName, 0)
 	if opErr != nil {
 		ls.mu.Unlock()
@@ -1414,16 +1523,44 @@ func (m *Manager) stageContributionSubSlot(ls *liveSwarm, caller, taskName, slot
 	}
 	arts := ls.artifacts
 	contributionVersion := lifecycle.VersionOf(rec)
-	contributorEnrollment := lifecycle.ObserveEnrollment(ls.aggregate.Member(caller))
+	contributorEnrollment := lifecycle.ObserveEnrollment(callerMem)
 	ls.mu.Unlock()
 
-	artRef, putErr := (commitment.ReportAdapter{Artifacts: arts}).StoreContribution(slot, req.Content, req.MediaType)
+	var (
+		artRef nex.ArtifactRef
+		putErr error
+	)
+	if storeFn != nil {
+		artRef, putErr = storeFn(slot, req.Content, req.MediaType)
+	} else {
+		artRef, putErr = (commitment.ReportAdapter{Artifacts: arts}).StoreContribution(slot, req.Content, req.MediaType)
+	}
 
 	ls.mu.Lock()
 	if putErr != nil {
 		ls.releaseTaskOpLocked(taskName, opTok, opOwned)
 		ls.mu.Unlock()
 		return nil, putErr
+	}
+	liveRec := ls.aggregate.Task(taskName)
+	liveCaller := ls.aggregate.Member(caller)
+	if liveRec == nil || liveRec.Status != TaskStatusActive || liveRec.Lease == nil || liveRec.Assignee != caller ||
+		!slices.Contains(liveRec.Outputs, slot) ||
+		!ls.aggregate.MatchesTaskVersion(taskName, contributionVersion) ||
+		!stageMember.MatchesEnrollment(liveCaller) ||
+		liveCaller.ModelEnum != stageModelEnum || liveCaller.ModelLabel != stageModelLabel ||
+		liveCaller.ModelRequested != stageModelReq || claimModelSHA256(liveCaller) != stageModelSHA ||
+		liveCaller.ProviderFamily != stageProviderFam || liveCaller.ComlinkPeer != stagePeer ||
+		liveRec.ClaimModelSHA256 != stageClaimSHA {
+		ls.releaseTaskOpLocked(taskName, opTok, opOwned)
+		ls.mu.Unlock()
+		return nil, fmt.Errorf("task %q state changed concurrently during sub-slot contribution", taskName)
+	}
+	liveStable := reportModelStableWithPolicy(liveRec, liveCaller, req.Attestation, stagePolicySHA)
+	if _, eligErr := verifyWorkerReportEligibilityLocked(ls, liveCaller, liveRec, req.Attestation, stagePolicySHA, liveStable, nex.WorkCompleted); eligErr != nil {
+		ls.releaseTaskOpLocked(taskName, opTok, opOwned)
+		ls.mu.Unlock()
+		return nil, eligErr
 	}
 	now := m.nowForLineage().UTC()
 	transition, transitionErr := ls.aggregate.CommitContribution(taskName, opTok, lifecycle.ContributionTransition{

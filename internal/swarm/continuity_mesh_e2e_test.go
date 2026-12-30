@@ -1201,6 +1201,16 @@ func TestContinuityMeshE2E_EngineCausalSoDAndVerifierFamilyGuard(t *testing.T) {
 		})
 		noErr(t, err, "SpawnMembersMixed")
 
+		// This manager has no LS client (nil); populate v1's resolved ModelEnum
+		// from its requested fixture without weakening rmEnum checks.
+		if ls, lErr := mgr.getLive(sid); lErr == nil {
+			ls.mu.Lock()
+			editMemberFixtureLocked(ls, "v1", func(m *MemberRecord) {
+				m.ModelEnum = m.ModelRequested
+			})
+			ls.mu.Unlock()
+		}
+
 		curSnap, ok := mgr.GetSwarm(sid)
 		wantTrue(t, ok, "GetSwarm")
 

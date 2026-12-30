@@ -5,6 +5,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/WillBeebe/nectere/v2/internal/modelguide/policy"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 )
 
@@ -40,6 +41,9 @@ func (a *Aggregate) requireMemberModel(expected MemberModelObservation) (*model.
 
 type AutomaticModelChange struct {
 	Expected                                           MemberModelObservation
+	ModelGuide                                         *policy.Advice
+	PolicySHA, ExpectedPolicySHA                       string
+	EnforceEligibility                                 bool
 	Kind                                               string
 	Requested, Enum, Label, Family, CostTier, BucketID string
 	PreviousModel                                      string
@@ -66,6 +70,9 @@ func (a *Aggregate) AdaptMemberModel(cmd AutomaticModelChange) (*model.MemberRec
 	}
 	if cmd.Now.IsZero() || cmd.Enum == "" {
 		return nil, fmt.Errorf("automatic model change needs model and timestamp")
+	}
+	if err := validateLifecycleEligibility(fmt.Sprintf("member @%s automatic model change (%s)", member.Name, cmd.Kind), cmd.EnforceEligibility, cmd.ExpectedPolicySHA, cmd.PolicySHA, cmd.ModelGuide); err != nil {
+		return nil, err
 	}
 	if member.ExplicitModelPin && member.ModelFamily == "openai" && !(cmd.Kind == ModelCascade && member.AllowSpillover) {
 		return nil, fmt.Errorf("member @%s has an explicit Codex model pin", member.Name)

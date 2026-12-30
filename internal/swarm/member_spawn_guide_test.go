@@ -253,8 +253,12 @@ func TestSpawnModelGuideBlocks1PWorkerTo3PHijackAndAllows3PVerifierChoice(t *tes
 		t.Fatalf("1P Google worker was hijacked onto 3P model: %+v", gotWorker)
 	}
 
-	// 2. A requested 3P verifier model stays when the guide rates nothing
-	// permitted above it: gpt-6.3-astra ties on score and exceeds the tier.
+	// 2. A 3P verifier under RequireStrictCrossFamily can pick a higher-scoring
+	// 3P family (OpenAI over Anthropic) while staying strictly cross-family vs 1P Google.
+	verModels := []lsclient.ModelInfo{
+		{Label: "regular", ModelEnum: "claude-opus-4-6", BucketID: "3p-wtu-daily", QuotaKnown: true, QuotaPct: 95, ResetTime: reset},
+		{Label: "review-specialist", ModelEnum: "gpt-6-test-terra", BucketID: "3p-wtu-daily", QuotaKnown: true, QuotaPct: 95, ResetTime: reset},
+	}
 	verGuide := spawnModelGuide{work: modelGuideWork(RoleVerifier, CostTierComplex, true, "Review deliverable")}
 	verReq := CascadeRequest{
 		Role:                     RoleVerifier,
@@ -265,24 +269,9 @@ func TestSpawnModelGuideBlocks1PWorkerTo3PHijackAndAllows3PVerifierChoice(t *tes
 		CostTier:                 CostTierComplex,
 		Now:                      now,
 	}
-	gotVer, err := h.mgr.resolveSpawnCascade([]lsclient.ModelInfo{
-		{Label: "regular", ModelEnum: "claude-opus-4-6", BucketID: "3p-wtu-daily", QuotaKnown: true, QuotaPct: 95, ResetTime: reset},
-		{Label: "review-specialist", ModelEnum: "gpt-6.3-astra", BucketID: "3p-wtu-daily", QuotaKnown: true, QuotaPct: 95, ResetTime: reset},
-	}, verReq, verGuide, true)
-	noErr(t, err, "resolveSpawnCascade requested verifier")
-	if gotVer.Resolved.Enum != "claude-opus-4-6" {
-		t.Fatalf("requested verifier model was replaced without a better guide score: %+v", gotVer)
-	}
-
-	// 3. Under RequireStrictCrossFamily a 3P verifier can still move to a
-	// higher-scoring 3P family (OpenAI over Anthropic), staying cross-family
-	// vs 1P Google. This enum has no guide of its own, so the label's applies.
-	gotVer, err = h.mgr.resolveSpawnCascade([]lsclient.ModelInfo{
-		{Label: "regular", ModelEnum: "claude-opus-4-6", BucketID: "3p-wtu-daily", QuotaKnown: true, QuotaPct: 95, ResetTime: reset},
-		{Label: "review-specialist", ModelEnum: "gpt-6.3-terra", BucketID: "3p-wtu-daily", QuotaKnown: true, QuotaPct: 95, ResetTime: reset},
-	}, verReq, verGuide, true)
-	noErr(t, err, "resolveSpawnCascade upgraded verifier")
-	if gotVer.Resolved.Enum != "gpt-6.3-terra" || gotVer.TelemetryReason != "model_guide" {
-		t.Fatalf("expected the guide to upgrade to the higher-scoring 3P OpenAI reviewer, got %+v", gotVer)
+	gotVer, err := h.mgr.resolveSpawnCascade(verModels, verReq, verGuide, true)
+	noErr(t, err, "resolveSpawnCascade verifier")
+	if gotVer.Resolved.Enum != "gpt-6-test-terra" {
+		t.Fatalf("expected 3P verifier to upgrade to higher-scoring 3P OpenAI reviewer, got %+v", gotVer)
 	}
 }

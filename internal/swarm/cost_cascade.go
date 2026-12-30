@@ -19,27 +19,30 @@ import (
 // ============================================================================
 
 type CascadeRequest struct {
-	Requested                string
-	Role                     string
-	QuotaClass               string
-	CostTier                 string
-	DeclaredCostTier         string
-	ModelProfile             string
-	SwarmID                  string
-	TaskName                 string
-	StartV2Profile           string
-	Phase2Mode               string
-	Phase2ExperimentID       string
-	Phase2Arm                string
-	AvoidCheckpoints         []string
-	OwnedPaths               []string
-	ReadPaths                []string
-	WorkClassStats           []placement.WorkClassStats
-	TaskPurpose              string
-	TaskAcceptance           string
-	CurrentEnum              string
-	CurrentLabel             string
-	Buckets                  *BucketQuotaController
+	Requested          string
+	Role               string
+	QuotaClass         string
+	CostTier           string
+	DeclaredCostTier   string
+	ModelProfile       string
+	SwarmID            string
+	TaskName           string
+	StartV2Profile     string
+	Phase2Mode         string
+	Phase2ExperimentID string
+	Phase2Arm          string
+	AvoidCheckpoints   []string
+	OwnedPaths         []string
+	ReadPaths          []string
+	WorkClassStats     []placement.WorkClassStats
+	TaskPurpose        string
+	TaskAcceptance     string
+	CurrentEnum        string
+	CurrentLabel       string
+	Buckets            *BucketQuotaController
+	// GuideAllowed, when non-nil, enforces model eligibility per candidate
+	// (enum, label, alias) across stickiness, pins, fallbacks, and offline lookup.
+	GuideAllowed             func(enum, label, alias string) bool
 	Congestion               CongestionSnapshot
 	LastSwitchAt             time.Time
 	Now                      time.Time
@@ -67,6 +70,10 @@ type CascadeRequest struct {
 	IsRework                 bool
 	ReadOnly                 bool
 	Phase2E1TreatmentGranted bool
+	// ModelsExplicit distinguishes an explicit (possibly filtered-to-empty) catalog
+	// from an omitted catalog; when true, empty/missing models fail closed without
+	// reloading bucket snapshots or synthesizing offline profile/RPC entries.
+	ModelsExplicit bool
 }
 
 const (
@@ -99,6 +106,35 @@ type CascadeDecision struct {
 	WTUAvoidedEst   float64
 	Cascaded        bool
 	FallbackFrom3P  bool
+}
+
+func guidePermits(fn func(enum, label, alias string) bool, enum, label, alias string) bool {
+	return fn == nil || fn(enum, label, alias)
+}
+
+// applyGuideFilterToModels disables entries rejected by guideAllowed on a private
+// copy so bucket and external-host catalog detection retain original metadata
+// without mutating the caller's slice.
+func applyGuideFilterToModels(models []lsclient.ModelInfo, guideAllowed func(enum, label, alias string) bool) []lsclient.ModelInfo {
+	if guideAllowed == nil || len(models) == 0 {
+		return models
+	}
+	prof := currentCompiledProfile()
+	out := models
+	cloned := false
+	for i, m := range models {
+		if m.Disabled {
+			continue
+		}
+		if !guideAllowed(m.ModelEnum, m.Label, prof.canonicalAliasForModel(m)) {
+			if !cloned {
+				out = slices.Clone(models)
+				cloned = true
+			}
+			out[i].Disabled = true
+		}
+	}
+	return out
 }
 
 type cascadeBucketView struct {
@@ -378,6 +414,10 @@ func buildFallbackCands(prof *compiledProfile, eval *cascadeEvalContext, avoid m
 }
 
 func GoogleFallbackFor3P(rank int, avoidCheckpoints []string, models []lsclient.ModelInfo, bc *BucketQuotaController, cong CongestionSnapshot) (lsclient.ResolvedModel, string, bool) {
+	return googleFallbackFor3PWithGuide(rank, avoidCheckpoints, models, false, bc, cong, nil)
+}
+
+func googleFallbackFor3PWithGuide(rank int, avoidCheckpoints []string, models []lsclient.ModelInfo, modelsExplicit bool, bc *BucketQuotaController, cong CongestionSnapshot, guideAllowed func(enum, label, alias string) bool) (lsclient.ResolvedModel, string, bool) {
 	prof, avoid, targetRank := currentCompiledProfile(), makeAvoidCheckpointSet(avoidCheckpoints), max(2, min(4, rank))
 	primaryEnums := slices.Clone(prof.googleByRank[targetRank])
 	if targetRank == 3 {
@@ -395,15 +435,21 @@ func GoogleFallbackFor3P(rank int, avoidCheckpoints []string, models []lsclient.
 		primaryEnums = withFlash
 	}
 	if len(models) == 0 {
+		if modelsExplicit {
+			return lsclient.ResolvedModel{}, "", false
+		}
 		for _, checkAvoid := range []bool{true, false} {
 			for _, enum := range primaryEnums {
-				if e, ok := prof.lookup(enum); ok && (!checkAvoid || !avoid[prof.inferCheckpoint(e.label, e.enum, "")]) {
+				if e, ok := prof.lookup(enum); ok &&
+					guidePermits(guideAllowed, e.enum, e.label, e.alias) &&
+					(!checkAvoid || !avoid[prof.inferCheckpoint(e.label, e.enum, "")]) {
 					return lsclient.ResolvedModel{Enum: e.enum, Label: e.label}, e.alias, true
 				}
 			}
 		}
 		return lsclient.ResolvedModel{}, "", false
 	}
+	models = applyGuideFilterToModels(models, guideAllowed)
 	backupEnums := map[int][]string{
 		2: slices.Concat(prof.googleByRank[3], prof.googleByRank[4], prof.googleByRank[1]),
 		3: slices.Concat(prof.googleByRank[4], prof.googleByRank[2]),
@@ -422,7 +468,11 @@ func GoogleFallbackFor3P(rank int, avoidCheckpoints []string, models []lsclient.
 		return lsclient.ResolvedModel{}, "", false
 	}
 	best := resolvedModels[picked.Index]
-	return lsclient.ResolvedModel{Enum: best.ModelEnum, Label: best.Label}, prof.canonicalAliasForModel(best), true
+	bestAlias := prof.canonicalAliasForModel(best)
+	if best.Disabled || !guidePermits(guideAllowed, best.ModelEnum, best.Label, bestAlias) {
+		return lsclient.ResolvedModel{}, "", false
+	}
+	return lsclient.ResolvedModel{Enum: best.ModelEnum, Label: best.Label}, bestAlias, true
 }
 
 // --- Cascade Profiles (loaded dynamically from active ModelProfile) ---
@@ -616,6 +666,13 @@ func applyMidLeaseStickiness(e *cascadeEvalContext, req CascadeRequest, profile 
 	if !curFound || strings.EqualFold(strings.TrimSpace(curModel.ModelEnum), strings.TrimSpace(dec.Resolved.Enum)) {
 		return dec
 	}
+	curRawEnum := nonEmpty(strings.TrimSpace(req.CurrentEnum), curModel.ModelEnum)
+	curRawLabel := nonEmpty(strings.TrimSpace(req.CurrentLabel), curModel.Label)
+	if curModel.Disabled ||
+		!guidePermits(req.GuideAllowed, curModel.ModelEnum, curModel.Label, curAlias) ||
+		(!strings.EqualFold(curRawEnum, curModel.ModelEnum) && !guidePermits(req.GuideAllowed, curRawEnum, curRawLabel, curAlias)) {
+		return dec
+	}
 	curBV, curFam := e.bucketOfModel(curModel), e.familyOfModel(curModel)
 	floorPct := HardQuotaFloorPctForFamily(curFam)
 	if profile.hardFloorSet && (profile.isTrivial || placement.Is3PQuotaFamily(curFam) == profile.isAnthropic) {
@@ -712,7 +769,7 @@ func tryResolve3P(eval *cascadeEvalContext, req CascadeRequest, profile cascadeP
 	case "fb_pace_burn":
 		op, note = "pace_shed", fmt.Sprintf("%s burn %.1f%%/h > 2.5x sustainable %.1f%%/h -> Google fallback", primBV.meta.BucketID, req.Rolling30mBurnPctPerHr, out.SustainablePace)
 	}
-	res, alias, ok := GoogleFallbackFor3P(primRank, req.AvoidCheckpoints, eval.models, req.Buckets, req.Congestion)
+	res, alias, ok := googleFallbackFor3PWithGuide(primRank, req.AvoidCheckpoints, eval.models, req.ModelsExplicit, req.Buckets, req.Congestion, req.GuideAllowed)
 	if !ok {
 		if strings.HasPrefix(out.Action, "fb_pace") || out.Action == "fb_reserve" {
 			return CascadeDecision{}, false, nil
@@ -721,6 +778,12 @@ func tryResolve3P(eval *cascadeEvalContext, req CascadeRequest, profile cascadeP
 	}
 	fbModel, found := eval.modelByEnum(res.Enum)
 	if !found {
+		if req.ModelsExplicit {
+			if strings.HasPrefix(out.Action, "fb_pace") || out.Action == "fb_reserve" {
+				return CascadeDecision{}, false, nil
+			}
+			return CascadeDecision{}, false, fmt.Errorf("3P quota exhausted and no healthy Google fallback model available")
+		}
 		fbModel = lsclient.ModelInfo{ModelEnum: res.Enum, Label: res.Label}
 	}
 	dec := stickDecision(eval, req, profile, fbModel, alias, op, true, true, fmt.Sprintf("%s %s (%s)", note, fbModel.Label, alias))
@@ -870,6 +933,7 @@ func tryResolveOpA(eval *cascadeEvalContext, req CascadeRequest, profile cascade
 // ResolveModelWithCascadeFromModels runs the pure unified Op D / Op A / Op B / Op C /
 // Headroom x TTR / mid-lease stickiness cascade pipeline against models.
 func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeRequest) (CascadeDecision, error) {
+	models = applyGuideFilterToModels(models, req.GuideAllowed)
 	effProfile := nonEmpty(strings.TrimSpace(req.ModelProfile), bucketsModelProfile(req.Buckets))
 	req.ModelProfile = nonEmpty(req.ModelProfile, effProfile)
 	eval, requestedTrim := buildCascadeEvalContextWithProfile(models, req.Buckets, req.Congestion, req.Now, effProfile), strings.TrimSpace(req.Requested)
@@ -894,6 +958,9 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 	)
 	if prepOut.ZeroTokenBypass {
 		return CascadeDecision{Operator: "zero_token", TelemetryReason: "zero_token", BucketPct: -1, Note: "quota_class=zero_token: executable agent bypasses LLM model cascade"}, nil
+	}
+	if req.ModelsExplicit && len(models) == 0 {
+		return CascadeDecision{}, fmt.Errorf("%w: no eligible live model in explicit catalog for %q", errNoGuideModel, req.Requested)
 	}
 	origDeclaredTier, origHardPinned := prepOut.OrigDeclaredTier, prepOut.OrigHardPinned
 	origNoWidthDowngrade := req.NoWidthDowngrade
@@ -942,14 +1009,19 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 	_ = reqEnum
 	if prepOut.UseStrictPin && placement.ShouldUseStrictPin(requestedTrim, isAuto, req.StrictPin, req.AllowSpillover) {
 		if m, alias, ok := matchModelInCatalogWithProfile(models, requestedTrim, prof); ok {
+			if m.Disabled || !guidePermits(req.GuideAllowed, m.ModelEnum, m.Label, alias) {
+				return CascadeDecision{}, fmt.Errorf("%w: pinned model %q is disabled or ineligible", errNoGuideModel, requestedTrim)
+			}
 			warn := ""
 			if bv := eval.bucketOfModel(m); !quota.UsesReserve && bv != nil && bv.verifierReserveActive {
 				warn = fmt.Sprintf("explicit worker pin %s targets %s at %.1f%% (<= %.0f%% verifier reserve)", alias, bv.meta.BucketID, bv.quotaPct, bv.verifierReservePct)
 			}
 			return decisionFromModel(eval, m, alias, "pinned", false, false, warn, ""), nil
 		}
-		if e, ok := prof.lookup(requestedTrim); ok {
-			return decisionFromModel(eval, lsclient.ModelInfo{ModelEnum: e.enum, Label: e.label}, e.alias, "pinned", false, false, "", ""), nil
+		if !req.ModelsExplicit {
+			if e, ok := prof.lookup(requestedTrim); ok && guidePermits(req.GuideAllowed, e.enum, e.label, e.alias) {
+				return decisionFromModel(eval, lsclient.ModelInfo{ModelEnum: e.enum, Label: e.label}, e.alias, "pinned", false, false, "", ""), nil
+			}
 		}
 		return CascadeDecision{}, fmt.Errorf("model %q not found in live catalog", requestedTrim)
 	}
@@ -975,8 +1047,10 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 		}
 	}
 	if !primFound {
-		if e, ok := prof.lookup(profile.primaryEnum); ok {
-			return decisionFromModel(eval, lsclient.ModelInfo{ModelEnum: e.enum, Label: e.label}, profile.primaryAlias, "primary", false, false, "", ""), nil
+		if !req.ModelsExplicit {
+			if e, ok := prof.lookup(profile.primaryEnum); ok && guidePermits(req.GuideAllowed, e.enum, e.label, profile.primaryAlias) {
+				return decisionFromModel(eval, lsclient.ModelInfo{ModelEnum: e.enum, Label: e.label}, profile.primaryAlias, "primary", false, false, "", ""), nil
+			}
 		}
 		return CascadeDecision{}, fmt.Errorf("no eligible live model found for %q", req.Requested)
 	}
@@ -1033,7 +1107,11 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 			return dec, nil
 		}
 	}
-	return stickDecision(eval, req, profile, primModel, profile.primaryAlias, "primary", false, false, ""), nil
+	dec := stickDecision(eval, req, profile, primModel, profile.primaryAlias, "primary", false, false, "")
+	if dec.Operator != "sticky_keep" && (primModel.Disabled || !guidePermits(req.GuideAllowed, primModel.ModelEnum, primModel.Label, profile.primaryAlias)) {
+		return CascadeDecision{}, fmt.Errorf("%w: primary model %q is disabled or ineligible", errNoGuideModel, primModel.ModelEnum)
+	}
+	return dec, nil
 }
 
 func tryResolveOpC(eval *cascadeEvalContext, req CascadeRequest, profile cascadeProfile, primModel lsclient.ModelInfo) (CascadeDecision, bool) {
@@ -1216,6 +1294,9 @@ func ResolveModelWithCascade(ctx context.Context, ls lsclient.API, req CascadeRe
 		if superseded {
 			return CascadeDecision{}, fmt.Errorf("model catalog invalidated during refresh")
 		}
+		if req.ModelsExplicit {
+			return CascadeDecision{}, fmt.Errorf("%w: live catalog is empty for %q", errNoGuideModel, req.Requested)
+		}
 		target := strings.TrimSpace(req.Requested)
 		if isAuto, tier := placement.ParseAutoRequest(target, req.CostTier, false); isAuto {
 			target = resolveAutoModel(req.Role, req.WorkerWidth, 0, tier)
@@ -1229,7 +1310,14 @@ func ResolveModelWithCascade(ctx context.Context, ls lsclient.API, req CascadeRe
 		if rErr != nil {
 			return CascadeDecision{}, rErr
 		}
-		return decisionFromModel(nil, lsclient.ModelInfo{ModelEnum: res.Enum, Label: res.Label}, canonicalAliasForEnum(res.Enum), "fallback_rpc", false, false, res.Warning, ""), nil
+		resAlias := canonicalAliasForEnum(res.Enum)
+		if !guidePermits(req.GuideAllowed, res.Enum, res.Label, resAlias) {
+			return CascadeDecision{}, fmt.Errorf("%w: fallback_rpc model %q is ineligible", errNoGuideModel, res.Enum)
+		}
+		return decisionFromModel(nil, lsclient.ModelInfo{ModelEnum: res.Enum, Label: res.Label}, resAlias, "fallback_rpc", false, false, res.Warning, ""), nil
+	}
+	if req.ModelsExplicit {
+		return ResolveModelWithCascadeFromModels(nil, req)
 	}
 	if req.Buckets != nil {
 		if snap := req.Buckets.ModelsSnapshot(); len(snap) > 0 {

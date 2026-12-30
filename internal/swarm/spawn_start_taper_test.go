@@ -474,25 +474,47 @@ func TestSpawnStartTaper_PreEvaluateWaitingPathsRerouteReadOnlyAndRaceFree(t *te
 		// watchdog can drain t_wait and the claim wake can dirty w1.
 		h.mgr.promptSupervisor.Stop()
 		h.mgr.waker.Stop()
-		f := h.initSwarm("conv-coord-reroute-"+name, "Reroute "+name, "Verify read-only reroute pre-eval under RLock", func(r *InitSwarmRequest) {
-			r.AutoDispatch = boolPtr(false)
-			r.DynamicModelPolicy = testTaperPolicy(func(p *DynamicModelPolicy) {
-				p.StartRoutingEnabled = true
+		var f *swarmFixture
+		if useLazyPool {
+			parent := h.initSwarm("conv-coord-parent-"+name, "Parent "+name, "Parent swarm for lazy pool verifier fixture", func(r *InitSwarmRequest) {
+				r.AutoDispatch = boolPtr(false)
 			})
-		})
+			pw := spawnParked(parent, "pw", RoleWorker, "pro-next")
+			parent.task("p_task", "Delegate child swarm", func(r *CreateTaskRequest) {
+				r.OwnedPaths = []string{"pkg/"}
+			})
+			parent.claim("p_task", pw.Name)
+			f = parent.sprout(pw.Name, "p_task", "Reroute "+name, func(r *InitSwarmRequest) {
+				r.AutoDispatch = boolPtr(false)
+				r.DynamicModelPolicy = testTaperPolicy(func(p *DynamicModelPolicy) {
+					p.StartRoutingEnabled = true
+				})
+			})
+		} else {
+			f = h.initSwarm("conv-coord-reroute-"+name, "Reroute "+name, "Verify read-only reroute pre-eval under RLock", func(r *InitSwarmRequest) {
+				r.AutoDispatch = boolPtr(false)
+				r.DynamicModelPolicy = testTaperPolicy(func(p *DynamicModelPolicy) {
+					p.StartRoutingEnabled = true
+				})
+			})
+		}
 		ls := f.live()
 		lsRef.Store(ls)
 
+		var busyWitnesses []string
 		if !useLazyPool {
 			spawnParked(f, "v1", RoleVerifier, "opus-high")
 			spawnParked(f, "v2", RoleVerifier, "opus-high")
+		} else {
+			vBusy := spawnParked(f, "v-busy", RoleVerifier, "opus-high")
+			busyWitnesses = []string{vBusy.Name}
 		}
 		w1 := spawnParked(f, "w1", RoleWorker, "pro-next", func(r *SpawnMemberRequest) {
 			r.ExplicitModelPin = true
 		})
 		w2 := spawnTaperable(f, "w2", "pro-next")
 		f.tasks(
-			CreateTaskRequest{Name: "t_busy", Purpose: "Hold w1 active", OwnedPaths: []string{"pkg/busy.go"}},
+			CreateTaskRequest{Name: "t_busy", Purpose: "Hold w1 active", OwnedPaths: []string{"pkg/busy.go"}, Witnesses: busyWitnesses},
 			CreateTaskRequest{Name: "t_wait", Purpose: "Waiting rework needing reroute", OwnedPaths: []string{"pkg/wait.go"}},
 		)
 		f.claim("t_busy", w1.Name)
@@ -518,13 +540,10 @@ func TestSpawnStartTaper_PreEvaluateWaitingPathsRerouteReadOnlyAndRaceFree(t *te
 				ModelFamily: "anthropic",
 				ModelEnum:   "opus-high",
 			})
-			ls.depth = 1
 			ls.treeTracker = tracker
-			ls.aggregate.InstallChildLineage(&SwarmLineage{
-				RootSwarmID:         f.id,
-				VerifierPoolSwarmID: "pool-root",
-				Depth:               1,
-			})
+			lin := *ls.aggregate.Lineage()
+			lin.VerifierPoolSwarmID = "pool-root"
+			ls.aggregate.InstallChildLineage(&lin)
 		}
 		_ = ls.flushDirtyLocked()
 		preEff := ls.takePostUnlockEffectsLocked()

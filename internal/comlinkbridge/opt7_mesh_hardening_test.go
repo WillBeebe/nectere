@@ -627,18 +627,18 @@ func TestMeshBug2_PerMemberSerializationLockBeforeExecSem(t *testing.T) {
 	for i := range 5 {
 		m := meta
 		m.MsgID = fmt.Sprintf("bug2-v1-%d", i)
-		must(t, dh.HandleReviewRequest(ctx, m, remoteOpMessage{
+		must(t, dh.HandleReviewRequest(ctx, m, withTestDispatchGuide(remoteOpMessage{
 			NectereOp: OpReviewRequest, SwarmID: "swm-bug2", MemberName: "ver-1",
 			TaskName: fmt.Sprintf("task_v1_%d", i), Generation: 1, ArtifactPreview: "ok",
-		}))
+		}, true)))
 	}
 	for i := 2; i <= 4; i++ {
 		m := meta
 		m.MsgID = fmt.Sprintf("bug2-v%d", i)
-		must(t, dh.HandleReviewRequest(ctx, m, remoteOpMessage{
+		must(t, dh.HandleReviewRequest(ctx, m, withTestDispatchGuide(remoteOpMessage{
 			NectereOp: OpReviewRequest, SwarmID: "swm-bug2", MemberName: fmt.Sprintf("ver-%d", i),
 			TaskName: fmt.Sprintf("task_v%d", i), Generation: 1, ArtifactPreview: "ok",
-		}))
+		}, true)))
 	}
 
 	// All 4 distinct members (ver-1 x1 + ver-2 + ver-3 + ver-4) MUST enter WaitForConversationFullyIdle.
@@ -712,10 +712,10 @@ func TestMeshBug2_PerMemberSerializationLockBeforeExecSem(t *testing.T) {
 	for i := range 4 {
 		m := meta
 		m.MsgID = fmt.Sprintf("bug2-w1-task-%d", i)
-		must(t, dh.HandleTaskDispatch(ctx, m, remoteOpMessage{
+		must(t, dh.HandleTaskDispatch(ctx, m, withTestDispatchGuide(remoteOpMessage{
 			NectereOp: OpTaskDispatch, SwarmID: "swm-bug2", MemberName: "w1",
 			TaskName: fmt.Sprintf("w1_t%d", i), Generation: 1, ReadOnly: true,
-		}))
+		}, false)))
 	}
 	waitUntil(t, 5*time.Second, "all bug2 w1 tasks drain", func() bool {
 		dh.mu.Lock()

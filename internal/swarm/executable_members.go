@@ -69,6 +69,7 @@ func (m *Manager) resumeExecutableReviews(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
+		m.refreshChildEligibilitySnapshot(ls)
 		ls.mu.RLock()
 		if !ls.active.Load() || !ls.aggregate.Hydrated() {
 			ls.mu.RUnlock()
@@ -90,6 +91,10 @@ func (m *Manager) resumeExecutableReviews(ctx context.Context) error {
 					}
 				}
 				if !reviewed {
+					if dec := ls.reviewEligibilityLocked(mem, task); !dec.Allowed {
+						log.Printf("[swarm] skipping resumed executable review %s/%s for ineligible @%s: %s", r.SwarmID, r.TaskName, mem.Name, dec.Code)
+						continue
+					}
 					pending = append(pending, cloneMember(mem))
 				}
 			}
@@ -360,16 +365,55 @@ func (m *Manager) onTurnLoopExecInit(swarmID string, mem *MemberRecord, scope st
 	_, _, _ = ctrl.ObserveDriverEvent(ctx, id, raw)
 }
 
+func (m *Manager) checkExecutableReviewEligibility(sid string, mem *MemberRecord, task *TaskRecord) error {
+	if mem == nil || task == nil {
+		return errors.New("executable review missing member or task")
+	}
+	ls, err := m.getLive(sid)
+	if err != nil {
+		return err
+	}
+	m.refreshChildEligibilitySnapshot(ls)
+	ls.mu.RLock()
+	defer ls.mu.RUnlock()
+	if !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive {
+		return errors.New("executable swarm is closed")
+	}
+	current := ls.aggregate.Member(mem.Name)
+	liveTask := ls.aggregate.Task(task.Name)
+	if current == nil || current.State == MemberStateKilled || current.Transport != TransportExec || !lifecycle.ObserveEnrollment(mem).Matches(current) {
+		return errors.New("executable enrollment changed")
+	}
+	if liveTask == nil || (task.Generation > 0 && liveTask.Generation != task.Generation) {
+		return errors.New("executable review task changed")
+	}
+	if err := checkEligibility(ls.reviewEligibilityLocked(current, liveTask), RoleVerifier); err != nil {
+		return err
+	}
+	if mem != current {
+		if err := checkEligibility(ls.reviewEligibilityLocked(mem, liveTask), RoleVerifier); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Managed gate witnesses check a coordinator-specified digest against the actual
 // reported artifact read through authenticated MCP. Other criteria need a human
 // or language-model verifier.
 func (m *Manager) deliverExecutableReview(ctx context.Context, sid string, mem *MemberRecord, task *TaskRecord, slot string) error {
+	if !m.executableWitness(mem) {
+		if mem == nil {
+			return errors.New("executable member missing")
+		}
+		return fmt.Errorf("executable %s does not support task review", mem.Agent)
+	}
+	if err := m.checkExecutableReviewEligibility(sid, mem, task); err != nil {
+		return err
+	}
 	pool := m.execProcesses.Load()
 	if pool == nil {
 		return nil
-	}
-	if !m.executableWitness(mem) {
-		return fmt.Errorf("executable %s does not support task review", mem.Agent)
 	}
 
 	var criteria struct {
@@ -458,15 +502,70 @@ func (m *Manager) executableCredential(sid string, mem *MemberRecord) (activecon
 // Board wakes only request observational turns. Proofs, signed reviews and
 // actuation each need their own structured, authority-checked inputs.
 func (m *Manager) deliverExecutableWake(ctx context.Context, o *swarmruntime.WakeObservation) (bool, error) {
+	if o == nil {
+		return false, nil
+	}
 	ls, err := m.getLive(o.SwarmID)
 	if err != nil {
 		return false, err
 	}
+	m.refreshChildEligibilitySnapshot(ls)
 	ls.mu.RLock()
 	current := ls.aggregate.Member(o.MemberName)
 	if ls.aggregate.Status() != SwarmStatusActive || current == nil || current.State == MemberStateKilled || current.ConversationID != o.ConversationID || current.LastWokenSeq >= o.Seq {
 		ls.mu.RUnlock()
 		return false, nil
+	}
+	var activeTask *TaskRecord
+	if current.Role == RoleVerifier {
+		for _, t := range ls.aggregate.Tasks() {
+			if t != nil && (t.Status == TaskStatusReported || t.Status == TaskStatusReviewed) && !isFastRejectReady(t) {
+				for _, wn := range t.RequiredWitnesses {
+					if wn == current.Name {
+						if err := checkEligibility(ls.reviewEligibilityLocked(current, t), RoleVerifier); err != nil {
+							ls.mu.RUnlock()
+							return true, err
+						}
+						activeTask = t
+					}
+				}
+			}
+		}
+		if activeTask == nil {
+			if err := checkEligibility(ls.reviewEligibilityLocked(current, nil), RoleVerifier); err != nil {
+				ls.mu.RUnlock()
+				return true, err
+			}
+		}
+	} else {
+		for _, t := range ls.aggregate.Tasks() {
+			if t != nil && t.Status == TaskStatusActive && t.Assignee == current.Name {
+				if err := checkEligibility(ls.eligibilityForTaskLocked(current, t), current.Role); err != nil {
+					ls.mu.RUnlock()
+					return true, err
+				}
+				activeTask = t
+			}
+		}
+		if activeTask == nil {
+			if err := checkEligibility(ls.eligibilityForTaskLocked(current, nil), current.Role); err != nil {
+				ls.mu.RUnlock()
+				return true, err
+			}
+		}
+	}
+	if staleEnum := strings.TrimSpace(o.ModelEnum); staleEnum != "" && !strings.EqualFold(staleEnum, strings.TrimSpace(current.ModelEnum)) {
+		staleMem := memberWithModelOverride(current, staleEnum, "", "", "")
+		var sErr error
+		if current.Role == RoleVerifier {
+			sErr = checkEligibility(ls.reviewEligibilityLocked(staleMem, activeTask), RoleVerifier)
+		} else {
+			sErr = checkEligibility(ls.eligibilityForTaskLocked(staleMem, activeTask), current.Role)
+		}
+		if sErr != nil {
+			ls.mu.RUnlock()
+			return true, sErr
+		}
 	}
 	mem := cloneMember(current)
 	o.Enrollment = mem.CreatedAt
