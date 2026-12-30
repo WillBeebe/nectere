@@ -30,7 +30,10 @@ func TestEligibilityWireWake_EngineWakerGuardsBlockIneligibleAndPermitEligible(t
 	f.task("t1", "write task", func(r *CreateTaskRequest) {
 		r.OwnedPaths = []string{"pkg/wire.go"}
 	})
-	f.claim("t1", w.Name)
+	f.claim("t1", w.Name, func(r *ClaimTaskRequest) {
+		r.SuppressWake = true
+	})
+	liveEnum := f.state().Members[w.Name].ModelEnum
 
 	waitSent := func(want int) {
 		t.Helper()
@@ -48,11 +51,13 @@ func TestEligibilityWireWake_EngineWakerGuardsBlockIneligibleAndPermitEligible(t
 	sentBefore := len(h.ls.sentFor(w.ConversationID))
 	h.mgr.waker.ScheduleEvent(wakeRequest{
 		swarmID: f.id, memberName: w.Name, convID: w.ConversationID,
-		modelEnum: w.ModelEnum, taskName: "t1", seq: 1, urgent: true, commitment: true,
-		reason: "eligible wake",
+		modelEnum: liveEnum, taskName: "t1", seq: 1, urgent: true, commitment: true,
+		reason: "eligible wake", actionPrompt: "eligible wake",
 	})
 	waitSent(sentBefore + 1)
-	sentAfterEligible := len(h.ls.sentFor(w.ConversationID))
+	sent := h.ls.sentFor(w.ConversationID)
+	wantTrue(t, strings.Contains(sent[len(sent)-1].Prompt, "eligible wake"), "expected seq 1 eligible wake prompt, got %q", sent[len(sent)-1].Prompt)
+	sentAfterEligible := len(sent)
 
 	// ScheduleGuard blocks ineligible model override before queueing.
 	h.mgr.waker.ScheduleEvent(wakeRequest{
@@ -66,9 +71,10 @@ func TestEligibilityWireWake_EngineWakerGuardsBlockIneligibleAndPermitEligible(t
 	// PreSendGuard blocks wake when member becomes ineligible after queueing and before flush.
 	h.mgr.waker.ScheduleEvent(wakeRequest{
 		swarmID: f.id, memberName: w.Name, convID: w.ConversationID,
-		modelEnum: w.ModelEnum, taskName: "t1", seq: 3, debounce: 60 * time.Millisecond, commitment: true,
+		modelEnum: liveEnum, taskName: "t1", seq: 3, debounce: 120 * time.Millisecond, commitment: true,
 		reason: "mutated before flush",
 	})
+	wantTrue(t, h.mgr.waker.Pending(f.id, w.Name), "seq 3 wake must be queued pending before eligibility mutation")
 	ls := f.live()
 	ls.mu.Lock()
 	mutateMemberForTest(ls, w.Name, func(m *MemberRecord) {
@@ -76,7 +82,7 @@ func TestEligibilityWireWake_EngineWakerGuardsBlockIneligibleAndPermitEligible(t
 		m.ModelLabel = "review-specialist"
 	})
 	ls.mu.Unlock()
-	time.Sleep(150 * time.Millisecond)
+	time.Sleep(220 * time.Millisecond)
 	wantEq(t, len(h.ls.sentFor(w.ConversationID)), sentAfterEligible, "pre-send guard must block wake after eligibility drift")
 }
 
@@ -320,5 +326,287 @@ func TestEligibilityWireWake_LocalCancelStopWakeDeliveredAndOrdinaryStaleBlocked
 		taskName: "t1", generation: 0, deliveryKey: "stop-cancel-t1-g0", seq: 101, reason: "ineligible cancel",
 	}); err == nil {
 		t.Fatal("ineligible prior assignee must not bypass eligibility via stop-cancel wake")
+	}
+}
+
+func TestEligibilityWireWake_SoloWorkspaceBusWakes(t *testing.T) {
+	t0 := time.Date(2026, 12, 30, 6, 0, 0, 0, time.UTC)
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker(), withClock(t0))
+	wsKey := activeconv.NormalizeWorkspaceKey(t.TempDir())
+	soloConv := "conv-solo-guard-01"
+	sess, err := h.mgr.WorkspaceJoin(WorkspaceJoinRequest{
+		WSKey:        wsKey,
+		CallerConvID: soloConv,
+		Label:        "solo-guard",
+		TTLSeconds:   120,
+	})
+	noErr(t, err, "WorkspaceJoin")
+	if sess == nil || !strings.HasPrefix(sess.SessionID, "conv:") {
+		t.Fatalf("unexpected solo session: %+v", sess)
+	}
+	soloSwarm := "workspace:" + wsKey
+	validReq := wakeRequest{
+		swarmID:    soloSwarm,
+		memberName: sess.SessionID,
+		convID:     soloConv,
+		seq:        1,
+		reason:     "workspace peer message",
+		urgentPeer: true,
+	}
+	validObs := swarmruntime.WakeObservation{
+		SwarmID:        soloSwarm,
+		MemberName:     sess.SessionID,
+		ConversationID: soloConv,
+		Seq:            1,
+		Reason:         "workspace peer message",
+	}
+	validParams := lsclient.SendMessageParams{CascadeID: soloConv, Prompt: "ping"}
+
+	// Positive: registered non-expired solo conv passes both schedule and pre-send guards.
+	noErr(t, h.mgr.checkWakeEligibility(validReq), "checkWakeEligibility valid solo")
+	noErr(t, h.mgr.CheckWakeSendEligibility(context.Background(), validObs, validParams), "CheckWakeSendEligibility valid solo")
+
+	// Negative matrix across both checkWakeEligibility and CheckWakeSendEligibility.
+	badCases := []struct {
+		name   string
+		req    wakeRequest
+		obs    swarmruntime.WakeObservation
+		params lsclient.SendMessageParams
+	}{
+		{
+			name: "unregistered_conv_id",
+			req: func() wakeRequest {
+				r := validReq
+				r.convID = "conv-unregistered-99"
+				return r
+			}(),
+			obs: func() swarmruntime.WakeObservation {
+				o := validObs
+				o.ConversationID = "conv-unregistered-99"
+				return o
+			}(),
+			params: lsclient.SendMessageParams{CascadeID: "conv-unregistered-99", Prompt: "ping"},
+		},
+		{
+			name: "wrong_ws_key",
+			req: func() wakeRequest {
+				r := validReq
+				r.swarmID = "workspace:" + wsKey + "-other"
+				return r
+			}(),
+			obs: func() swarmruntime.WakeObservation {
+				o := validObs
+				o.SwarmID = "workspace:" + wsKey + "-other"
+				return o
+			}(),
+			params: validParams,
+		},
+		{
+			name: "spoofed_member_name",
+			req: func() wakeRequest {
+				r := validReq
+				r.memberName = "conv:spoofed"
+				return r
+			}(),
+			obs: func() swarmruntime.WakeObservation {
+				o := validObs
+				o.MemberName = "conv:spoofed"
+				return o
+			}(),
+			params: validParams,
+		},
+		{
+			name: "comlink_conv_id",
+			req: func() wakeRequest {
+				r := validReq
+				r.convID = "comlink:peer-1:solo"
+				return r
+			}(),
+			obs: func() swarmruntime.WakeObservation {
+				o := validObs
+				o.ConversationID = "comlink:peer-1:solo"
+				return o
+			}(),
+			params: lsclient.SendMessageParams{CascadeID: "comlink:peer-1:solo", Prompt: "ping"},
+		},
+		{
+			name: "non_empty_task_name",
+			req: func() wakeRequest {
+				r := validReq
+				r.taskName = "t1"
+				return r
+			}(),
+			obs: func() swarmruntime.WakeObservation {
+				o := validObs
+				o.TaskName = "t1"
+				return o
+			}(),
+			params: validParams,
+		},
+		{
+			name: "review_true",
+			req: func() wakeRequest {
+				r := validReq
+				r.review = true
+				return r
+			}(),
+			obs: func() swarmruntime.WakeObservation {
+				o := validObs
+				o.Review = true
+				return o
+			}(),
+			params: validParams,
+		},
+		{
+			name: "cancel_remote_true",
+			req: func() wakeRequest {
+				r := validReq
+				r.cancelRemote = true
+				return r
+			}(),
+			obs: func() swarmruntime.WakeObservation {
+				o := validObs
+				o.Generation = 1
+				return o
+			}(),
+			params: validParams,
+		},
+		{
+			name: "carries_model_enum",
+			req: func() wakeRequest {
+				r := validReq
+				r.modelEnum = "gemini-2-5-pro"
+				return r
+			}(),
+			obs: func() swarmruntime.WakeObservation {
+				o := validObs
+				o.ModelEnum = "gemini-2-5-pro"
+				return o
+			}(),
+			params: lsclient.SendMessageParams{CascadeID: soloConv, PlanModel: "gemini-2-5-pro", Prompt: "ping"},
+		},
+		{
+			name: "mismatched_dest_cascade",
+			req: func() wakeRequest {
+				r := validReq
+				r.reason = "review requested on task t1"
+				return r
+			}(),
+			obs:    validObs,
+			params: lsclient.SendMessageParams{CascadeID: "conv-other-dest", Prompt: "ping"},
+		},
+		{
+			name: "combined_workspace_spoofed_comlink_cancel_remote",
+			req: wakeRequest{
+				swarmID:      soloSwarm,
+				memberName:   "conv:spoofed",
+				convID:       "comlink:peer-1:solo",
+				cancelRemote: true,
+				seq:          2,
+				reason:       "workspace cancel spoof",
+			},
+			obs: swarmruntime.WakeObservation{
+				SwarmID:        soloSwarm,
+				MemberName:     "conv:spoofed",
+				ConversationID: "comlink:peer-1:solo",
+				Seq:            2,
+				Reason:         "workspace cancel spoof",
+			},
+			params: lsclient.SendMessageParams{CascadeID: "comlink:peer-1:solo", Prompt: "ping"},
+		},
+		{
+			name: "combined_workspace_registered_comlink_cancel_remote",
+			req: wakeRequest{
+				swarmID:      soloSwarm,
+				memberName:   sess.SessionID,
+				convID:       "comlink:peer-1:solo",
+				cancelRemote: true,
+				seq:          3,
+				reason:       "workspace cancel registered",
+			},
+			obs: swarmruntime.WakeObservation{
+				SwarmID:        soloSwarm,
+				MemberName:     sess.SessionID,
+				ConversationID: "comlink:peer-1:solo",
+				Seq:            3,
+				Reason:         "workspace cancel registered",
+			},
+			params: lsclient.SendMessageParams{CascadeID: "comlink:peer-1:solo", Prompt: "ping"},
+		},
+		{
+			name: "non_empty_delivery_key",
+			req: func() wakeRequest {
+				r := validReq
+				r.deliveryKey = "report-t1-g1-s1"
+				return r
+			}(),
+			obs: func() swarmruntime.WakeObservation {
+				o := validObs
+				o.DeliveryKey = "report-t1-g1-s1"
+				return o
+			}(),
+			params: validParams,
+		},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := h.mgr.checkWakeEligibility(tc.req); err == nil {
+				t.Fatalf("checkWakeEligibility allowed invalid solo wake (%s)", tc.name)
+			}
+			if err := h.mgr.CheckWakeSendEligibility(context.Background(), tc.obs, tc.params); err == nil {
+				t.Fatalf("CheckWakeSendEligibility allowed invalid solo wake (%s)", tc.name)
+			}
+		})
+	}
+
+	// Direct checks across all wake entrypoints for workspace: and WORKSPACE: cancel_remote,
+	// while ordinary non-workspace synthetic comlink: remote cancellation remains allowed.
+	for _, wsID := range []string{soloSwarm, "WORKSPACE:" + wsKey} {
+		wsCancelReq := wakeRequest{
+			swarmID:      wsID,
+			memberName:   "conv:spoofed",
+			convID:       "comlink:peer-1:solo",
+			cancelRemote: true,
+			seq:          4,
+		}
+		if _, ok := h.mgr.validateCancelOnlyRemoteWake(wsCancelReq); ok {
+			t.Fatalf("validateCancelOnlyRemoteWake must reject %q even for synthetic comlink: convID", wsID)
+		}
+		if err := h.mgr.checkWakeEligibility(wsCancelReq); err == nil {
+			t.Fatalf("checkWakeEligibility must reject %q cancel_remote wake", wsID)
+		}
+		if err := h.mgr.checkReviewWakeEligibility(wsCancelReq); err == nil {
+			t.Fatalf("checkReviewWakeEligibility must reject %q cancel_remote wake", wsID)
+		}
+		if _, ok := h.mgr.prepareGuardedWake(context.Background(), wsCancelReq, "wake", false); ok {
+			t.Fatalf("prepareGuardedWake must reject %q cancel_remote wake", wsID)
+		}
+		if err := h.mgr.CheckWakeSendEligibility(context.Background(), swarmruntime.WakeObservation{
+			SwarmID: wsID, MemberName: sess.SessionID, ConversationID: soloConv, Seq: 4,
+		}, validParams); wsID != soloSwarm && err == nil {
+			t.Fatalf("CheckWakeSendEligibility must reject uppercase %q solo wake", wsID)
+		}
+	}
+	ordCancelReq := wakeRequest{
+		swarmID:      "swm-ordinary-remote",
+		memberName:   "w-rem",
+		convID:       "comlink:peer-1:w-rem",
+		cancelRemote: true,
+		seq:          5,
+	}
+	if _, ok := h.mgr.validateCancelOnlyRemoteWake(ordCancelReq); !ok {
+		t.Fatal("ordinary non-workspace synthetic comlink: cancel_remote must pass validateCancelOnlyRemoteWake")
+	}
+	if err := h.mgr.checkWakeEligibility(ordCancelReq); err != nil {
+		t.Fatalf("ordinary non-workspace synthetic comlink: cancel_remote must remain allowed: %v", err)
+	}
+
+	// Expired solo session must be blocked on both guards.
+	h.advance(5 * time.Minute)
+	if err := h.mgr.checkWakeEligibility(validReq); err == nil {
+		t.Fatal("checkWakeEligibility allowed expired solo session")
+	}
+	if err := h.mgr.CheckWakeSendEligibility(context.Background(), validObs, validParams); err == nil {
+		t.Fatal("CheckWakeSendEligibility allowed expired solo session")
 	}
 }

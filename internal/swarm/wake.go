@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
 	"github.com/WillBeebe/nectere/v2/internal/harness"
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 	"github.com/WillBeebe/nectere/v2/internal/modelguide"
@@ -695,6 +696,9 @@ func (m *Manager) validateCancelOnlyRemoteWake(r wakeRequest) (string, bool) {
 	if !r.cancelRemote {
 		return "not a remote cancel request", false
 	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.swarmID)), "workspace:") {
+		return "workspace solo sessions do not support remote cancel", false
+	}
 	cid := strings.TrimSpace(r.convID)
 	if cid == "" {
 		return "missing conversation id", false
@@ -722,7 +726,52 @@ func (m *Manager) validateCancelOnlyRemoteWake(r wakeRequest) (string, bool) {
 	return reason, ok
 }
 
+func (m *Manager) isVerifiedSoloWorkspaceWake(
+	swarmID, memberName, convID, modelEnum, reason, deliveryKey string,
+	review, cancelRemote bool,
+	taskName string,
+	generation uint64,
+	tasks []swarmruntime.WakeTaskIdentity,
+	tasksOverflow bool,
+) bool {
+	if m == nil || m.closing.Load() || m.wsBus == nil {
+		return false
+	}
+	if !strings.HasPrefix(swarmID, "workspace:") {
+		return false
+	}
+	wsKey := strings.TrimPrefix(swarmID, "workspace:")
+	if wsKey == "" || strings.TrimSpace(wsKey) != wsKey {
+		return false
+	}
+	if !strings.HasPrefix(memberName, "conv:") || strings.TrimSpace(memberName) != memberName {
+		return false
+	}
+	cleanConv := strings.TrimSpace(convID)
+	if cleanConv == "" || cleanConv != convID || activeconv.IsSyntheticConvID(cleanConv) {
+		return false
+	}
+	if review || cancelRemote || strings.TrimSpace(modelEnum) != "" || strings.TrimSpace(deliveryKey) != "" ||
+		strings.TrimSpace(taskName) != "" || generation != 0 || len(tasks) > 0 || tasksOverflow {
+		return false
+	}
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(reason)), "review requested") {
+		return false
+	}
+	return m.wsBus.HasActiveSoloSession(wsKey, cleanConv, memberName, m.nowForLineage().UTC())
+}
+
 func (m *Manager) checkWakeEligibility(r wakeRequest) error {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.swarmID)), "workspace:") {
+		if m.isVerifiedSoloWorkspaceWake(
+			r.swarmID, r.memberName, r.convID, r.modelEnum, r.reason, r.deliveryKey,
+			isInferredReviewWake(r), r.cancelRemote, r.taskName, r.generation,
+			wakeTaskIdentitiesForRequest(r, false), false,
+		) {
+			return nil
+		}
+		return fmt.Errorf("wake blocked: unverified solo workspace wake for %q / %q", r.swarmID, r.memberName)
+	}
 	if r.cancelRemote {
 		if reason, ok := m.validateCancelOnlyRemoteWake(r); !ok {
 			return fmt.Errorf("wake blocked: cancel_remote denied (%s)", reason)
@@ -745,6 +794,9 @@ func (m *Manager) checkWakeEligibility(r wakeRequest) error {
 }
 
 func (m *Manager) checkReviewWakeEligibility(r wakeRequest) error {
+	if strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.swarmID)), "workspace:") {
+		return fmt.Errorf("wake blocked: unverified solo workspace wake for %q / %q", r.swarmID, r.memberName)
+	}
 	if r.cancelRemote {
 		if reason, ok := m.validateCancelOnlyRemoteWake(r); !ok {
 			return fmt.Errorf("wake blocked: cancel_remote denied (%s)", reason)
@@ -772,6 +824,17 @@ func (m *Manager) CheckWakeSendEligibility(_ context.Context, o swarmruntime.Wak
 		return errors.New("wake blocked: swarm manager unavailable")
 	}
 	swarmID := strings.TrimSpace(o.SwarmID)
+	if strings.HasPrefix(strings.ToLower(swarmID), "workspace:") {
+		if params.CascadeID != "" && params.CascadeID == o.ConversationID &&
+			strings.TrimSpace(params.PlanModel) == "" &&
+			m.isVerifiedSoloWorkspaceWake(
+				o.SwarmID, o.MemberName, o.ConversationID, o.ModelEnum, o.Reason, o.DeliveryKey,
+				o.Review, false, o.TaskName, o.Generation, o.TaskIdentities(), o.TasksOverflow,
+			) {
+			return nil
+		}
+		return fmt.Errorf("wake blocked: unverified solo workspace wake for %q / %q", o.SwarmID, o.MemberName)
+	}
 	memberName := normalizeMemberName(o.MemberName)
 	if swarmID == "" || memberName == "" {
 		return errors.New("wake blocked: missing swarm_id or member_name")
