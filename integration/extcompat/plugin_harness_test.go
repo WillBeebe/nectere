@@ -199,6 +199,7 @@ func buildRealHelperPluginOnce() (stagedRealPlugin, error) {
 		args = append(args, "-o", dest, pkg)
 		cmd := exec.CommandContext(ctx, "go", args...)
 		cmd.Dir = workDir
+		cmd.Env = withEnvOverride("GOWORK", "off")
 		if out, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("go build %s (dir=%s): %v\n%s", pkg, workDir, err, out)
 		}
@@ -386,7 +387,9 @@ func TestRealHelperMulticallDispatchAndTamperRejection(t *testing.T) {
 			}
 			break
 		}
-		impOut, err := exec.Command("go", "list", "-f", "{{range .Imports}}{{println .}}{{end}}", "github.com/WillBeebe/nectere-extensions/cmd/"+h.role).CombinedOutput()
+		impCmd := exec.Command("go", "list", "-f", "{{range .Imports}}{{println .}}{{end}}", "github.com/WillBeebe/nectere-extensions/cmd/"+h.role)
+		impCmd.Env = withEnvOverride("GOWORK", "off")
+		impOut, err := impCmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("go list imports %s: %v %s", h.role, err, impOut)
 		}
