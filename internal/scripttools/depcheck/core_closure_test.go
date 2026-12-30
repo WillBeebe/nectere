@@ -37,7 +37,7 @@ func coreBudgets(goos string) map[string][]string {
 
 func reviewedCoreModule(path string) bool {
 	switch path {
-	case RootModulePath, "github.com/WillBeebe/ada-conversation", "github.com/WillBeebe/comlink", "github.com/WillBeebe/eventum",
+	case RootModulePath, "github.com/WillBeebe/comlink", "github.com/WillBeebe/eventum",
 		"github.com/WillBeebe/fabrica", "github.com/WillBeebe/fari/file", "github.com/WillBeebe/fari/wire", "github.com/WillBeebe/mater",
 		"github.com/WillBeebe/memoria", "github.com/WillBeebe/nectere/sdk", "github.com/WillBeebe/nexum/v3", "github.com/WillBeebe/pgwire",
 		"github.com/WillBeebe/posta", "github.com/WillBeebe/speculum", "github.com/WillBeebe/vestigium":
