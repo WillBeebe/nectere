@@ -1,6 +1,7 @@
 package swarm
 
 import (
+	"cmp"
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/json"
@@ -817,6 +818,14 @@ func verifyWorkerReportEligibilityLocked(ls *liveSwarm, mem *MemberRecord, task 
 	return dec, nil
 }
 
+// staleReviewerModelError wraps the narrow OutcomeHoldUnattested error emitted
+// when every prior reviewer eligibility check passed and only the final
+// enrolled-model comparison failed for attID != mem.ModelEnum.
+type staleReviewerModelError struct{ err error }
+
+func (e staleReviewerModelError) Error() string { return e.err.Error() }
+func (e staleReviewerModelError) Unwrap() error { return e.err }
+
 func verifyReviewerEligibilityLocked(ls *liveSwarm, mem *MemberRecord, task *TaskRecord, supplied *nex.ExecutionAttestation, recordedPolicySHA string) (modelguide.EligibilityDecision, error) {
 	if ls == nil || mem == nil || task == nil {
 		return unresolvedEligibilityDecision(modelguide.ProtectedScope{}, "missing swarm, reviewer, or task"), errors.New("missing reviewer or task for eligibility check")
@@ -876,7 +885,11 @@ func verifyReviewerEligibilityLocked(ls *liveSwarm, mem *MemberRecord, task *Tas
 				if enrolledModel != "" && (enrolledModel != "default" || strings.TrimSpace(mem.ModelEnum) != "") {
 					if !attestedReviewerModelMatchesGuide(cat, attID, enrolledModel, mem, false) {
 						u := unattestedEligibilityDecision(dec.EffectiveScope, dec.PolicySHA, dec.Advice, "attested reviewer model does not match enrolled member model")
-						return u, checkEligibility(u, RoleVerifier)
+						err := checkEligibility(u, RoleVerifier)
+						if !protectedRemote && !isProtectedScope(dec.EffectiveScope) && !strings.EqualFold(attID, strings.TrimSpace(mem.ModelEnum)) {
+							return u, staleReviewerModelError{err: err}
+						}
+						return u, err
 					}
 					// Keep dec so opaque/coarser-checkpoint attestations matching
 					// mem.ModelEnum do not downgrade the recorded guide to "default"
@@ -890,10 +903,93 @@ func verifyReviewerEligibilityLocked(ls *liveSwarm, mem *MemberRecord, task *Tas
 	return dec, nil
 }
 
+func cascadeEntryMatchesCurrentEnrollment(entry BoardEntry, caller string, callerMem *MemberRecord) bool {
+	if callerMem == nil || !slices.Contains(entry.Mentions, caller) {
+		return false
+	}
+	pubID := strings.TrimSpace(callerMem.PublicID)
+	convID := strings.TrimSpace(callerMem.ConversationID)
+	if pubID == "" && convID == "" {
+		return false
+	}
+	if pubID != "" && strings.TrimSpace(entry.Meta["member_public_id"]) != pubID {
+		return false
+	}
+	if convID != "" && strings.TrimSpace(entry.Meta["member_conv_id"]) != convID {
+		return false
+	}
+	if !callerMem.CreatedAt.IsZero() {
+		if !entry.Timestamp.IsZero() && entry.Timestamp.Before(callerMem.CreatedAt) {
+			return false
+		}
+		if rawCreated := strings.TrimSpace(entry.Meta["member_created_at"]); rawCreated != "" &&
+			rawCreated != callerMem.CreatedAt.UTC().Format(time.RFC3339Nano) {
+			return false
+		}
+	}
+	fromEnum := strings.TrimSpace(entry.Meta["from_enum"])
+	toEnum := strings.TrimSpace(entry.Meta["to_enum"])
+	return fromEnum != "" && toEnum != "" && fromEnum != toEnum
+}
+
+func cascadeEntryMatchesPriorModel(cat *modelguide.Catalog, entry BoardEntry, attID, attFam, memFam string) bool {
+	fromEnum := strings.TrimSpace(entry.Meta["from_enum"])
+	fromModel := strings.TrimSpace(entry.Meta["from_model"])
+	fromReq := strings.TrimSpace(entry.Meta["from_requested"])
+	if fromEnum == "" {
+		return false
+	}
+	nonAutoFromReq := fromReq
+	if isAutoQueryString(nonAutoFromReq) {
+		nonAutoFromReq = ""
+	}
+	attInferred := strings.TrimSpace(inferModelFamily("", attID, ""))
+	fromInferred := strings.TrimSpace(inferModelFamily(fromModel, fromEnum, nonAutoFromReq))
+	attConcrete := attInferred != "" && attInferred != "other"
+	fromConcrete := fromInferred != "" && fromInferred != "other"
+	if attFam != "" {
+		if attConcrete && !strings.EqualFold(attFam, attInferred) {
+			return false
+		}
+		if fromConcrete {
+			if !strings.EqualFold(attFam, fromInferred) {
+				return false
+			}
+		} else if memFam != "" && !strings.EqualFold(attFam, memFam) {
+			return false
+		}
+	} else if attConcrete && fromConcrete && !strings.EqualFold(attInferred, fromInferred) {
+		return false
+	}
+	if attID == fromEnum {
+		return true
+	}
+	if cat == nil || modelguide.Err() != nil {
+		return false
+	}
+	attMatched := strings.TrimSpace(cat.Match(attID))
+	if attMatched == "" || attMatched == "default" {
+		return false
+	}
+	fromMatched := strings.TrimSpace(cat.Match(fromEnum, fromModel, nonAutoFromReq))
+	if fromMatched == "" || fromMatched == "default" || attMatched != fromMatched {
+		return false
+	}
+	if hasConflictingEffortTokens(attID, fromEnum, fromModel, nonAutoFromReq) {
+		return false
+	}
+	if modelEffortMismatch(fromMatched, attID) || modelEffortMismatch(fromEnum, attID) {
+		return false
+	}
+	return true
+}
+
 // tryHandleStaleRemoteQuotaDissentLocked records a late remote verifier 429
-// notification as a non-voting quota event only when prior coordinator-recorded
-// cascade state proves the attested model belongs to a bucket the live eligible
-// remote verifier actually cascaded away from. Callers must hold ls.mu.Lock().
+// notification as a non-voting quota event only when verifyReviewerEligibilityLocked
+// failed solely with staleReviewerModelError and a coordinator-recorded
+// model_cascaded chain bound to the current enrollment proves the attested model
+// matches an exact prior model (or canonical alias without effort/family conflict)
+// from a distinct known bucket. Callers must hold ls.mu.Lock().
 func (m *Manager) tryHandleStaleRemoteQuotaDissentLocked(ls *liveSwarm, callerMem *MemberRecord, rec *TaskRecord, caller, taskName string, req WitnessReviewRequest, revEligErr error) bool {
 	if m == nil || m.bucketCtrl == nil || ls == nil || !ls.aggregate.Hydrated() || callerMem == nil || rec == nil {
 		return false
@@ -905,11 +1001,14 @@ func (m *Manager) tryHandleStaleRemoteQuotaDissentLocked(ls *liveSwarm, callerMe
 		return false
 	}
 	attID := strings.TrimSpace(req.Attestation.ModelID)
-	if attID == "" || strings.EqualFold(attID, strings.TrimSpace(callerMem.ModelEnum)) {
+	curEnum := strings.TrimSpace(callerMem.ModelEnum)
+	if attID == "" || curEnum == "" || strings.EqualFold(attID, curEnum) {
 		return false
 	}
+	var staleErr staleReviewerModelError
 	var eErr *eligibilityError
-	if !errors.As(revEligErr, &eErr) || eErr.Decision.Code != modelguide.OutcomeHoldUnattested || isProtectedScope(eErr.Decision.EffectiveScope) {
+	if !errors.As(revEligErr, &staleErr) || !errors.As(revEligErr, &eErr) ||
+		eErr.Decision.Code != modelguide.OutcomeHoldUnattested || isProtectedScope(eErr.Decision.EffectiveScope) {
 		return false
 	}
 	if !ls.reviewEligibilityLocked(callerMem, rec).Allowed {
@@ -918,50 +1017,68 @@ func (m *Manager) tryHandleStaleRemoteQuotaDissentLocked(ls *liveSwarm, callerMe
 	if callerMem.HorizontalSwitches <= 0 || callerMem.LastModelSwitchAt.IsZero() {
 		return false
 	}
-	attBid := strings.TrimSpace(m.bucketCtrl.BucketForModel(attID, attID))
-	curBid := strings.TrimSpace(m.memberBucketID(callerMem))
-	lowAttBid := strings.ToLower(attBid)
-	if attBid == "" || curBid == "" || strings.EqualFold(attBid, curBid) ||
-		strings.HasPrefix(lowAttBid, "unmapped:") || strings.HasPrefix(lowAttBid, "cluster:") {
-		return false
-	}
 	attFam := strings.TrimSpace(req.Attestation.ProviderFamily)
 	if attFam != "" {
 		if inferred := strings.TrimSpace(inferModelFamily("", attID, "")); inferred != "" && inferred != "other" && !strings.EqualFold(attFam, inferred) {
 			return false
 		}
 	}
+	// Limit: 0 returns all matching coordinator model_cascaded entries without truncation.
 	entries, err := ls.ensureStateStoreLocked().QueryBoard(BoardPageQuery{Kind: BoardKindSystem, Action: "model_cascaded", Author: RoleCoordinator})
 	if err != nil {
 		return false
 	}
+	var enrolled []BoardEntry
+	for _, entry := range entries {
+		if cascadeEntryMatchesCurrentEnrollment(entry, caller, callerMem) {
+			enrolled = append(enrolled, entry)
+		}
+	}
+	if len(enrolled) == 0 {
+		return false
+	}
+	slices.SortFunc(enrolled, func(a, b BoardEntry) int {
+		if c := cmp.Compare(a.Seq, b.Seq); c != 0 {
+			return c
+		}
+		return a.Timestamp.Compare(b.Timestamp)
+	})
+	type chainAnchor struct {
+		ts      time.Time
+		seq     uint64
+		bounded bool
+	}
+	reachable := map[string]chainAnchor{curEnum: {}}
+	cat := modelguide.Active()
 	memFam := nonEmpty(strings.TrimSpace(callerMem.ModelFamily), strings.TrimSpace(callerMem.ProviderFamily))
 	matchedCascade := false
-	for _, entry := range entries {
-		if !slices.Contains(entry.Mentions, caller) {
+	for i := len(enrolled) - 1; i >= 0; i-- {
+		entry := enrolled[i]
+		toEnum := strings.TrimSpace(entry.Meta["to_enum"])
+		fromEnum := strings.TrimSpace(entry.Meta["from_enum"])
+		anchor, ok := reachable[toEnum]
+		if !ok {
 			continue
 		}
-		fromModel := strings.TrimSpace(entry.Meta["from_model"])
-		if fromModel == "" {
+		if anchor.bounded && (entry.Seq > anchor.seq || (!anchor.ts.IsZero() && !entry.Timestamp.IsZero() && entry.Timestamp.After(anchor.ts))) {
 			continue
 		}
-		if !strings.EqualFold(strings.TrimSpace(m.bucketCtrl.BucketForModel(fromModel, fromModel)), attBid) {
-			continue
+		if prev, exists := reachable[fromEnum]; !exists || entry.Seq > prev.seq {
+			reachable[fromEnum] = chainAnchor{ts: entry.Timestamp, seq: entry.Seq, bounded: true}
 		}
-		if attFam != "" {
-			fromFam := strings.TrimSpace(inferModelFamily(fromModel, fromModel, ""))
-			if fromFam != "" && fromFam != "other" {
-				if !strings.EqualFold(attFam, fromFam) {
-					continue
-				}
-			} else if memFam != "" && !strings.EqualFold(attFam, memFam) {
-				continue
-			}
+		if cascadeEntryMatchesPriorModel(cat, entry, attID, attFam, memFam) {
+			matchedCascade = true
+			break
 		}
-		matchedCascade = true
-		break
 	}
 	if !matchedCascade {
+		return false
+	}
+	attBid := strings.TrimSpace(m.bucketCtrl.BucketForModel(attID, attID))
+	curBid := strings.TrimSpace(m.memberBucketID(callerMem))
+	lowAttBid := strings.ToLower(attBid)
+	if attBid == "" || curBid == "" || strings.EqualFold(attBid, curBid) ||
+		strings.HasPrefix(lowAttBid, "unmapped:") || strings.HasPrefix(lowAttBid, "cluster:") {
 		return false
 	}
 	m.handleRemoteWitnessQuotaExhaustedLocked(ls, caller, taskName, attID)

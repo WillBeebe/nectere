@@ -397,6 +397,26 @@ func (m *Manager) handleMemberRateLimitForConversation(swarmID, memberName, expe
 	ls.mu.Unlock()
 }
 
+func addCascadeIdentityMeta(meta map[string]string, mem *MemberRecord, prevEnum, prevReq string) {
+	if v := strings.TrimSpace(prevEnum); v != "" {
+		meta["from_enum"] = v
+	}
+	if v := strings.TrimSpace(prevReq); v != "" {
+		meta["from_requested"] = v
+	}
+	if mem != nil {
+		if v := strings.TrimSpace(mem.PublicID); v != "" {
+			meta["member_public_id"] = v
+		}
+		if v := strings.TrimSpace(mem.ConversationID); v != "" {
+			meta["member_conv_id"] = v
+		}
+		if !mem.CreatedAt.IsZero() {
+			meta["member_created_at"] = mem.CreatedAt.UTC().Format(time.RFC3339Nano)
+		}
+	}
+}
+
 func (m *Manager) syncPoolVerifierLocked(ls *liveSwarm, mem *MemberRecord) {
 	if ls == nil || mem == nil || mem.Role != RoleVerifier || mem.Inherited || ls.treeTracker == nil {
 		return
@@ -718,6 +738,7 @@ func (m *Manager) maybeApplyVerifierTieringLocked(ls *liveSwarm, mem *MemberReco
 		"to_alias":   mem.ModelRequested,
 		"operator":   "verifier_tiering",
 	}
+	addCascadeIdentityMeta(meta, mem, prevEnumRaw, prevReqRaw)
 	if mem.BucketID != "" {
 		meta["bucket_id"] = mem.BucketID
 	}

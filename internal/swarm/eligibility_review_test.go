@@ -2754,13 +2754,16 @@ func TestEligibilityReview_OpaqueEnumAttestation(t *testing.T) {
 			m.HorizontalSwitches = 1
 			m.LastModelSwitchAt = t0.Add(time.Second)
 		})
+		vRemLive := uls.aggregate.Member(vRem.Name)
+		cascMeta := map[string]string{"from_model": "Flash Lite", "to_enum": "gemini-2-5-pro"}
+		addCascadeIdentityMeta(cascMeta, vRemLive, "flash-lite", "flash-lite")
 		_, _ = uh.mgr.appendBoardLocked(uls, BoardEntry{
 			Kind:     BoardKindSystem,
 			Action:   "model_cascaded",
 			Author:   RoleCoordinator,
 			Mentions: []string{vRem.Name},
 			Text:     "simulated prior cascade",
-			Meta:     map[string]string{"from_model": "Flash Lite", "to_enum": "gemini-2-5-pro"},
+			Meta:     cascMeta,
 		})
 		uls.mu.Unlock()
 		_, nonQuotaErr := uh.mgr.WitnessReview(WitnessReviewRequest{
@@ -2778,6 +2781,201 @@ func TestEligibilityReview_OpaqueEnumAttestation(t *testing.T) {
 		wantEq(t, uh.mgr.BucketController().Recent429Count(priorBid), prior429Before+1, "prior cascaded bucket charged")
 		wantEq(t, uh.mgr.BucketController().Recent429Count(curBid), cur429Before, "live bucket not charged")
 		wantTrue(t, len(boardEntriesWithAction(t, uf, "stale_remote_quota_ignored")) == 1, "expected 1 stale_remote_quota_ignored audit entry")
+
+		// #438 negative & positive controls: typed stale-only error, exact prior model identity,
+		// same-bucket wrong-ID rejection, rung mismatch, re-enrolled same-name rejection,
+		// same-enum effort conflict, and multi-hop chain + canonical alias acceptance.
+		t.Run("stale_remote_quota_strict_identity_and_enrollment", func(t *testing.T) {
+			prof := syntheticMultiBucketProfile()
+			t.Cleanup(modelprofile.SetActiveForTest(prof))
+			sh := newEligReviewHarness(t, withClock(t0))
+			sh.ls.setModels(makeCatalogWith(t0, map[string]float64{
+				synthBucketAlpha:     80,
+				synthBucketFlashNext: 80,
+				synthBucketProNext:   80,
+				synthBucketBetaWTU:   80,
+			}))
+			sh.mgr.bucketCtrl.UpdateFromModels(makeCatalogWith(t0, map[string]float64{
+				synthBucketAlpha:     80,
+				synthBucketFlashNext: 80,
+				synthBucketProNext:   80,
+				synthBucketBetaWTU:   80,
+			}))
+			sh.mgr.SetFederationDispatcher(newWatchProbeFedMock(onlinePeer("peer-s438")))
+			sf := sh.initSwarm("conv-s438-coord", "Strict Stale 429", "Verify exact prior identity and enrollment binding", func(r *InitSwarmRequest) {
+				r.AutoDispatch = boolPtr(false)
+				r.AutoSettle = false
+			})
+			sw := sf.spawn("w1", RoleWorker, "gpt-6-1-terra", parked)
+			sv := sf.spawn("v-rem", RoleVerifier, "pro-next", parked)
+			sv2 := sf.spawn("v-eff", RoleVerifier, "gemini-2-5-pro", parked)
+			sls := sf.live()
+			setMemberRemoteFixture(sls, sv.Name, "peer-s438", synthCodeProNext, "Gemini Pro Next", "google")
+			svConv := "comlink:peer-s438:" + sv.Name
+			sf.task("t_s438", "Edit helper", func(r *CreateTaskRequest) {
+				r.OwnedPaths = []string{"pkg/s438.go"}
+				r.Witnesses = []string{sv.Name}
+			})
+			sf.claim("t_s438", sw.Name, func(r *ClaimTaskRequest) { r.Witness = sv.Name })
+			sf.report(sw.Name, "t_s438", "done")
+			sf.task("t_eff", "Edit helper effort", func(r *CreateTaskRequest) {
+				r.OwnedPaths = []string{"pkg/eff.go"}
+				r.Witnesses = []string{sv2.Name}
+			})
+			sf.claim("t_eff", sw.Name, func(r *ClaimTaskRequest) { r.Witness = sv2.Name })
+			sf.report(sw.Name, "t_eff", "done")
+
+			assertZero := func(tn, msg string) {
+				t.Helper()
+				st := sf.state().Tasks[tn]
+				wantEq(t, len(st.Reviews), 0, msg+" reviews")
+				wantEq(t, st.Status, TaskStatusReported, msg+" status")
+				if st.ReviewSlotState != nil {
+					wantEq(t, len(st.ReviewSlotState.CountedVerdicts), 0, msg+" counted verdicts")
+				}
+			}
+
+			// Verify typed staleReviewerModelError wrapping boundaries directly.
+			sls.mu.Lock()
+			editMemberFixtureLocked(sls, sv.Name, func(m *MemberRecord) {
+				m.EscalationRung = 1
+				m.HorizontalSwitches = 2
+				m.LastModelSwitchAt = t0.Add(2 * time.Second)
+			})
+			editMemberFixtureLocked(sls, sv2.Name, func(m *MemberRecord) {
+				m.ModelEnum = "gemini-2-5-pro"
+				m.ModelLabel = "gemini-2-5-pro (High)"
+				m.ModelRequested = "gemini-2-5-pro:low"
+			})
+			svMem := sls.aggregate.Member(sv.Name)
+			sTask := sls.aggregate.Task("t_s438")
+			var staleErr staleReviewerModelError
+			_, rungErr := verifyReviewerEligibilityLocked(sls, svMem, sTask, &nex.ExecutionAttestation{
+				ModelID: synthCodeAlphaHigh, EscalationRung: 2,
+			}, modelguide.EligibilityPolicySHA())
+			_, famErr := verifyReviewerEligibilityLocked(sls, svMem, sTask, &nex.ExecutionAttestation{
+				ModelID: synthCodeAlphaHigh, ProviderFamily: "openai",
+			}, modelguide.EligibilityPolicySHA())
+			_, plainStaleErr := verifyReviewerEligibilityLocked(sls, svMem, sTask, &nex.ExecutionAttestation{
+				ModelID: synthCodeAlphaHigh,
+			}, modelguide.EligibilityPolicySHA())
+			_, sameEnumEffErr := verifyReviewerEligibilityLocked(sls, sls.aggregate.Member(sv2.Name), sls.aggregate.Task("t_eff"), &nex.ExecutionAttestation{
+				ModelID: "gemini-2-5-pro", ProviderFamily: "google",
+			}, modelguide.EligibilityPolicySHA())
+			protTask := &TaskRecord{Name: "t_prot", OwnedPaths: []string{"weights/m.safetensors"}}
+			_, protErr := verifyReviewerEligibilityLocked(sls, svMem, protTask, &nex.ExecutionAttestation{
+				ModelID: synthCodeAlphaHigh, ProviderFamily: "google",
+			}, modelguide.EligibilityPolicySHA())
+			sls.mu.Unlock()
+			wantTrue(t, rungErr != nil && !errors.As(rungErr, &staleErr), "rung mismatch must NOT wrap staleReviewerModelError: %v", rungErr)
+			wantTrue(t, famErr != nil && !errors.As(famErr, &staleErr), "family mismatch must NOT wrap staleReviewerModelError: %v", famErr)
+			wantTrue(t, plainStaleErr != nil && errors.As(plainStaleErr, &staleErr), "plain stale mismatch MUST wrap staleReviewerModelError: %v", plainStaleErr)
+			wantTrue(t, sameEnumEffErr != nil && !errors.As(sameEnumEffErr, &staleErr), "same-enum effort conflict must NOT wrap staleReviewerModelError: %v", sameEnumEffErr)
+			wantTrue(t, protErr != nil && !errors.As(protErr, &staleErr), "protected mismatch must NOT wrap staleReviewerModelError: %v", protErr)
+
+			// Same-enum effort-conflict negative control via WitnessReview.
+			_, effWErr := sh.mgr.WitnessReview(WitnessReviewRequest{
+				SwarmID: sf.id, CallerConvID: sv2.ConversationID, TaskName: "t_eff", Dissent: true, Assessment: fakeQuota429,
+				Attestation: &nex.ExecutionAttestation{ModelID: "gemini-2-5-pro", ProviderFamily: "google"},
+			})
+			wantErr(t, effWErr, modelguide.OutcomeHoldUnattested)
+			assertZero("t_eff", "same-enum effort conflict")
+
+			// Verify synthetic bucket setup: alpha-high and alpha-med share synthBucketAlpha.
+			wantEq(t, sh.mgr.BucketController().BucketForModel(synthCodeAlphaHigh, synthCodeAlphaHigh), synthBucketAlpha, "alpha-high bucket")
+			wantEq(t, sh.mgr.BucketController().BucketForModel(synthCodeAlphaMed, synthCodeAlphaMed), synthBucketAlpha, "alpha-med shares alpha bucket")
+			alphaBefore := sh.mgr.BucketController().Recent429Count(synthBucketAlpha)
+			flashBefore := sh.mgr.BucketController().Recent429Count(synthBucketFlashNext)
+			proBefore := sh.mgr.BucketController().Recent429Count(synthBucketProNext)
+
+			// 1. Re-enrolled same-name member negative control (different member_public_id / member_conv_id).
+			sls.mu.Lock()
+			oldMeta := map[string]string{
+				"from_model":       "Gemini Alpha (High)",
+				"from_enum":        synthCodeAlphaHigh,
+				"from_requested":   "alpha-high",
+				"to_enum":          synthCodeProNext,
+				"member_public_id": "pub-old-killed-member",
+				"member_conv_id":   "conv-old-killed-member",
+			}
+			_, _ = sh.mgr.appendBoardLocked(sls, BoardEntry{
+				Kind: BoardKindSystem, Action: "model_cascaded", Author: RoleCoordinator,
+				Mentions: []string{sv.Name}, Text: "old enrollment cascade", Meta: oldMeta,
+			})
+			sls.mu.Unlock()
+			_, oldEnrErr := sh.mgr.WitnessReview(WitnessReviewRequest{
+				SwarmID: sf.id, CallerConvID: svConv, TaskName: "t_s438", Dissent: true, Assessment: fakeQuota429,
+				Attestation: &nex.ExecutionAttestation{ModelID: synthCodeAlphaHigh},
+			})
+			wantErr(t, oldEnrErr, modelguide.OutcomeHoldUnattested)
+			assertZero("t_s438", "re-enrolled same-name")
+			wantEq(t, sh.mgr.BucketController().Recent429Count(synthBucketAlpha), alphaBefore, "old enrollment must not charge alpha")
+
+			// Append verified multi-hop chain for current enrollment: alpha-high -> flash-next -> pro-next.
+			sls.mu.Lock()
+			liveSV := sls.aggregate.Member(sv.Name)
+			hop1Meta := map[string]string{"from_model": "Gemini Alpha (High)", "to_enum": synthCodeFlashNext}
+			addCascadeIdentityMeta(hop1Meta, liveSV, synthCodeAlphaHigh, "alpha-high")
+			_, _ = sh.mgr.appendBoardLocked(sls, BoardEntry{
+				Kind: BoardKindSystem, Action: "model_cascaded", Author: RoleCoordinator,
+				Mentions: []string{sv.Name}, Text: "hop 1 alpha->flash", Meta: hop1Meta,
+			})
+			hop2Meta := map[string]string{"from_model": "Gemini Flash Next", "to_enum": synthCodeProNext}
+			addCascadeIdentityMeta(hop2Meta, liveSV, synthCodeFlashNext, "flash-next")
+			_, _ = sh.mgr.appendBoardLocked(sls, BoardEntry{
+				Kind: BoardKindSystem, Action: "model_cascaded", Author: RoleCoordinator,
+				Mentions: []string{sv.Name}, Text: "hop 2 flash->pro", Meta: hop2Meta,
+			})
+			sls.mu.Unlock()
+
+			// 2. Same-bucket wrong-ID negative control (#438 exact counterexample).
+			_, sameBidErr := sh.mgr.WitnessReview(WitnessReviewRequest{
+				SwarmID: sf.id, CallerConvID: svConv, TaskName: "t_s438", Dissent: true, Assessment: fakeQuota429,
+				Attestation: &nex.ExecutionAttestation{ModelID: synthCodeAlphaMed},
+			})
+			wantErr(t, sameBidErr, modelguide.OutcomeHoldUnattested)
+			assertZero("t_s438", "same-bucket wrong-ID")
+			wantEq(t, sh.mgr.BucketController().Recent429Count(synthBucketAlpha), alphaBefore, "same-bucket wrong-ID must not charge alpha")
+			wantEq(t, sh.mgr.BucketController().Recent429Count(synthBucketProNext), proBefore, "same-bucket wrong-ID must not charge pro-next")
+
+			// 3. Rung-mismatch negative control (#438 exact counterexample).
+			_, rungWErr := sh.mgr.WitnessReview(WitnessReviewRequest{
+				SwarmID: sf.id, CallerConvID: svConv, TaskName: "t_s438", Dissent: true, Assessment: fakeQuota429,
+				Attestation: &nex.ExecutionAttestation{ModelID: synthCodeAlphaHigh, EscalationRung: 2},
+			})
+			wantErr(t, rungWErr, modelguide.OutcomeHoldUnattested)
+			assertZero("t_s438", "rung mismatch")
+			wantEq(t, sh.mgr.BucketController().Recent429Count(synthBucketAlpha), alphaBefore, "rung mismatch must not charge alpha")
+
+			// 4. Unmatched opaque ID negative control.
+			_, unkErr := sh.mgr.WitnessReview(WitnessReviewRequest{
+				SwarmID: sf.id, CallerConvID: svConv, TaskName: "t_s438", Dissent: true, Assessment: fakeQuota429,
+				Attestation: &nex.ExecutionAttestation{ModelID: "MODEL_SYNTH_OTHER_UNRELATED"},
+			})
+			wantErr(t, unkErr, modelguide.OutcomeHoldUnattested)
+			assertZero("t_s438", "unrelated opaque ID")
+			wantEq(t, sh.mgr.BucketController().Recent429Count(synthBucketAlpha), alphaBefore, "unrelated opaque must not charge alpha")
+
+			// 5. Genuine delayed 429 positive control: exact prior enum across multi-hop chain (alpha-high -> flash-next -> pro-next).
+			_, okAlphaErr := sh.mgr.WitnessReview(WitnessReviewRequest{
+				SwarmID: sf.id, CallerConvID: svConv, TaskName: "t_s438", Dissent: true, Assessment: fakeQuota429,
+				Attestation: &nex.ExecutionAttestation{ModelID: synthCodeAlphaHigh},
+			})
+			noErr(t, okAlphaErr, "genuine delayed 429 on multi-hop exact prior enum")
+			assertZero("t_s438", "genuine delayed 429 non-voting")
+			wantEq(t, sh.mgr.BucketController().Recent429Count(synthBucketAlpha), alphaBefore+1, "exact prior bucket charged")
+			wantEq(t, sh.mgr.BucketController().Recent429Count(synthBucketProNext), proBefore, "live bucket untouched")
+
+			// 6. Canonical alias match for intermediate hop (gemini-flash-next == synthCodeFlashNext).
+			_, okAliasErr := sh.mgr.WitnessReview(WitnessReviewRequest{
+				SwarmID: sf.id, CallerConvID: svConv, TaskName: "t_s438", Dissent: true, Assessment: fakeQuota429,
+				Attestation: &nex.ExecutionAttestation{ModelID: "gemini-flash-next"},
+			})
+			noErr(t, okAliasErr, "genuine delayed 429 via canonical alias")
+			assertZero("t_s438", "canonical alias delayed 429 non-voting")
+			wantEq(t, sh.mgr.BucketController().Recent429Count(synthBucketFlashNext), flashBefore+1, "alias prior bucket charged")
+			wantEq(t, sh.mgr.BucketController().Recent429Count(synthBucketProNext), proBefore, "live bucket still untouched")
+		})
 
 		uf.task("t_opq_mm", "Edit helper opaque", func(r *CreateTaskRequest) {
 			r.OwnedPaths = []string{"pkg/helper_opq.go"}

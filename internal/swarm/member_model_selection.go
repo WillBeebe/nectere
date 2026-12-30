@@ -1221,6 +1221,7 @@ func (m *Manager) tryCascadeMemberModelLocked(ls *liveSwarm, mem *MemberRecord, 
 		"to_alias":   mem.ModelRequested,
 		"operator":   dec.Operator,
 	}
+	addCascadeIdentityMeta(meta, mem, prevEnumRaw, prevReqRaw)
 	if mem.BucketID != "" {
 		meta["bucket_id"] = mem.BucketID
 	}
