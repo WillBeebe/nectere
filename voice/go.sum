@@ -1,0 +1,8 @@
+github.com/WillBeebe/ada-conversation v0.2.1 h1:ri+xd2YbU7gp2iNGalHM0Jppxp3mPSBOf05nYeiBFd4=
+github.com/WillBeebe/ada-conversation v0.2.1/go.mod h1:1uucXE5kNYqGl9tkkW41q5njIJnmsa/egTijjr2fGwY=
+github.com/WillBeebe/fari/wire v0.5.0 h1:YJ8vZoX4j+rfT6sdKYWX6ojSk3SxOxjS62mNGUARi9A=
+github.com/WillBeebe/fari/wire v0.5.0/go.mod h1:S9IywuYJc+aN578fm6+dM6R/iGO/gyQ9wZycbbBzZdo=
+github.com/WillBeebe/nectere/v2 v2.10.0 h1:lmDYB8gq1C8DszGejpcRXIDDIGcjexx9OxPJso/CcAY=
+github.com/WillBeebe/nectere/v2 v2.10.0/go.mod h1:JGy+ODG8t5VCOidLr5y5q6UO8+JNhhXN1eZDP7pksPY=
+github.com/WillBeebe/nexum/v3 v3.13.0 h1:NEVWx6qnZj5VMhyLbvpsnyVBo/mPKN5ZYXsegpVazds=
+github.com/WillBeebe/nexum/v3 v3.13.0/go.mod h1:mQXIArJ1a3tpl5fgnDevK3O9CEE4LzTOpBh7K0LIab4=
