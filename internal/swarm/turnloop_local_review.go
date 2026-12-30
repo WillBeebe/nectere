@@ -419,6 +419,7 @@ func (a *localReviewAdapter) ExecuteAction(
 		target    turnloopruntime.ResolvedLocalReviewTarget
 	)
 
+	a.mgr.refreshChildEligibilitySnapshot(ls)
 	if err := a.mgr.lockHydrated(ls); err != nil {
 		return contract.ActionResult{
 			DecisionID: decisionID, ActionID: action.ActionID,
@@ -513,6 +514,11 @@ func (a *localReviewAdapter) ExecuteAction(
 	}
 	if fErr := a.fences.ConsumeBeforeSend(context.Background(), binding, clientMsgID, attempt, nowUTC); fErr != nil {
 		return contract.ActionResult{}, fErr
+	}
+
+	// Re-check review eligibility immediately before direct host transport send.
+	if vetoRes, vetoed := a.checkDirectSendEligibility(ls, decisionID, action.ActionID, binding, msgParams.PlanModel, nowUTC); vetoed {
+		return vetoRes, nil
 	}
 
 	// Execute host wake transport off-lock directly (bypassing journalHostWake
@@ -877,6 +883,7 @@ func (a *localReviewAdapter) prepareWakeDelivery(
 			ReceiptRef: "swarm-unavailable-before-send", RecordedAt: nowUTC,
 		}, true, nil
 	}
+	a.mgr.refreshChildEligibilitySnapshot(ls)
 	if err := a.mgr.lockHydrated(ls); err != nil {
 		return swarmruntime.WakeObservation{}, lsclient.SendMessageParams{}, contract.ActionResult{
 			DecisionID: decisionID, ActionID: actionID,
@@ -914,6 +921,14 @@ func (a *localReviewAdapter) prepareWakeDelivery(
 	if cErr := ctx.Err(); cErr != nil {
 		return swarmruntime.WakeObservation{}, lsclient.SendMessageParams{}, contract.ActionResult{}, false, cErr
 	}
+	revDec := ls.reviewEligibilityLocked(wm, tk)
+	if !revDec.Allowed {
+		return swarmruntime.WakeObservation{}, lsclient.SendMessageParams{}, contract.ActionResult{
+			DecisionID: decisionID, ActionID: actionID,
+			Status: contract.ApplyRejected, Reason: contract.ReasonAuthorityExceeded,
+			ReceiptRef: "eligibility:" + nonEmpty(revDec.Code, "denied"), RecordedAt: nowUTC,
+		}, true, nil
+	}
 	entry := a.mgr.emitBoardLocked(
 		ls,
 		BoardKindChat,
@@ -948,7 +963,7 @@ func (a *localReviewAdapter) prepareWakeDelivery(
 	}
 	msgParams := lsclient.SendMessageParams{
 		CascadeID:       wm.ConversationID,
-		Prompt:          fmt.Sprintf("Verify reported task %q (generation %d, report_hash=%s, op=%s) in swarm %s as independent witness @%s.", tk.Name, tk.Generation, tk.ReportHash, materOpID, swarmID, wm.Name),
+		Prompt:          fmt.Sprintf("Verify reported task %q (generation %d, report_hash=%s, op=%s) in swarm %s as independent witness @%s.", tk.Name, tk.Generation, tk.ReportHash, materOpID, swarmID, wm.Name) + revDec.Advice.Prompt(),
 		PlanModel:       wm.ModelEnum,
 		ClientMessageID: clientMsgID,
 	}
@@ -1052,6 +1067,57 @@ func (a *localReviewAdapter) validateLiveLocalReviewLocked(
 			Status: contract.ApplyRejected, Reason: contract.ReasonAuthorityExceeded,
 			ReceiptRef: "independence-violated", RecordedAt: nowUTC,
 		}, true
+	}
+	if dec := ls.reviewEligibilityLocked(wm, tk); !dec.Allowed {
+		return contract.ActionResult{
+			DecisionID: decisionID, ActionID: actionID,
+			Status: contract.ApplyRejected, Reason: contract.ReasonAuthorityExceeded,
+			ReceiptRef: "eligibility:" + nonEmpty(dec.Code, "denied"), RecordedAt: nowUTC,
+		}, true
+	}
+	return contract.ActionResult{}, false
+}
+
+func (a *localReviewAdapter) checkDirectSendEligibility(
+	ls *liveSwarm,
+	decisionID, actionID string,
+	binding turnloopruntime.LocalReviewBinding,
+	planModel string,
+	nowUTC time.Time,
+) (contract.ActionResult, bool) {
+	if ls == nil {
+		return contract.ActionResult{
+			DecisionID: decisionID, ActionID: actionID,
+			Status: contract.ApplyRejected, Reason: contract.ReasonAuthorityExceeded,
+			ReceiptRef: "eligibility:swarm-unavailable", RecordedAt: nowUTC,
+		}, true
+	}
+	ls.mu.RLock()
+	defer ls.mu.RUnlock()
+	tk := ls.aggregate.Task(binding.TaskName)
+	wm := ls.aggregate.Member(binding.WitnessName)
+	if tk == nil || wm == nil || wm.State == MemberStateKilled {
+		return contract.ActionResult{
+			DecisionID: decisionID, ActionID: actionID,
+			Status: contract.ApplyRejected, Reason: contract.ReasonAuthorityExceeded,
+			ReceiptRef: "eligibility:member-or-task-unavailable", RecordedAt: nowUTC,
+		}, true
+	}
+	if dec := ls.reviewEligibilityLocked(wm, tk); !dec.Allowed {
+		return contract.ActionResult{
+			DecisionID: decisionID, ActionID: actionID,
+			Status: contract.ApplyRejected, Reason: contract.ReasonAuthorityExceeded,
+			ReceiptRef: "eligibility:" + nonEmpty(dec.Code, "denied"), RecordedAt: nowUTC,
+		}, true
+	}
+	if pm := strings.TrimSpace(planModel); pm != "" && !strings.EqualFold(pm, strings.TrimSpace(wm.ModelEnum)) {
+		if dec := ls.reviewEligibilityLocked(memberWithModelOverride(wm, pm, "", "", ""), tk); !dec.Allowed {
+			return contract.ActionResult{
+				DecisionID: decisionID, ActionID: actionID,
+				Status: contract.ApplyRejected, Reason: contract.ReasonAuthorityExceeded,
+				ReceiptRef: "eligibility:" + nonEmpty(dec.Code, "denied"), RecordedAt: nowUTC,
+			}, true
+		}
 	}
 	return contract.ActionResult{}, false
 }

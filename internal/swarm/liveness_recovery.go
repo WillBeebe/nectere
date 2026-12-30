@@ -11,6 +11,10 @@ import (
 // pickHealthyFamilyVerifierLocked selects a deterministic live, non-bloated, non-inherited
 // verifier in model family fam (excluding excludeName and any names in excludeSet) for rotation handoff.
 func (ls *liveSwarm) pickHealthyFamilyVerifierLocked(fam, excludeName string, excludeSet ...string) string {
+	return ls.pickHealthyFamilyVerifierForTaskLocked(fam, excludeName, nil, excludeSet...)
+}
+
+func (ls *liveSwarm) pickHealthyFamilyVerifierForTaskLocked(fam, excludeName string, task *TaskRecord, excludeSet ...string) string {
 	if ls == nil || !ls.aggregate.Hydrated() {
 		return ""
 	}
@@ -23,6 +27,9 @@ func (ls *liveSwarm) pickHealthyFamilyVerifierLocked(fam, excludeName string, ex
 			continue
 		}
 		if nonEmpty(mem.ModelFamily, "other") != fam {
+			continue
+		}
+		if !ls.reviewEligibilityLocked(mem, task).Allowed {
 			continue
 		}
 		candidates = append(candidates, mem)
@@ -93,21 +100,23 @@ func (m *Manager) rewritePreClaimWitnessLocked(ls *liveSwarm, oldWitness, newWit
 		}
 		var newReq, newPending []string
 		updateReq, updatePending := false, false
-		if slices.Contains(t.RequiredWitnesses, oldWitness) {
-			rep := newWitness
-			if slices.Contains(t.RequiredWitnesses, rep) {
-				rep = ls.pickHealthyFamilyVerifierLocked(oldFam, oldWitness, t.RequiredWitnesses...)
+		eligibleReplacement := func(repName string, current []string) string {
+			if repName != "" && !slices.Contains(current, repName) {
+				if rm := ls.aggregate.Member(repName); rm != nil && rm.State != MemberStateKilled && ls.reviewEligibilityLocked(rm, t).Allowed {
+					return repName
+				}
 			}
+			return ls.pickHealthyFamilyVerifierForTaskLocked(oldFam, oldWitness, t, current...)
+		}
+		if slices.Contains(t.RequiredWitnesses, oldWitness) {
+			rep := eligibleReplacement(newWitness, t.RequiredWitnesses)
 			if updated, ok := replaceWitnessInSlice(t.RequiredWitnesses, oldWitness, rep); ok {
 				newReq = updated
 				updateReq = true
 			}
 		}
 		if t.PendingReclaim != nil && slices.Contains(t.PendingReclaim.Witnesses, oldWitness) {
-			rep := newWitness
-			if slices.Contains(t.PendingReclaim.Witnesses, rep) {
-				rep = ls.pickHealthyFamilyVerifierLocked(oldFam, oldWitness, t.PendingReclaim.Witnesses...)
-			}
+			rep := eligibleReplacement(newWitness, t.PendingReclaim.Witnesses)
 			if updated, ok := replaceWitnessInSlice(t.PendingReclaim.Witnesses, oldWitness, rep); ok {
 				newPending = updated
 				updatePending = true
@@ -141,4 +150,3 @@ func (m *Manager) rewritePreClaimWitnessLocked(ls *liveSwarm, oldWitness, newWit
 	}
 	return rewritten
 }
-

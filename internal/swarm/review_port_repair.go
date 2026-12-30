@@ -10,6 +10,7 @@ import (
 
 	evnectere "github.com/WillBeebe/eventum/adapter/nectere"
 	"github.com/WillBeebe/eventum/contract"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -166,6 +167,7 @@ func (p *nectereReviewPort) repairPendingSlot(ctx context.Context, req evnectere
 		return res, nil
 	}
 
+	p.mgr.refreshChildEligibilitySnapshot(ls)
 	// Acquire ls.mu and per-task operation serialization token (serializing strictly with WitnessReview & ResolveTask).
 	ls.mu.Lock()
 	if !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive || ls.aggregate.Paused() {
@@ -371,6 +373,18 @@ func (p *nectereReviewPort) repairPendingSlot(ctx context.Context, req evnectere
 			BlockedReason: "chosen replacement reviewer became inactive",
 		})
 	}
+	if repDec := ls.reviewEligibilityLocked(repMem, rec); !repDec.Allowed {
+		releaseOpLocked()
+		ls.mu.Unlock()
+		return formatTransient(evnectere.RepairPendingSlotResult{
+			Outcome:       evnectere.RepairBlocked,
+			SlotStatus:    evnectere.SlotBlocked,
+			Epoch:         sl.CurrentEpoch,
+			AssignmentID:  sl.CurrentAssignmentDig,
+			ReviewerID:    sl.CurrentMember,
+			BlockedReason: sanitizePortReasonRef("chosen replacement reviewer ineligible: " + nonEmpty(repDec.Code, "denied")),
+		})
+	}
 
 	// Snapshot inputs for signing & evidence storage off ls.mu while opTok serializes this task.
 	expectedVer := lifecycle.VersionOf(rec)
@@ -393,6 +407,8 @@ func (p *nectereReviewPort) repairPendingSlot(ctx context.Context, req evnectere
 	}
 	repConvID := repMem.ConversationID
 	repModelEnum := repMem.ModelEnum
+	repModelSHA := claimModelSHA256(repMem)
+	expectedPolicySHA := strings.TrimSpace(modelguide.EligibilityPolicySHA())
 	swarmID := ls.swarmID
 	ls.mu.Unlock()
 
@@ -489,7 +505,25 @@ func (p *nectereReviewPort) repairPendingSlot(ctx context.Context, req evnectere
 
 	// Re-acquire ls.mu and commit atomically on the SAME WorkGeneration / ProtocolID / ReviewSubject.
 	ls.mu.Lock()
-	prevRecSnap := cloneTask(ls.aggregate.Task(taskName))
+	curRecCheck := ls.aggregate.Task(taskName)
+	curRepCheck := ls.aggregate.Member(chosen.MemberName)
+	if curRecCheck == nil || curRepCheck == nil || curRepCheck.State == MemberStateKilled ||
+		curRepCheck.ConversationID != repConvID || curRepCheck.PublicID != chosen.AgentID ||
+		curRepCheck.ModelEnum != repModelEnum || claimModelSHA256(curRepCheck) != repModelSHA ||
+		!applyRecordedPolicyCheck(ls.reviewEligibilityLocked(curRepCheck, curRecCheck), expectedPolicySHA).Allowed {
+		ls.setSlotSession(taskName, nil)
+		releaseOpLocked()
+		ls.mu.Unlock()
+		return formatTransient(evnectere.RepairPendingSlotResult{
+			Outcome:       evnectere.RepairBlocked,
+			SlotStatus:    evnectere.SlotBlocked,
+			Epoch:         oldEpoch,
+			AssignmentID:  oldAssignDig,
+			ReviewerID:    oldMember,
+			BlockedReason: "replacement reviewer eligibility or model changed before commit",
+		})
+	}
+	prevRecSnap := cloneTask(curRecCheck)
 	updatedRec, applyErr := ls.aggregate.ApplyInPlaceSlotRepair(taskName, opTok, expectedVer, oldMember, chosen.MemberName, nextState, now)
 	if applyErr != nil {
 		ls.setSlotSession(taskName, nil)
@@ -506,10 +540,18 @@ func (p *nectereReviewPort) repairPendingSlot(ctx context.Context, req evnectere
 	if !ls.aggregate.RequireStrictCrossFamily() && sl.RequiredModelFamily == "" &&
 		!subj.Quorum.RequireStrictCrossFamily && subj.Quorum.RequiredFamilies < 2 {
 		if curRep := ls.aggregate.Member(chosen.MemberName); curRep != nil && curRep.State != MemberStateKilled && curRep.Transport != TransportComlink && curRep.Transport != TransportExec {
+			prevRep := cloneMember(curRep)
 			if p.mgr.maybeCascadeLocalVerifierForDispatchLocked(ls, curRep, taskName) {
 				if refreshed := ls.aggregate.Member(chosen.MemberName); refreshed != nil {
-					repModelEnum = refreshed.ModelEnum
-					ls.dirtySet.MarkMember(chosen.MemberName)
+					if !ls.reviewEligibilityLocked(refreshed, updatedRec).Allowed {
+						restored := restoreMemberModelLocked(ls, prevRep, now)
+						if restored != nil {
+							repModelEnum = restored.ModelEnum
+						}
+					} else {
+						repModelEnum = refreshed.ModelEnum
+						ls.dirtySet.MarkMember(chosen.MemberName)
+					}
 				}
 			}
 		}
@@ -609,6 +651,18 @@ func (p *nectereReviewPort) repairPendingSlot(ctx context.Context, req evnectere
 		ReasonRef:       req.ReasonRef,
 		RecordedAt:      now,
 	}
+	finalRep := ls.aggregate.Member(chosen.MemberName)
+	finalModelSHA := repModelSHA
+	wakePending := true
+	if finalRep != nil {
+		repModelEnum = finalRep.ModelEnum
+		finalModelSHA = claimModelSHA256(finalRep)
+		if finalDec := applyRecordedPolicyCheck(ls.reviewEligibilityLocked(finalRep, updatedRec), expectedPolicySHA); !finalDec.Allowed {
+			wakePending = false
+		}
+	} else {
+		wakePending = false
+	}
 	durableRec := &durableRepairReceipt{
 		EffectKey:       req.EffectKey,
 		SwarmID:         swarmID,
@@ -616,13 +670,15 @@ func (p *nectereReviewPort) repairPendingSlot(ctx context.Context, req evnectere
 		SlotID:          sl.SlotID,
 		CanonicalDigest: canonDig,
 		Result:          res,
-		WakePending:     true,
+		WakePending:     wakePending,
 		WakeMember:      chosen.MemberName,
 		WakeConvID:      repConvID,
 		WakeModelEnum:   repModelEnum,
 		WakeSeq:         entry.Seq,
 		WakeReason:      fmt.Sprintf("repaired review slot %s on task %q (epoch %d)", sl.SlotID, taskName, nextEpoch),
 		WakePrompt:      actionHint,
+		PolicySHA:       expectedPolicySHA,
+		WakeModelSHA:    finalModelSHA,
 		RecordedAt:      now,
 	}
 
@@ -679,6 +735,7 @@ func (m *Manager) swapWitnessInPlaceSlot(
 	reason string,
 ) (*SwapStalledWitnessResult, error) {
 	now := m.nowForLineage().UTC()
+	m.refreshChildEligibilitySnapshot(ls)
 	ls.mu.RLock()
 	rec := ls.aggregate.Task(taskName)
 	if rec == nil || rec.ReviewSlotState == nil {
@@ -761,6 +818,22 @@ func (m *Manager) swapWitnessInPlaceSlot(
 			ls.mu.RUnlock()
 			return nil, err
 		}
+	}
+	// Confirm at least one eligible preauthorized replacement exists BEFORE recording
+	// MarkReviewerConfirmedLoss so rejected swaps leave zero confirmed-loss side effects.
+	if sl.GuidedPin || sl.PinnedPrincipalID != "" {
+		ls.mu.RUnlock()
+		return nil, fmt.Errorf("guided or pinned review slot %s on task %q forbids automatic substitution", sl.SlotID, taskName)
+	}
+	portCands := m.buildPortCandidatesLocked(ls, rec, sl)
+	if explicitReplacement != "" {
+		if !slices.ContainsFunc(portCands, func(c evnectere.ReviewerIdentity) bool { return c.MemberName == explicitReplacement }) {
+			ls.mu.RUnlock()
+			return nil, fmt.Errorf("replacement witness @%s is not a preauthorized eligible active reviewer for slot %s on task %q", explicitReplacement, sl.SlotID, taskName)
+		}
+	} else if len(portCands) == 0 {
+		ls.mu.RUnlock()
+		return nil, fmt.Errorf("no preauthorized eligible active replacement reviewer available for slot %s on task %q", sl.SlotID, taskName)
 	}
 
 	stalledSec := int64(taskReportedAge(rec, now) / time.Second)

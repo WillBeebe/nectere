@@ -386,6 +386,13 @@ func (m *Manager) executeSiblingWitnessCancels(cancels []siblingWitnessCancel) {
 			continue
 		}
 		if m.ls != nil {
+			if !m.allowSiblingWitnessSupersedeSend(cand) {
+				if m.waker != nil && cand.seq > 0 {
+					m.waker.CancelStale(cand.swarmID, cand.memberName, cand.seq)
+				}
+				log.Printf("[swarm] skipping sibling witness supersede message for ineligible member @%s on %s/%s (gen %d)", cand.memberName, cand.swarmID, cand.taskName, cand.generation)
+				continue
+			}
 			notice := fmt.Sprintf("[Nectere Supersede swarm=%s] Task %q (gen %d) was fast-rejected (block_fast) by @%s; your gen-%d review of %q is superseded — continue your other assigned work and skip reviewing %q (gen %d).",
 				cand.swarmID, cand.taskName, cand.generation, cand.dissenter, cand.generation, cand.taskName, cand.taskName, cand.generation)
 			sCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -396,6 +403,46 @@ func (m *Manager) executeSiblingWitnessCancels(cancels []siblingWitnessCancel) {
 			cancel()
 		}
 	}
+}
+
+func (m *Manager) allowSiblingWitnessSupersedeSend(cand siblingWitnessCancel) bool {
+	if m == nil {
+		return false
+	}
+	ls, err := m.getLiveShallow(cand.swarmID)
+	if err != nil || ls == nil {
+		return false
+	}
+	m.refreshChildEligibilitySnapshot(ls)
+	ls.mu.RLock()
+	defer ls.mu.RUnlock()
+	if !ls.active.Load() || !ls.aggregate.Hydrated() {
+		return false
+	}
+	mem := ls.aggregate.Member(cand.memberName)
+	task := ls.aggregate.Task(cand.taskName)
+	if mem == nil || mem.State == MemberStateKilled || task == nil {
+		return false
+	}
+	if cand.convID != "" && mem.ConversationID != "" && mem.ConversationID != cand.convID {
+		return false
+	}
+	if !ls.reviewEligibilityLocked(mem, task).Allowed {
+		return false
+	}
+	if mem.Role != RoleVerifier && !ls.eligibilityForTaskLocked(mem, task).Allowed {
+		return false
+	}
+	if staleEnum := strings.TrimSpace(cand.modelEnum); staleEnum != "" && !strings.EqualFold(staleEnum, strings.TrimSpace(mem.ModelEnum)) {
+		staleMem := memberWithModelOverride(mem, staleEnum, "", "", "")
+		if !ls.reviewEligibilityLocked(staleMem, task).Allowed {
+			return false
+		}
+		if mem.Role != RoleVerifier && !ls.eligibilityForTaskLocked(staleMem, task).Allowed {
+			return false
+		}
+	}
+	return true
 }
 
 func (ls *liveSwarm) formatSplitCalibrationForWitnessLocked(rec *TaskRecord, witnessName string) string {

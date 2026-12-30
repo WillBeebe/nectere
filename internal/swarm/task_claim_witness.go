@@ -435,10 +435,10 @@ func (m *Manager) selectWitnessesWithPolicyOptionsLocked(ls *liveSwarm, rec *Tas
 		}
 
 		assigneeMem := ls.aggregate.Member(assignee)
-		verifiers := eligibleLocalVerifiersLocked(ls, assignee)
+		verifiers := eligibleLocalVerifiersForTaskLocked(ls, rec, assignee)
 		guideScores := make(map[string]int, len(verifiers))
 		verifiers = slices.DeleteFunc(verifiers, func(name string) bool {
-			a := evalReviewGuide(ls.aggregate.Member(name), rec)
+			a := evalReviewGuideLocked(ls, ls.aggregate.Member(name), rec)
 			guideScores[name] = a.Score
 			return !a.Allowed
 		})
@@ -459,7 +459,7 @@ func (m *Manager) selectWitnessesWithPolicyOptionsLocked(ls *liveSwarm, rec *Tas
 					if slices.Contains(verifiers, name) {
 						continue
 					}
-					a := evalReviewGuide(ls.aggregate.Member(name), rec)
+					a := evalReviewGuideLocked(ls, ls.aggregate.Member(name), rec)
 					guideScores[name] = a.Score
 					if a.Allowed {
 						verifiers = append(verifiers, name)
@@ -472,8 +472,14 @@ func (m *Manager) selectWitnessesWithPolicyOptionsLocked(ls *liveSwarm, rec *Tas
 			}
 		}
 		if len(verifiers) == 0 {
-			if len(poolPicked) > 0 {
-				witnessNames = poolPicked
+			allowedPool := make([]string, 0, len(poolPicked))
+			for _, name := range poolPicked {
+				if a := evalReviewGuideLocked(ls, ls.aggregate.Member(name), rec); a.Allowed {
+					guideScores[name], allowedPool = a.Score, append(allowedPool, name)
+				}
+			}
+			if len(allowedPool) > 0 {
+				witnessNames = allowedPool
 				if guided {
 					if len(witnessNames) < wantCount {
 						return nil, &GuidedVerificationBlockedError{
@@ -874,7 +880,7 @@ func (m *Manager) selectWitnessesWithPolicyOptionsLocked(ls *liveSwarm, rec *Tas
 			}
 		}
 		for _, name := range witnessNames {
-			if a := evalReviewGuide(ls.aggregate.Member(name), rec); !a.Allowed {
+			if a := evalReviewGuideLocked(ls, ls.aggregate.Member(name), rec); !a.Allowed {
 				return nil, fmt.Errorf("model guide excludes reviewer @%s: %s", name, a.Reason)
 			}
 		}
@@ -921,7 +927,7 @@ func (m *Manager) selectWitnessesWithPolicyOptionsLocked(ls *liveSwarm, rec *Tas
 		needAllVerifiers := swarmDefaultStrategy == "all_verifiers" || strings.EqualFold(strings.TrimSpace(req.WitnessStrategy), "all_verifiers")
 		if allowGuidedPinExpansion && len(explicitPlural) == 0 && singular == "" && len(pinnedWitnesses) > 0 {
 			for _, name := range witnessNames {
-				if a := evalReviewGuide(ls.aggregate.Member(name), rec); !a.Allowed {
+				if a := evalReviewGuideLocked(ls, ls.aggregate.Member(name), rec); !a.Allowed {
 					return nil, &GuidedVerificationBlockedError{
 						TaskName:       taskName,
 						ReasonCode:     "ineligible_witness",
@@ -948,8 +954,8 @@ func (m *Manager) selectWitnessesWithPolicyOptionsLocked(ls *liveSwarm, rec *Tas
 			}
 		}
 		if needAllVerifiers {
-			for _, verifier := range eligibleLocalVerifiersLocked(ls, assignee) {
-				if a := evalReviewGuide(ls.aggregate.Member(verifier), rec); !a.Allowed {
+			for _, verifier := range eligibleLocalVerifiersForTaskLocked(ls, rec, assignee) {
+				if a := evalReviewGuideLocked(ls, ls.aggregate.Member(verifier), rec); !a.Allowed {
 					continue
 				}
 				if !slices.Contains(witnessNames, verifier) {
@@ -968,7 +974,7 @@ func (m *Manager) selectWitnessesWithPolicyOptionsLocked(ls *liveSwarm, rec *Tas
 		}
 	}
 	for _, name := range witnessNames {
-		if a := evalReviewGuide(ls.aggregate.Member(name), rec); !a.Allowed {
+		if a := evalReviewGuideLocked(ls, ls.aggregate.Member(name), rec); !a.Allowed {
 			return nil, fmt.Errorf("model guide excludes reviewer @%s: %s", name, a.Reason)
 		}
 	}
@@ -988,11 +994,11 @@ func (m *Manager) expandGuidedPinnedWitnessesLocked(ls *liveSwarm, rec *TaskReco
 	}
 	requireConcrete := strictCF || strategy == "cross_family"
 
-	local := eligibleLocalVerifiersLocked(ls, assignee)
+	local := eligibleLocalVerifiersForTaskLocked(ls, rec, assignee)
 	guideScores := make(map[string]int, len(local))
 	allowedLocal := make([]string, 0, len(local))
 	for _, name := range local {
-		a := evalReviewGuide(ls.aggregate.Member(name), rec)
+		a := evalReviewGuideLocked(ls, ls.aggregate.Member(name), rec)
 		guideScores[name] = a.Score
 		if a.Allowed {
 			allowedLocal = append(allowedLocal, name)
@@ -1089,7 +1095,7 @@ func (m *Manager) expandGuidedPinnedWitnessesLocked(ls *liveSwarm, rec *TaskReco
 				if slices.Contains(out, pn) || slices.Contains(candidates, pn) {
 					continue
 				}
-				a := evalReviewGuide(ls.aggregate.Member(pn), rec)
+				a := evalReviewGuideLocked(ls, ls.aggregate.Member(pn), rec)
 				guideScores[pn] = a.Score
 				if !a.Allowed {
 					continue
@@ -1182,6 +1188,10 @@ func (m *Manager) expandGuidedPinnedWitnessesLocked(ls *liveSwarm, rec *TaskReco
 }
 
 func eligibleLocalVerifiersLocked(ls *liveSwarm, assignee string) []string {
+	return eligibleLocalVerifiersForTaskLocked(ls, nil, assignee)
+}
+
+func eligibleLocalVerifiersForTaskLocked(ls *liveSwarm, rec *TaskRecord, assignee string) []string {
 	assigneeMem := ls.aggregate.Member(assignee)
 	var forkTainted map[string]struct{}
 	var blockedAncestors map[string]struct{}
@@ -1193,9 +1203,13 @@ func eligibleLocalVerifiersLocked(ls *liveSwarm, assignee string) []string {
 	verifiers := make([]string, 0, len(refs))
 	for _, ref := range refs {
 		forkFlag := nonEmpty(strings.TrimSpace(ref.ForkRootConvID), strings.TrimSpace(ref.ForkSourceConvID))
-		if ls.isCrossTreeWitnessDisjointPreparedLocked(ref.Name, ref.PublicID, ref.ConversationID, assigneeMem, forkTainted, blockedAncestors, true, RoleVerifier, forkFlag) {
-			verifiers = append(verifiers, ref.Name)
+		if !ls.isCrossTreeWitnessDisjointPreparedLocked(ref.Name, ref.PublicID, ref.ConversationID, assigneeMem, forkTainted, blockedAncestors, true, RoleVerifier, forkFlag) {
+			continue
 		}
+		if !evalReviewGuideLocked(ls, ls.aggregate.Member(ref.Name), rec).Allowed {
+			continue
+		}
+		verifiers = append(verifiers, ref.Name)
 	}
 	sort.Strings(verifiers)
 	return verifiers
@@ -1284,6 +1298,9 @@ func (m *Manager) resolvePinnedWitnessesLocked(ls *liveSwarm, rec *TaskRecord, a
 					continue
 				}
 			}
+			if !evalReviewGuideLocked(ls, mem, rec).Allowed {
+				continue
+			}
 			cands = append(cands, mem)
 		}
 		if len(cands) == 0 {
@@ -1341,6 +1358,11 @@ func (m *Manager) resolvePinnedWitnessesLocked(ls *liveSwarm, rec *TaskRecord, a
 				if threePExhausted || !Is3PQuotaFamily(pvFam) {
 					continue
 				}
+			}
+			// Check review eligibility BEFORE selecting or enrolling a pool verifier
+			// so excluded candidates are skipped instead of enrolled and rejected late.
+			if !evalReviewGuideLocked(ls, poolVerifierCandidateMemberLocked(ls, pv, pvFam), rec).Allowed {
+				continue
 			}
 			eligible = append(eligible, pv)
 		}
@@ -1404,7 +1426,7 @@ func (m *Manager) resolvePinnedWitnessesLocked(ls *liveSwarm, rec *TaskRecord, a
 		existing := ls.aggregate.Member(pv.Name)
 		if existing == nil || existing.State == MemberStateKilled {
 			thPV, ctxPV := poolMemberRot(pv)
-			enrolled, enrollErr := ls.aggregate.EnrollInheritedVerifier(&MemberRecord{
+			candRec := &MemberRecord{
 				Name:              pv.Name,
 				Role:              RoleVerifier,
 				Agent:             "nexum-verifier",
@@ -1433,7 +1455,11 @@ func (m *Manager) resolvePinnedWitnessesLocked(ls *liveSwarm, rec *TaskRecord, a
 				LastSeenPromptSeq: ls.aggregate.BoardSeq(),
 				CreatedAt:         now,
 				LastActiveAt:      now,
-			}, now)
+			}
+			if !evalReviewGuideLocked(ls, candRec, rec).Allowed {
+				return ""
+			}
+			enrolled, enrollErr := ls.aggregate.EnrollInheritedVerifier(candRec, now)
 			if enrollErr != nil {
 				return ""
 			}

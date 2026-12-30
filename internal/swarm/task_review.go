@@ -247,22 +247,45 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 	if err := ls.checkLatentOversightLocked(stageID, witPub.ID(), nex.StageRoleReviewer, assigneePubID); err != nil {
 		return nil, nil, nil, nil, emptyDec, err
 	}
+	// Verify reviewer eligibility against raw peer-supplied req.Attestation BEFORE
+	// any default attestation synthesis so missing/mismatched protected Comlink
+	// evidence fails closed without fabricating or recording an attested verdict.
+	revDec, revEligErr := verifyReviewerEligibilityLocked(ls, callerMem, rec, req.Attestation, strings.TrimSpace(modelguide.EligibilityPolicySHA()))
+	if revEligErr != nil {
+		return nil, nil, nil, nil, emptyDec, revEligErr
+	}
 	h, assessHash, revAtt := min(rec.AttemptHeight, max(rec.ReturnByHeight-1, 0)), nex.Hash(req.Assessment), buildExecutionAttestation(callerMem, req.Attestation)
-	if concreteFam := concreteModelFamilyFromStr(witFamily); concreteFam != "" {
-		if revAtt == nil {
-			revAtt = &nex.ExecutionAttestation{ProviderFamily: concreteFam}
-		} else if strings.TrimSpace(revAtt.ProviderFamily) == "" {
-			attCopy := *revAtt
-			attCopy.ProviderFamily = concreteFam
-			revAtt = &attCopy
+	if !isRemoteComlinkMember(callerMem) {
+		if concreteFam := concreteModelFamilyFromStr(witFamily); concreteFam != "" {
+			if revAtt == nil {
+				revAtt = &nex.ExecutionAttestation{ProviderFamily: concreteFam}
+			} else if strings.TrimSpace(revAtt.ProviderFamily) == "" {
+				attCopy := *revAtt
+				attCopy.ProviderFamily = concreteFam
+				revAtt = &attCopy
+			}
 		}
 	}
-	reviewerGuide := reviewGuide(callerMem, rec)
-	if req.Attestation != nil && req.Attestation.ModelID != "" {
-		reviewerGuide = modelGuideAdvice(modelGuideWork(RoleVerifier, rec.CostTier, true), req.Attestation.ModelID)
-	}
+	reviewerGuide := eligibilityDecisionToAdvice(revDec, revDec.Advice.Work, revDec.Advice.Model)
 	if callerMem.Transport == TransportExec {
 		reviewerGuide.Allowed = false
+	}
+	reviewPolicySHA := strings.TrimSpace(revDec.PolicySHA)
+	reviewerModelEnum, reviewerModelLabel, reviewerModelReq := callerMem.ModelEnum, callerMem.ModelLabel, callerMem.ModelRequested
+	// Bind coordinator-signed peer-attestation provenance (incl. review-time
+	// PolicySHA, witness, subject digest, and assessment hash) into the server-only
+	// MetadataHash BEFORE building reviewCommit so lifecycle.projectReview retains
+	// it verbatim in ReviewRecord.Attestation and receipt.CommitHash fences it.
+	if isRemoteComlinkMember(callerMem) && hasConcretePeerModelAttestation(req.Attestation) && revAtt != nil {
+		attCopy := *revAtt
+		provSig, provErr := signRemoteReviewProvenanceLocked(ls, rec, slotStateSnap, caller, witPub.ID(), &attCopy, assessHash, reviewPolicySHA)
+		if provErr != nil && isProtectedScope(revDec.EffectiveScope) {
+			return nil, nil, nil, nil, emptyDec, provErr
+		}
+		if provErr == nil {
+			attCopy.MetadataHash = provSig
+			revAtt = &attCopy
+		}
 	}
 	gen, expectedVersion := rec.Generation, lifecycle.VersionOf(rec)
 	reviewCommit := lifecycle.ReviewCommit{TaskName: taskName, Caller: caller, ProtocolID: rec.ProtocolID, ActorID: witPub.ID(), Scope: rec.Scope, ReportHash: rec.ReportHash, AssessmentHash: assessHash, Generation: gen, Height: h, Dissent: req.Dissent, Attestation: revAtt}
@@ -270,6 +293,7 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 		Member: lifecycle.MemberIdentity{Name: caller, ConversationID: callerMem.ConversationID, PublicID: callerMem.PublicID, CreatedAt: callerMem.CreatedAt}, Commit: reviewCommit,
 		Record: ReviewRecord{ModelGuide: reviewerGuide, Witness: caller, WitnessID: witPub.ID(), Dissent: req.Dissent, Assessment: req.Assessment, ChallengeAssessment: challengeText,
 			AssessmentHash: assessHash, Attestation: revAtt, ModelFamily: witFamily, ProtocolVersion: effProtoVer, ReviewSeverity: normSeverity, ReviewScore: req.ReviewScore, ChallengeDigest: strings.TrimSpace(req.ChallengeDigest)},
+		PolicySHA: reviewPolicySHA, ReviewerModelEnum: reviewerModelEnum, ReviewerModelLabel: reviewerModelLabel, ReviewerModelReq: reviewerModelReq, PeerAttested: hasConcretePeerModelAttestation(req.Attestation),
 	})
 	if journalErr != nil {
 		if journalReview != nil {
@@ -291,6 +315,18 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 			ioErr = ls.retainReviewLocked(journalReview, opTok, ioErr)
 		}
 		return nil, nil, nil, nil, emptyDec, ioErr
+	}
+	if liveRev := ls.aggregate.Member(caller); liveRev == nil || liveRev.ModelEnum != reviewerModelEnum || liveRev.ModelLabel != reviewerModelLabel {
+		err := errors.New("review witness model changed during commitment")
+		if journalReview != nil {
+			err = ls.retainReviewLocked(journalReview, opTok, err)
+		}
+		return nil, nil, nil, nil, emptyDec, err
+	} else if _, err := verifyReviewerEligibilityLocked(ls, liveRev, ls.aggregate.Task(taskName), req.Attestation, reviewPolicySHA); err != nil {
+		if journalReview != nil {
+			err = ls.retainReviewLocked(journalReview, opTok, err)
+		}
+		return nil, nil, nil, nil, emptyDec, err
 	}
 	now := cmp.Or(m.nowForLineage(), time.Now()).UTC()
 	revRec := ReviewRecord{ModelGuide: reviewerGuide, Witness: caller, WitnessID: witPub.ID(), Dissent: effectiveDissent, Assessment: req.Assessment, ChallengeAssessment: challengeText, AssessmentHash: assessHash, Attestation: revAtt, ModelFamily: witFamily, ReceiptHash: head, Timestamp: now, ProtocolVersion: effProtoVer}
@@ -389,6 +425,15 @@ func (m *Manager) witnessReviewLocked(ls *liveSwarm, caller string, req WitnessR
 	}
 	if journalReview != nil {
 		revMeta["operation_id"] = journalReview.record.OperationID
+	}
+	if revRec.Attestation != nil && strings.HasPrefix(strings.TrimSpace(revRec.Attestation.MetadataHash), remoteReviewProvenancePrefix) {
+		revMeta["peer_attested"] = "true"
+		revMeta["eligibility_policy_sha256"] = reviewPolicySHA
+		revMeta["review_provenance"] = strings.TrimSpace(revRec.Attestation.MetadataHash)
+		revMeta["witness_id"] = witPub.ID()
+		if revRec.SlotVerdictDigest != "" {
+			revMeta["slot_verdict_digest"] = revRec.SlotVerdictDigest
+		}
 	}
 	entry, reviewBoardErr := m.appendBoardLocked(ls, BoardEntry{Kind: BoardKindCommitment, Action: "witness_reviewed", Author: caller, Mentions: mentions, TaskName: taskName, Channel: "task:" + taskName, ReceiptHash: head, Head: head, Text: boardText, Meta: delivery.meta(revMeta)})
 	if boardPlan.PostWitnessThread {
@@ -504,7 +549,7 @@ func (m *Manager) commitReviewNexumIO(ls *liveSwarm, caller string, witVault *Ke
 		// Sign and validate the P2A ReviewSlotVerdict BEFORE recording into v3
 		// quorum state or stores.Protocols so a signing error cannot burn a
 		// quorum slot (leaving swap_stalled_witness hitting total_n exceeded).
-		recordSlot, ioErr = signActiveSlotVerdict(ls, taskName, slotStateSnap, caller, witVault, witPub, witFamily, normSeverity, req.ReviewScore, effDissent, req.Assessment, assessHash)
+		recordSlot, ioErr = signActiveSlotVerdict(ls, taskName, slotStateSnap, caller, witVault, witPub, witFamily, normSeverity, req.ReviewScore, effDissent, req.Assessment, assessHash, req.Attestation)
 	}
 	if ioErr == nil && commitV3 != nil {
 		ioErr = commitV3()
@@ -603,6 +648,7 @@ func (m *Manager) WitnessReview(req WitnessReviewRequest) (*TaskRecord, error) {
 	if err != nil {
 		return nil, err
 	}
+	m.refreshChildEligibilitySnapshot(ls)
 	var extraPrecheck []deferredPrecheckWakeExtra
 	ls.mu.Lock()
 	var priorStatus string
@@ -635,6 +681,7 @@ func (m *Manager) WitnessReviewBatch(req WitnessReviewBatchRequest) (*WitnessRev
 	if err != nil {
 		return nil, err
 	}
+	m.refreshChildEligibilitySnapshot(ls)
 	res, reviewedOutcomes := &WitnessReviewBatchResult{Reviewed: make([]*TaskRecord, 0, len(req.Reviews))}, make([]turnLoopWitnessReviewOutcome, 0, len(req.Reviews))
 	var wakes []wakeRequest
 	var affectedSwarms []string
@@ -961,13 +1008,38 @@ func (m *Manager) canEscalateToTopRungLocked(ls *liveSwarm, memberName string, r
 		return false
 	}
 	mem := ls.aggregate.Member(memberName)
+	isAllowedCand := func(enum, label, alias string, fallback bool) bool {
+		if mem == nil {
+			return false
+		}
+		cand := memberWithModelOverride(mem, enum, label, alias, "")
+		cand.FallbackFrom3P = fallback
+		if mem.Role == RoleVerifier {
+			return ls.reviewEligibilityLocked(cand, rec).Allowed
+		}
+		return ls.eligibilityForTaskLocked(cand, rec).Allowed
+	}
 	codex := m.isCodexMember(mem)
 	bc := m.bucketCtrl
-	var models []lsclient.ModelInfo
+	var rawModels []lsclient.ModelInfo
 	if codex {
-		models = liveCodexModels
+		rawModels = liveCodexModels
 	} else if bc != nil {
-		models = bc.ModelsSnapshot()
+		rawModels = bc.ModelsSnapshot()
+	}
+	hadInputModels := len(rawModels) > 0
+	var models []lsclient.ModelInfo
+	if hadInputModels {
+		models = make([]lsclient.ModelInfo, 0, len(rawModels))
+		for _, mod := range rawModels {
+			if mod.Disabled || !isAllowedCand(mod.ModelEnum, mod.Label, "", false) {
+				continue
+			}
+			models = append(models, mod)
+		}
+		if len(models) == 0 {
+			return false
+		}
 	}
 	qk, md, hb := make([]bool, len(models)), make([]bool, len(models)), make([]bool, len(models))
 	for i, mod := range models {
@@ -975,15 +1047,16 @@ func (m *Manager) canEscalateToTopRungLocked(ls *liveSwarm, memberName string, r
 	}
 	if pop, err := reviewsettle.TryAppEvalTopRungEscalationGate(
 		mem != nil, mem != nil && mem.State == MemberStateKilled, mem != nil && mem.ExplicitModelPin, mem != nil && mem.AllowSpillover,
-		codex, IsCodexModelCatalog(liveCodexModels), int64(ls.maxCostTierRankLocked()), isTrivialReadOnlyScoutMemberOrTask(mem, rec), qk, md, hb,
+		codex, IsCodexModelCatalog(models), int64(ls.maxCostTierRankLocked()), isTrivialReadOnlyScoutMemberOrTask(mem, rec), qk, md, hb,
 	); err != nil || pop.ErrCode != 0 || !pop.Eligible {
 		return false
 	} else {
 		maxRank := int(pop.EffectiveMaxRank)
 		cong := m.CongestionSnapshot()
 		if mem.AnnealStep > 0 && (mem.InitialModel != "" || mem.AnnealedFrom != "") {
-			if _, nextEnum, _, _, nextBid, nextRank, rOK := resolveMemberReheat(mem, nonEmpty(mem.AnnealedFrom, mem.InitialModel), models, bc, cong, codex); rOK &&
+			if nextAlias, nextEnum, nextLabel, _, nextBid, nextRank, rOK := resolveMemberReheat(mem, nonEmpty(mem.AnnealedFrom, mem.InitialModel), models, bc, cong, codex); rOK &&
 				!strings.EqualFold(nextEnum, mem.ModelEnum) && (maxRank <= 0 || nextRank <= maxRank) &&
+				isAllowedCand(nextEnum, nextLabel, nextAlias, false) &&
 				(bc == nil || nextBid == "" || (!bc.IsBucketFrozen(nextBid) && (UsesVerifierReserve(mem.QuotaClass, mem.Role) || !bc.IsVerifierReserveActive(nextBid)))) {
 				return true
 			}
@@ -994,17 +1067,29 @@ func (m *Manager) canEscalateToTopRungLocked(ls *liveSwarm, memberName string, r
 			avoidCheckpoints = ls.activeWorkerCheckpointsLocked("")
 		}
 		if el := ls.aggregate.EscalationLadder(); len(el) > 0 && !isDefaultEscalationLadder(el) && !slices.Equal(el, DefaultCursorEscalationLadder) {
-			customLadder = el
+			for _, rung := range el {
+				if isAllowedCand(rung, "", "", false) {
+					customLadder = append(customLadder, rung)
+				}
+			}
+			if len(customLadder) == 0 {
+				return false
+			}
 		}
+		probeBuckets := bc
 		if pop.HasLiveCatalog {
 			evalModels = models
+		} else {
+			probeBuckets = nil
 		}
-		_, _, _, _, _, _, ok := SelectNextVerticalRung(VerticalEscalationRequest{
+		// Cross-shard wiring: once w1b_dc_a adds VerticalEscalationRequest.GuideAllowed/ModelsExplicit,
+		// pass them here as well so offline rungs skip ineligible candidates in-loop.
+		nextAlias, nextEnum, nextLabel, _, _, fb3P, ok := SelectNextVerticalRung(VerticalEscalationRequest{
 			CurrentEnum: mem.ModelEnum, CurrentLabel: mem.ModelLabel, CurrentRequested: mem.ModelRequested, Role: mem.Role, QuotaClass: mem.QuotaClass,
 			MaxRank: maxRank, JumpToCeiling: true, RequireStrictCrossFamily: ls.aggregate.RequireStrictCrossFamily(), AvoidCheckpoints: avoidCheckpoints,
-			CustomLadder: customLadder, Models: evalModels, Buckets: bc, ModelProfile: driverModelProfile(m.ls), Congestion: cong,
+			CustomLadder: customLadder, Models: evalModels, Buckets: probeBuckets, ModelProfile: driverModelProfile(m.ls), Congestion: cong,
 		})
-		return ok
+		return ok && isAllowedCand(nextEnum, nextLabel, nextAlias, fb3P)
 	}
 }
 
@@ -1103,34 +1188,52 @@ func (m *Manager) handlePrecheckDeferredWitnessesLocked(ls *liveSwarm, rec *Task
 			continue
 		}
 		if wm.Transport == TransportComlink {
+			prevWM := cloneMember(wm)
 			if m.maybeCascadeRemoteVerifierForDispatchLocked(ls, wm, taskName) {
 				cascadedDeferred, wm = true, cmp.Or(ls.aggregate.Member(dn), wm)
+				if !ls.reviewEligibilityLocked(wm, rec).Allowed {
+					wm = restoreMemberModelLocked(ls, prevWM, now)
+				}
+			}
+			if wm == nil || !ls.reviewEligibilityLocked(wm, rec).Allowed {
+				continue
 			}
 			extraRemote = append(extraRemote, cloneMember(wm))
 			startedWitnesses = append(startedWitnesses, dn)
 			continue
 		}
 		if wm.Transport == TransportExec || activeconv.IsExecConvID(wm.ConversationID) {
-			if m.execProcesses.Load() != nil && slices.Contains(rec.RequiredWitnesses, dn) {
+			if m.execProcesses.Load() != nil && slices.Contains(rec.RequiredWitnesses, dn) && ls.reviewEligibilityLocked(wm, rec).Allowed {
 				extraExec = append(extraExec, wm)
 				startedWitnesses = append(startedWitnesses, dn)
 			}
+			continue
+		}
+		if !ls.reviewEligibilityLocked(wm, rec).Allowed {
 			continue
 		}
 		if ctrl != nil && isTurnLoopManagedLocalVerifier(wm) && m.hasActiveExperimentReviewWindowLocked(ls, wm.ConversationID) {
 			deferredBusyWitnesses = append(deferredBusyWitnesses, dn)
 			continue
 		}
+		prevWM := cloneMember(wm)
 		if m.maybeCascadeLocalVerifierForDispatchLocked(ls, wm, taskName) {
 			cascadedDeferred, wm = true, cmp.Or(ls.aggregate.Member(dn), wm)
+			if !ls.reviewEligibilityLocked(wm, rec).Allowed {
+				wm = restoreMemberModelLocked(ls, prevWM, now)
+			}
+		}
+		revDec := ls.reviewEligibilityLocked(wm, rec)
+		if !revDec.Allowed {
+			continue
 		}
 		actionHint := fmt.Sprintf("- Review task %q (assignee=@%s, outcome=%s, sha256=%s, %d bytes): %s | Criteria: %s -> call `nex_artifact_read(swarm_id=%q, task_name=%q)` then `nex_witness_review(swarm_id=%q, task_name=%q, dissent=false|true, assessment=\"...\")`.",
 			taskName, rec.Assignee, outcomeStr, dig, artSize, truncateText(rec.ReportSummary, 160), formatWakeAcceptanceCriteria(ls, taskName, rec.AcceptanceCriteria, maxWakeTaskTextLen), precheckSwarmID, taskName, precheckSwarmID, taskName)
 		if poppedEnt.hasScriptum {
 			actionHint += fmt.Sprintf(" Use `nex_workspace(action=\"scriptum_read\", swarm_id=%q, task_name=%q)` to replay the submitted patch before review. The checkout still contains the base file.", precheckSwarmID, taskName)
 		}
-		if slices.Contains(rec.RequiredWitnesses, dn) {
-			actionHint += reviewGuide(wm, rec).Prompt()
+		if slices.Contains(rec.RequiredWitnesses, dn) && revDec.Allowed {
+			actionHint += revDec.Advice.Prompt()
 		}
 		actionHint += ls.formatSplitCalibrationForWitnessLocked(rec, dn)
 		actionHint += buildLocalWitnessReviewSuffixLocked(ls, rec)

@@ -261,6 +261,9 @@ func validateReplacementWitnessLocked(ls *liveSwarm, rec *TaskRecord, taskName, 
 	case 4:
 		return fmt.Errorf("strict cross-family violation: replacement witness @%s (%s) matches assignee @%s family (%s)", cand.Name, candFam, assigneeMem.Name, assigneeFam)
 	}
+	if err := checkEligibility(ls.reviewEligibilityLocked(cand, rec), RoleVerifier); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -314,7 +317,7 @@ func (m *Manager) prepareSwapStalledWitness(ls *liveSwarm, signActor, rawTaskNam
 	if pre.ErrCode != 0 {
 		return nil, healerSwapPreErr(pre.ErrCode, ls, rawTaskName, taskName, stalledWitness, rec, stalledFor)
 	}
-	if err := cmp.Or(m.checkObligationLocked(ls, assigneeMem, rec), guideTaskClaimError(assigneeMem, rec)); err != nil {
+	if err := cmp.Or(m.checkObligationLocked(ls, assigneeMem, rec), checkEligibility(ls.eligibilityForTaskLocked(assigneeMem, rec), RoleWorker)); err != nil {
 		return nil, err
 	}
 	oldFam, assigneeFam, otherFams := memberEffectiveFamily(ls.aggregate.Member(stalledWitness)), memberEffectiveFamily(assigneeMem), healerOtherFamsLocked(ls, rec.RequiredWitnesses, stalledWitness)
@@ -332,7 +335,7 @@ func (m *Manager) prepareSwapStalledWitness(ls *liveSwarm, signActor, rawTaskNam
 	} else {
 		var mems []*MemberRecord
 		for _, mem := range ls.aggregate.Members() {
-			if mem != nil && mem.Role == RoleVerifier && mem.State != MemberStateKilled {
+			if mem != nil && mem.Role == RoleVerifier && mem.State != MemberStateKilled && ls.reviewEligibilityLocked(mem, rec).Allowed {
 				mems = append(mems, mem)
 			}
 		}
@@ -497,9 +500,10 @@ func swapWitnessTransition(p *healerSwapPlan, stage lifecycle.WitnessSwapStage, 
 
 func (m *Manager) poolVerifierRotationMemberLocked(pv poolVerifierInfo, taskName, swarmID string) (*MemberRecord, bool) {
 	pm := &MemberRecord{
-		Name: pv.Name, Role: RoleVerifier, PublicID: pv.PublicID, ConversationID: pv.ConvID,
+		Name: pv.Name, Role: RoleVerifier, Agent: "nexum-verifier", PublicID: pv.PublicID, ConversationID: pv.ConvID,
 		ModelRequested: pv.ModelRequested, ModelEnum: pv.ModelEnum, ModelLabel: pv.ModelLabel, ModelFamily: pv.ModelFamily,
-		State: MemberStateWaiting,
+		ProviderFamily: pv.ModelFamily, CostTier: pv.CostTier, Transport: nonEmpty(pv.Transport, TransportLocal),
+		ComlinkPeer: pv.ComlinkPeer, Inherited: true, State: MemberStateWaiting,
 	}
 	if m != nil && m.bucketCtrl != nil {
 		pm.BucketID = m.bucketCtrl.BucketForModel(nonEmpty(pv.ModelEnum, pv.ModelRequested), pv.ModelLabel)
@@ -512,16 +516,22 @@ func (m *Manager) poolVerifierRotationMemberLocked(pv poolVerifierInfo, taskName
 }
 
 func (m *Manager) selectPoolReplacementForSwapLocked(ls *liveSwarm, poolSwarmID string, rec *TaskRecord, taskName, stalledWitness string, assigneeMem *MemberRecord, oldFam, assigneeFam string, otherFams map[string]bool) *poolVerifierInfo {
+	swarmID := ls.aggregate.SwarmID()
 	var eligible []poolVerifierInfo
 	for _, pv := range ls.treeTracker.ListPoolVerifiers(poolSwarmID) {
-		if strings.TrimSpace(pv.ForkRootConvID) == "" && strings.TrimSpace(pv.ForkSourceConvID) == "" {
-			eligible = append(eligible, pv)
+		if strings.TrimSpace(pv.ForkRootConvID) != "" || strings.TrimSpace(pv.ForkSourceConvID) != "" {
+			continue
 		}
+		pm, _ := m.poolVerifierRotationMemberLocked(pv, rec.Name, swarmID)
+		if !ls.reviewEligibilityLocked(pm, rec).Allowed {
+			continue
+		}
+		eligible = append(eligible, pv)
 	}
 	if len(eligible) == 0 {
 		return nil
 	}
-	lex, swarmID := memberLexRanks(eligible, func(pv poolVerifierInfo) string { return pv.Name }), ls.aggregate.SwarmID()
+	lex := memberLexRanks(eligible, func(pv poolVerifierInfo) string { return pv.Name })
 	f5Cands := make([]taskflow.F5HealerWitCandIn, len(eligible))
 	for i, pv := range eligible {
 		pm, rot := m.poolVerifierRotationMemberLocked(pv, rec.Name, swarmID)
@@ -535,10 +545,17 @@ func (m *Manager) selectPoolReplacementForSwapLocked(ls *liveSwarm, poolSwarmID 
 }
 
 func (m *Manager) enrollPoolReplacementForSwapLocked(ls *liveSwarm, pv poolVerifierInfo, taskName string, now time.Time) (*MemberRecord, error) {
+	rec := ls.aggregate.Task(taskName)
 	if existing := ls.aggregate.Member(pv.Name); existing != nil && existing.State != MemberStateKilled {
+		if err := checkEligibility(ls.reviewEligibilityLocked(existing, rec), RoleVerifier); err != nil {
+			return nil, err
+		}
 		return existing, nil
 	}
 	pm, rot := m.poolVerifierRotationMemberLocked(pv, taskName, ls.aggregate.SwarmID())
+	if err := checkEligibility(ls.reviewEligibilityLocked(pm, rec), RoleVerifier); err != nil {
+		return nil, err
+	}
 	enrolled, err := ls.aggregate.EnrollInheritedVerifier(&MemberRecord{
 		Name: pv.Name, Role: RoleVerifier, Agent: "nexum-verifier", ConversationID: pv.ConvID,
 		ForkSourceConvID: pv.ForkSourceConvID, ForkRootConvID: pv.ForkRootConvID, PublicID: pv.PublicID,
@@ -731,6 +748,7 @@ func (m *Manager) SwapStalledWitness(ctx context.Context, req SwapStalledWitness
 	}
 	reason := nonEmpty(req.Reason, fmt.Sprintf("swapped stalled witness @%s (>%s)", stalledWitness, defaultHealerMinWitnessStall))
 
+	m.refreshChildEligibilitySnapshot(ls)
 	ls.mu.RLock()
 	preRec := ls.aggregate.Task(taskName)
 	useInPlace := preRec != nil && preRec.ReviewSlotState != nil
@@ -838,18 +856,35 @@ func (m *Manager) commitSwapStalledWitnessLocked(ls *liveSwarm, p *healerSwapPla
 			continue
 		}
 		if wm.Transport == TransportComlink {
-			cascadedRemote = m.maybeCascadeRemoteVerifierForDispatchLocked(ls, wm, taskName) || cascadedRemote
+			prevWM := cloneMember(wm)
+			if m.maybeCascadeRemoteVerifierForDispatchLocked(ls, wm, taskName) {
+				cascadedRemote = true
+				wm = cmp.Or(ls.aggregate.Member(wn), wm)
+				if !ls.reviewEligibilityLocked(wm, rec).Allowed {
+					wm = restoreMemberModelLocked(ls, prevWM, p.now)
+				}
+			}
+			if wm == nil || !ls.reviewEligibilityLocked(wm, rec).Allowed {
+				continue
+			}
 			remoteReviews = append(remoteReviews, cloneMember(wm))
 			continue
 		}
 		if wm.Transport == TransportExec || activeconv.IsSyntheticConvID(wm.ConversationID) {
 			continue
 		}
+		prevWM := cloneMember(wm)
 		if m.maybeCascadeLocalVerifierForDispatchLocked(ls, wm, taskName) {
 			cascadedRemote = true
 			if updated := ls.aggregate.Member(wn); updated != nil {
 				wm = updated
 			}
+			if !ls.reviewEligibilityLocked(wm, rec).Allowed {
+				wm = restoreMemberModelLocked(ls, prevWM, p.now)
+			}
+		}
+		if wm == nil || !ls.reviewEligibilityLocked(wm, rec).Allowed {
+			continue
 		}
 		if wk, ok := newCommitmentWake(p.swarmID, wn, wm, entry.Seq,
 			fmt.Sprintf("witness swap on task %q (gen %d; replaced stalled @%s)", taskName, p.nextGen, stalledWitness),
