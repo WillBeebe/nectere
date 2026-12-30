@@ -1007,18 +1007,21 @@ func (ls *liveSwarm) hasOpenAccordsLocked() bool {
 
 func (m *Manager) resolveAutoReclaimTargetLocked(ls *liveSwarm, rec *TaskRecord, target, fallback string, explicitReassign, autoSettled bool) (string, []string, bool, error) {
 	chosen := nonEmpty(target, fallback)
-	chosenEligible := ls.isMemberEligibleForTaskLocked(chosen, rec)
-	unavail := m.reworkAssigneeUnavailableLocked(ls, rec, chosen) || !chosenEligible
+	am, exists := ls.aggregate.LookupMember(chosen)
+	live := exists && am.State != MemberStateKilled
+	chosenEligible := live && ls.isMemberEligibleForTaskLocked(chosen, rec)
+	unavail := live && (m.reworkAssigneeUnavailableLocked(ls, rec, chosen) || !chosenEligible)
 	var idle *MemberRecord
 	if unavail && (autoSettled || !explicitReassign) {
 		idle = m.findIdleReworkWorkerLocked(ls, rec, chosen)
 		if idle != nil {
 			chosen = idle.Name
-			chosenEligible = true
+			am, exists = ls.aggregate.LookupMember(chosen)
+			live = exists && am.State != MemberStateKilled
+			chosenEligible = live
 		}
 	}
-	am, exists := ls.aggregate.LookupMember(chosen)
-	if exists && am.State != MemberStateKilled && !chosenEligible && explicitReassign && !autoSettled {
+	if live && !chosenEligible && explicitReassign && !autoSettled {
 		return "", nil, false, fmt.Errorf("auto_reclaim assignee @%s ineligible: %w", chosen, checkEligibility(ls.eligibilityForTaskLocked(am, rec), RoleWorker))
 	}
 	hasID := false

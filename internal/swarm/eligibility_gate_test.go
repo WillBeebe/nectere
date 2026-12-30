@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -2180,4 +2181,27 @@ func TestEligibilityMultiHopMissingGrandparentAndLoopExhaustion(t *testing.T) {
 			t.Fatalf("expected loop-bound exhaustion to set ScopeUnavailable=true and clear allLocalHops*, got %+v", ps)
 		}
 	})
+}
+
+func TestTryRLockWithBriefRetry_TransientAndHeld(t *testing.T) {
+	var mu sync.RWMutex
+	mu.Lock()
+	done := make(chan struct{})
+	go func() {
+		time.Sleep(500 * time.Microsecond)
+		mu.Unlock()
+		close(done)
+	}()
+	if !tryRLockWithBriefRetry(&mu) {
+		t.Fatal("expected tryRLockWithBriefRetry to acquire after brief concurrent write lock")
+	}
+	mu.RUnlock()
+	<-done
+
+	mu.Lock()
+	defer mu.Unlock()
+	if tryRLockWithBriefRetry(&mu) {
+		mu.RUnlock()
+		t.Fatal("expected tryRLockWithBriefRetry to fail closed without deadlock when write lock stays held")
+	}
 }

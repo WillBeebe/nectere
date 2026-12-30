@@ -17,6 +17,7 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/modelguide/policy"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/commitment"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/reviewpolicy"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/state"
 	statebackend "github.com/WillBeebe/nectere/v2/internal/swarm/state/backend"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -243,6 +244,10 @@ func (m *Manager) recoverReviewLocked(ls *liveSwarm, stores *statebackend.NexumS
 		if !cp.Record.ModelGuide.Allowed || !reviewGuideMatchesActive(cp.Record.ModelGuide) {
 			return ls.retainReviewLocked(op, token, errors.New("review recovery recorded model guide is denied or stale"))
 		}
+		if cp.Commit.Attestation != nil && strings.TrimSpace(cp.Commit.Attestation.ModelID) != "" &&
+			!attestedReviewerModelMatchesGuide(modelguide.Active(), cp.Commit.Attestation.ModelID, cp.Record.ModelGuide.Model, reviewerMem, false) {
+			return ls.retainReviewLocked(op, token, errors.New("review recovery attested model mismatches recorded model guide"))
+		}
 	}
 	if !attestationModelAndFamilyEqual(cp.Record.Attestation, cp.Commit.Attestation) {
 		return ls.retainReviewLocked(op, token, errors.New("review recovery record attestation mismatches commit attestation"))
@@ -450,19 +455,28 @@ func memberWithModelOverride(base *MemberRecord, enum, label, requested, provide
 	return &cp
 }
 
+func isEffortToken(s string) bool {
+	switch s {
+	case "low", "medium", "high", "xhigh", "max", "minimal", "highest", "thinking":
+		return true
+	}
+	return false
+}
+
 func splitModelEffort(raw string) (explicit, suffix string) {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {
 		return "", ""
 	}
-	if _, eff := codexmodel.SplitEffort(trimmed); strings.TrimSpace(eff) != "" {
-		explicit = strings.ToLower(strings.TrimSpace(eff))
+	base, eff := codexmodel.SplitEffort(trimmed)
+	if tok := strings.ToLower(strings.TrimSpace(eff)); isEffortToken(tok) {
+		explicit = tok
+		trimmed = base
 	}
 	norm := policy.Normalize(trimmed)
 	if i := strings.LastIndexByte(norm, '-'); i > 0 {
-		switch norm[i+1:] {
-		case "low", "medium", "high", "xhigh", "max", "minimal", "highest", "thinking":
-			suffix = norm[i+1:]
+		if tok := norm[i+1:]; isEffortToken(tok) {
+			suffix = tok
 		}
 	}
 	return explicit, suffix
@@ -849,10 +863,229 @@ func verifyReviewerEligibilityLocked(ls *liveSwarm, mem *MemberRecord, task *Tas
 				u := unattestedEligibilityDecision(dec.EffectiveScope, dec.PolicySHA, dec.Advice, "attested reviewer model does not match enrolled member model")
 				return u, checkEligibility(u, RoleVerifier)
 			}
+			if mem.Transport != TransportExec {
+				cat := modelguide.Active()
+				if modelguide.Err() != nil || cat == nil {
+					u := unattestedEligibilityDecision(dec.EffectiveScope, dec.PolicySHA, dec.Advice, "modelguide catalog unavailable")
+					return u, checkEligibility(u, RoleVerifier)
+				}
+				enrolledModel := strings.TrimSpace(dec.Advice.Model)
+				if enrolledModel == "" {
+					enrolledModel = cat.Match(mem.ModelEnum, mem.ModelLabel, mem.ModelRequested)
+				}
+				if enrolledModel != "" && (enrolledModel != "default" || strings.TrimSpace(mem.ModelEnum) != "") {
+					if !attestedReviewerModelMatchesGuide(cat, attID, enrolledModel, mem, false) {
+						u := unattestedEligibilityDecision(dec.EffectiveScope, dec.PolicySHA, dec.Advice, "attested reviewer model does not match enrolled member model")
+						return u, checkEligibility(u, RoleVerifier)
+					}
+					// Keep dec so opaque/coarser-checkpoint attestations matching
+					// mem.ModelEnum do not downgrade the recorded guide to "default"
+					// or a coarser checkpoint ID.
+					return dec, nil
+				}
+			}
 			return attDec, nil
 		}
 	}
 	return dec, nil
+}
+
+// tryHandleStaleRemoteQuotaDissentLocked records a late remote verifier 429
+// notification as a non-voting quota event only when prior coordinator-recorded
+// cascade state proves the attested model belongs to a bucket the live eligible
+// remote verifier actually cascaded away from. Callers must hold ls.mu.Lock().
+func (m *Manager) tryHandleStaleRemoteQuotaDissentLocked(ls *liveSwarm, callerMem *MemberRecord, rec *TaskRecord, caller, taskName string, req WitnessReviewRequest, revEligErr error) bool {
+	if m == nil || m.bucketCtrl == nil || ls == nil || !ls.aggregate.Hydrated() || callerMem == nil || rec == nil {
+		return false
+	}
+	if callerMem.State == MemberStateKilled || callerMem.Role != RoleVerifier || !isRemoteComlinkMember(callerMem) {
+		return false
+	}
+	if !req.Dissent || !reviewpolicy.IsQuotaExhaustedReview(req.Assessment) || req.Attestation == nil {
+		return false
+	}
+	attID := strings.TrimSpace(req.Attestation.ModelID)
+	if attID == "" || strings.EqualFold(attID, strings.TrimSpace(callerMem.ModelEnum)) {
+		return false
+	}
+	var eErr *eligibilityError
+	if !errors.As(revEligErr, &eErr) || eErr.Decision.Code != modelguide.OutcomeHoldUnattested || isProtectedScope(eErr.Decision.EffectiveScope) {
+		return false
+	}
+	if !ls.reviewEligibilityLocked(callerMem, rec).Allowed {
+		return false
+	}
+	if callerMem.HorizontalSwitches <= 0 || callerMem.LastModelSwitchAt.IsZero() {
+		return false
+	}
+	attBid := strings.TrimSpace(m.bucketCtrl.BucketForModel(attID, attID))
+	curBid := strings.TrimSpace(m.memberBucketID(callerMem))
+	lowAttBid := strings.ToLower(attBid)
+	if attBid == "" || curBid == "" || strings.EqualFold(attBid, curBid) ||
+		strings.HasPrefix(lowAttBid, "unmapped:") || strings.HasPrefix(lowAttBid, "cluster:") {
+		return false
+	}
+	attFam := strings.TrimSpace(req.Attestation.ProviderFamily)
+	if attFam != "" {
+		if inferred := strings.TrimSpace(inferModelFamily("", attID, "")); inferred != "" && inferred != "other" && !strings.EqualFold(attFam, inferred) {
+			return false
+		}
+	}
+	entries, err := ls.ensureStateStoreLocked().QueryBoard(BoardPageQuery{Kind: BoardKindSystem, Action: "model_cascaded", Author: RoleCoordinator})
+	if err != nil {
+		return false
+	}
+	memFam := nonEmpty(strings.TrimSpace(callerMem.ModelFamily), strings.TrimSpace(callerMem.ProviderFamily))
+	matchedCascade := false
+	for _, entry := range entries {
+		if !slices.Contains(entry.Mentions, caller) {
+			continue
+		}
+		fromModel := strings.TrimSpace(entry.Meta["from_model"])
+		if fromModel == "" {
+			continue
+		}
+		if !strings.EqualFold(strings.TrimSpace(m.bucketCtrl.BucketForModel(fromModel, fromModel)), attBid) {
+			continue
+		}
+		if attFam != "" {
+			fromFam := strings.TrimSpace(inferModelFamily(fromModel, fromModel, ""))
+			if fromFam != "" && fromFam != "other" {
+				if !strings.EqualFold(attFam, fromFam) {
+					continue
+				}
+			} else if memFam != "" && !strings.EqualFold(attFam, memFam) {
+				continue
+			}
+		}
+		matchedCascade = true
+		break
+	}
+	if !matchedCascade {
+		return false
+	}
+	m.handleRemoteWitnessQuotaExhaustedLocked(ls, caller, taskName, attID)
+	_, _ = m.appendBoardLocked(ls, BoardEntry{
+		Kind:     BoardKindSystem,
+		Action:   "stale_remote_quota_ignored",
+		Author:   RoleCoordinator,
+		TaskName: taskName,
+		Channel:  "task:" + taskName,
+		Text:     fmt.Sprintf("Recorded non-voting stale quota signal from @%s for prior cascaded bucket %s (%s); no review recorded.", caller, attBid, attID),
+		Meta: map[string]string{
+			"silent":         "true",
+			"member":         caller,
+			"attested_model": attID,
+			"bucket_id":      attBid,
+		},
+	})
+	return true
+}
+
+func hasConflictingEffortTokens(raws ...string) bool {
+	seen := ""
+	for _, raw := range raws {
+		exp, suf := splitModelEffort(raw)
+		for _, tok := range [2]string{exp, suf} {
+			if tok == "" {
+				continue
+			}
+			if seen == "" {
+				seen = tok
+			} else if tok != seen {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// reviewerIdentityEffortConflict checks all concrete effort tokens pairwise
+// across guideModel, attID, and (only when unswitched) rm's enrolled identity,
+// while still rejecting dropped explicit effort from guideModel or rm.ModelEnum.
+func reviewerIdentityEffortConflict(attID, guideModel string, rm *MemberRecord, switchedAfterReview bool) bool {
+	if modelEffortMismatch(guideModel, attID) {
+		return true
+	}
+	if switchedAfterReview || rm == nil {
+		return hasConflictingEffortTokens(guideModel, attID)
+	}
+	rmEnum := strings.TrimSpace(rm.ModelEnum)
+	if rmEnum != "" && attID != rmEnum && modelEffortMismatch(rmEnum, attID) {
+		return true
+	}
+	rmReq := strings.TrimSpace(rm.ModelRequested)
+	if isAutoQueryString(rmReq) {
+		rmReq = ""
+	}
+	return hasConflictingEffortTokens(guideModel, attID, rmEnum, rm.ModelLabel, rmReq)
+}
+
+// attestedReviewerModelMatchesGuide verifies that a reviewer's non-empty
+// attested ModelID agrees with the recorded canonical ModelGuide.Model.
+// Before either success path, it validates all concrete effort tokens pairwise
+// across guideModel, attModelID, and (when unswitched) rm's enrolled identity
+// (post-switch reviews compare only guideModel and attModelID). When
+// cat.Match(attModelID) returns "default" or resolves only via checkpoint
+// fallback to a coarser checkpoint ID (e.g. an opaque host/synthetic ModelEnum
+// whose checkpoint is "alpha" while ModelLabel matched "alpha-high"), it is
+// accepted only when the reviewer has not switched models since the review,
+// attModelID equals rm.ModelEnum, rm's full enrolled identity resolves to
+// guideModel (proving attModelID is not a direct alias of another model because
+// policy.Match stops at the first matching name), and the checkpoint matches
+// guideModel/ModelLabel. Known mismatched IDs, mismatched/missing opaque enums,
+// effort conflicts, and post-switch unmatched or coarser checkpoint IDs fail
+// closed.
+func attestedReviewerModelMatchesGuide(cat *modelguide.Catalog, attModelID, guideModel string, rm *MemberRecord, switchedAfterReview bool) bool {
+	if cat == nil {
+		return false
+	}
+	attID := strings.TrimSpace(attModelID)
+	model := strings.TrimSpace(guideModel)
+	if attID == "" || model == "" {
+		return false
+	}
+	if reviewerIdentityEffortConflict(attID, model, rm, switchedAfterReview) {
+		return false
+	}
+	attMatched := cat.Match(attID)
+	if attMatched != "default" && attMatched == model {
+		return true
+	}
+	if switchedAfterReview || rm == nil {
+		return false
+	}
+	rmEnum := strings.TrimSpace(rm.ModelEnum)
+	if rmEnum == "" || attID != rmEnum {
+		return false
+	}
+	if cat.Match(rm.ModelEnum, rm.ModelLabel, rm.ModelRequested) != model {
+		return false
+	}
+	cpAtt := strings.TrimSpace(inferCheckpointForMatch(attID))
+	if cpAtt != "" && cpAtt != "other" {
+		cpModel := strings.TrimSpace(inferCheckpointForMatch(model))
+		cpLabel := ""
+		if label := strings.TrimSpace(rm.ModelLabel); label != "" {
+			cpLabel = strings.TrimSpace(inferCheckpointForMatch(label))
+		}
+		if cpModel != "" && cpModel != "other" && cpModel != cpAtt {
+			return false
+		}
+		if cpLabel != "" && cpLabel != "other" && cpLabel != cpAtt {
+			return false
+		}
+		if attMatched != "default" && (cpModel == "" || cpModel == "other") && (cpLabel == "" || cpLabel == "other") {
+			normAtt, normModel := policy.Normalize(cpAtt), policy.Normalize(model)
+			if normAtt == "" || (normModel != normAtt && !strings.HasPrefix(normModel, normAtt+"-")) {
+				return false
+			}
+		}
+	}
+	if attMatched != "default" && (cpAtt == "" || cpAtt == "other" || cat.Match(cpAtt) != attMatched) {
+		return false
+	}
+	return true
 }
 
 func verifyTaskAcceptanceEligibilityLocked(ls *liveSwarm, rec *TaskRecord, recordedPolicySHA string) error {
@@ -910,18 +1143,17 @@ func verifyTaskAcceptanceEligibilityLocked(ls *liveSwarm, rec *TaskRecord, recor
 		if rvWitID != "" && (rmPub == "" || rvWitID != rmPub) {
 			return fmt.Errorf("cannot accept task %q: reviewer @%s identity mismatch", rec.Name, rv.Witness)
 		}
+		switchedAfterReview := !rv.Timestamp.IsZero() && rm.LastModelSwitchAt.After(rv.Timestamp)
 		if rm.Transport != TransportExec && hasRecordedModelGuide(rv.ModelGuide) {
 			if !rv.ModelGuide.Allowed || !reviewGuideMatchesActive(rv.ModelGuide) {
 				return fmt.Errorf("cannot accept task %q: reviewer @%s model guide is denied or stale", rec.Name, rv.Witness)
 			}
 			if rv.Attestation != nil && strings.TrimSpace(rv.Attestation.ModelID) != "" {
-				model := strings.TrimSpace(rv.ModelGuide.Model)
-				if cat := modelguide.Active(); cat != nil && (model == "" || cat.Match(rv.Attestation.ModelID) != model) {
+				if !attestedReviewerModelMatchesGuide(modelguide.Active(), rv.Attestation.ModelID, rv.ModelGuide.Model, rm, switchedAfterReview) {
 					return fmt.Errorf("cannot accept task %q: reviewer @%s attested model mismatches recorded model guide", rec.Name, rv.Witness)
 				}
 			}
 		}
-		switchedAfterReview := !rv.Timestamp.IsZero() && rm.LastModelSwitchAt.After(rv.Timestamp)
 		evalRev := rm
 		if switchedAfterReview {
 			if rv.Attestation != nil && strings.TrimSpace(rv.Attestation.ModelID) != "" {

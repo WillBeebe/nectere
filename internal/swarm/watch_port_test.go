@@ -166,17 +166,17 @@ func TestWatchSwarms_RedactedActiveIDsAndVerifiedLineageOnly(t *testing.T) {
 
 func TestWatchObligations_RedactionTagsRemoteLeasesAccordBridge(t *testing.T) {
 	h := newFastHarness(t)
-	f := h.initSwarm("coord-ob", "Secret Swarm Title", "Secret Goal Purpose")
-	w1 := f.spawn("worker-secret-tag", RoleWorker, "pro", func(r *SpawnMemberRequest) {
-		r.Brief = "secret brief"
+	f := h.initSwarm("coord-ob", "Canary Swarm Title", "Canary Goal Purpose")
+	w1 := f.spawn("worker-canary-tag", RoleWorker, "pro", func(r *SpawnMemberRequest) {
+		r.Brief = "canary brief"
 		r.CapabilityTags = []string{"go"}
 	})
-	v1 := f.spawn("ver-secret-local", RoleVerifier, "opus-high", func(r *SpawnMemberRequest) {
-		r.Brief = "secret verifier"
+	v1 := f.spawn("ver-canary-local", RoleVerifier, "opus-high", func(r *SpawnMemberRequest) {
+		r.Brief = "canary verifier"
 		r.StartParked = true
 	})
-	vRemote := f.spawn("ver-secret-remote", RoleVerifier, "pro", func(r *SpawnMemberRequest) {
-		r.Brief = "secret remote"
+	vRemote := f.spawn("ver-canary-remote", RoleVerifier, "pro", func(r *SpawnMemberRequest) {
+		r.Brief = "canary remote"
 		r.StartParked = true
 		r.Transport = TransportComlink
 		r.ComlinkPeer = "peer-alpha"
@@ -184,27 +184,27 @@ func TestWatchObligations_RedactionTagsRemoteLeasesAccordBridge(t *testing.T) {
 	})
 
 	// Task with reported review awaiting v1 + task with unmatched capability tag + active remote lease.
-	f.task("task_secret_review", "secret review prompt", func(r *CreateTaskRequest) {
+	f.task("task_canary_review", "canary review prompt", func(r *CreateTaskRequest) {
 		r.Witnesses = []string{v1.Name}
-		r.OwnedPaths = []string{"secret/path/file.go"}
+		r.OwnedPaths = []string{"canary/path/file.go"}
 	})
-	f.claim("task_secret_review", w1.Name)
-	f.report(w1.Name, "task_secret_review", "secret artifact payload text")
+	f.claim("task_canary_review", w1.Name)
+	f.report(w1.Name, "task_canary_review", "canary artifact payload text")
 
 	// Unclaimed ready task whose required capability tag does not match any worker.
-	f.task("task_secret_unmatchable", "secret gpu task", func(r *CreateTaskRequest) {
+	f.task("task_canary_unmatchable", "canary accelerator task", func(r *CreateTaskRequest) {
 		r.Witnesses = []string{v1.Name}
-		r.CapabilityTags = []string{"cuda-tensor-only"}
+		r.CapabilityTags = []string{"fpga-matrix-only"}
 	})
 
 	// Active remote Comlink worker lease.
-	wRemote := f.spawn("worker-remote-secret", RoleWorker, "pro", func(r *SpawnMemberRequest) {
+	wRemote := f.spawn("worker-remote-canary", RoleWorker, "pro", func(r *SpawnMemberRequest) {
 		r.Brief = "remote worker"
 		r.Transport = TransportComlink
 		r.ComlinkPeer = "peer-alpha"
 		r.HostKind = TransportComlink
 	})
-	f.task("task_remote_lease", "secret remote task", func(r *CreateTaskRequest) {
+	f.task("task_remote_lease", "canary remote task", func(r *CreateTaskRequest) {
 		r.Witnesses = []string{v1.Name}
 	})
 	f.claim("task_remote_lease", wRemote.Name)
@@ -223,7 +223,7 @@ func TestWatchObligations_RedactionTagsRemoteLeasesAccordBridge(t *testing.T) {
 		Configured: true,
 		State:      "reconnecting",
 		Attempt:    3,
-		LastError:  "secret-raw-tls-error-internal-url",
+		LastError:  "canary-raw-tls-error-internal-url",
 	}
 	obSnap, err := h.mgr.WatchObligations(h.ctx, f.id, bridge)
 	noErr(t, err, "WatchObligations")
@@ -233,10 +233,10 @@ func TestWatchObligations_RedactionTagsRemoteLeasesAccordBridge(t *testing.T) {
 	body := string(raw)
 
 	for _, forbidden := range []string{
-		"task_secret_review", "task_secret_unmatchable", "task_remote_lease",
-		"worker-secret-tag", "ver-secret-local", "ver-secret-remote", "worker-remote-secret",
-		"secret review prompt", "secret artifact payload text", "secret/path/file.go",
-		"secret-raw-tls-error-internal-url", "cuda-tensor-only",
+		"task_canary_review", "task_canary_unmatchable", "task_remote_lease",
+		"worker-canary-tag", "ver-canary-local", "ver-canary-remote", "worker-remote-canary",
+		"canary review prompt", "canary artifact payload text", "canary/path/file.go",
+		"canary-raw-tls-error-internal-url", "fpga-matrix-only",
 	} {
 		if strings.Contains(body, forbidden) {
 			t.Fatalf("WatchObligations leaked forbidden string %q in %s", forbidden, body)

@@ -372,6 +372,9 @@ func (m *Manager) recoverClaimLocked(ls *liveSwarm, op *journaledClaim) error {
 		}
 		return op.unknown(errors.New("claim recovery eligibility decision policy_sha256 mismatch"))
 	}
+	if member.Transport != TransportExec && hasRecordedModelGuide(cp.ModelGuide) && !reviewGuideMatchesActive(cp.ModelGuide) {
+		return op.unknown(errors.New("claim recovery checkpoint model guide is denied or stale"))
+	}
 	recAdvice := eligibilityDecisionToAdvice(recDec, recDec.Advice.Work, recDec.Advice.Model)
 	if (cp.ModelGuide.Model != "" && recAdvice.Model != "" && cp.ModelGuide.Model != recAdvice.Model) ||
 		(cp.ModelGuide.Digest != "" && recAdvice.Digest != "" && cp.ModelGuide.Digest != recAdvice.Digest) {

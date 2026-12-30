@@ -18,6 +18,7 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/swarm/commitment"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/modelprofile"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/resources"
 	swarmruntime "github.com/WillBeebe/nectere/v2/internal/swarm/runtime"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/state"
@@ -2451,5 +2452,517 @@ func TestEligibilityReview_PopulatedModelGuideWithoutModel(t *testing.T) {
 			wantEq(t, op.Phase, state.OperationUnknown, "modelless denied guide replay must stay OperationUnknown")
 			wantEq(t, len(gotTask.Reviews), 0, "modelless denied guide replay must not project review")
 		})
+	}
+}
+
+func TestEligibilityReview_OpaqueEnumAttestation(t *testing.T) {
+	cat, err := modelguide.BuiltinCatalog()
+	noErr(t, err, "BuiltinCatalog")
+	prevGuide := modelguide.Active()
+	modelguide.SetActive(cat)
+	t.Cleanup(func() { modelguide.SetActive(prevGuide) })
+
+	const (
+		opaqueEnum  = "MODEL_SYNTH_OPAQUE_PRO_NEXT"
+		opaqueLabel = "Gemini Pro Next"
+		knownAlt    = "flash-lite"
+	)
+	wantEq(t, cat.Match(opaqueEnum), "default", "opaque enum must not match a named catalog entry directly")
+	guideModel := cat.Match(opaqueEnum, opaqueLabel, "pro-next")
+	if guideModel == "default" || guideModel == "" {
+		// Pick a guaranteed non-default catalog entry label if builtin names differ.
+		for _, id := range cat.IDs() {
+			if id != "default" && id != knownAlt {
+				guideModel = id
+				break
+			}
+		}
+	}
+	wantTrue(t, guideModel != "default" && guideModel != "", "expected non-default guide model, got %q", guideModel)
+	wantTrue(t, cat.Match(knownAlt) != guideModel, "alternate model must differ from %q", guideModel)
+
+	if exp, suf := splitModelEffort("openai:gpt-5.4"); exp != "" || suf != "" {
+		t.Fatalf("provider-prefixed model ID must not be parsed as effort: exp=%q suf=%q", exp, suf)
+	}
+	if exp, _ := splitModelEffort("openai:gpt-5.4:high"); exp != "high" {
+		t.Fatalf("expected explicit effort high on provider-prefixed ID, got %q", exp)
+	}
+	if exp, suf := splitModelEffort("gemini-2-5-pro-high:low"); exp != "low" || suf != "high" {
+		t.Fatalf("expected (low, high) on gemini-2-5-pro-high:low, got (%q, %q)", exp, suf)
+	}
+
+	const (
+		plainModel     = "gemini-2-5-pro"
+		opaqueNoEffort = "MODEL_SYNTH_OPAQUE_NO_EFFORT"
+	)
+	wantEq(t, cat.Match(plainModel), plainModel, "plainModel must resolve to itself")
+	if exp, suf := splitModelEffort(plainModel); exp != "" || suf != "" {
+		t.Fatalf("plainModel %q must be effort-free, got exp=%q suf=%q", plainModel, exp, suf)
+	}
+	wantEq(t, cat.Match(opaqueNoEffort), "default", "opaqueNoEffort must not match catalog directly")
+
+	baseRM := &MemberRecord{
+		Name:           "v1",
+		Role:           RoleVerifier,
+		ModelEnum:      opaqueEnum,
+		ModelLabel:     guideModel,
+		ModelRequested: guideModel,
+		ModelFamily:    "google",
+	}
+	cases := []struct {
+		name     string
+		attID    string
+		guide    string
+		rm       *MemberRecord
+		switched bool
+		want     bool
+	}{
+		{"opaque_matching_unswitched", opaqueEnum, guideModel, baseRM, false, true},
+		{"opaque_mismatched_enum", "MODEL_SYNTH_OTHER_99", guideModel, baseRM, false, false},
+		{"opaque_empty_member_enum", opaqueEnum, guideModel, &MemberRecord{ModelLabel: guideModel}, false, false},
+		{"known_mismatched_model", knownAlt, guideModel, baseRM, false, false},
+		{"known_matching_model", guideModel, guideModel, baseRM, false, true},
+		{"opaque_switched_after_review", opaqueEnum, guideModel, baseRM, true, false},
+		{"known_mismatched_after_switch", knownAlt, guideModel, baseRM, true, false},
+		{"known_matching_after_switch", guideModel, guideModel, baseRM, true, true},
+		{"opaque_effort_mismatch_vs_label", "MODEL_SYNTH_OPAQUE_LOW", guideModel, &MemberRecord{
+			ModelEnum: "MODEL_SYNTH_OPAQUE_LOW", ModelLabel: guideModel + " (High)", ModelRequested: guideModel,
+		}, false, false},
+		{"opaque_effort_mismatch_vs_req", "MODEL_SYNTH_OPAQUE_LOW", guideModel, &MemberRecord{
+			ModelEnum: "MODEL_SYNTH_OPAQUE_LOW", ModelLabel: guideModel, ModelRequested: guideModel + ":high",
+		}, false, false},
+		{"known_effort_mismatch_vs_enum", guideModel + ":low", guideModel, &MemberRecord{
+			ModelEnum: guideModel + ":high", ModelLabel: guideModel,
+		}, false, false},
+		{"opaque_default_guide_mismatch", "MODEL_SYNTH_SPOOF", "default", &MemberRecord{
+			ModelEnum: "MODEL_SYNTH_REAL",
+		}, false, false},
+		{"opaque_default_guide_match", "MODEL_SYNTH_REAL", "default", &MemberRecord{
+			ModelEnum: "MODEL_SYNTH_REAL",
+		}, false, true},
+		{"opaque_default_guide_label_req_conflict", "MODEL_SYNTH_REAL", "default", &MemberRecord{
+			ModelEnum: "MODEL_SYNTH_REAL", ModelLabel: "Custom (High)", ModelRequested: "custom:low",
+		}, false, false},
+		{"known_plain_label_req_effort_conflict", plainModel, plainModel, &MemberRecord{
+			ModelEnum: plainModel, ModelLabel: plainModel + " (High)", ModelRequested: plainModel + ":low",
+		}, false, false},
+		{"known_guide_label_req_effort_conflict", guideModel, guideModel, &MemberRecord{
+			ModelEnum: guideModel, ModelLabel: guideModel + " (High)", ModelRequested: guideModel + ":low",
+		}, false, false},
+		{"known_plain_label_req_effort_conflict_after_switch", plainModel, plainModel, &MemberRecord{
+			ModelEnum: plainModel, ModelLabel: plainModel + " (High)", ModelRequested: plainModel + ":low",
+		}, true, true},
+		{"known_plain_att_vs_label_effort_conflict", plainModel + ":low", plainModel, &MemberRecord{
+			ModelEnum: plainModel, ModelLabel: plainModel + " (High)",
+		}, false, false},
+		{"known_plain_att_vs_req_effort_conflict", plainModel + ":low", plainModel, &MemberRecord{
+			ModelEnum: plainModel, ModelRequested: plainModel + ":high",
+		}, false, false},
+		{"known_plain_dropped_enum_effort", plainModel, plainModel, &MemberRecord{
+			ModelEnum: plainModel + ":high", ModelLabel: plainModel + " (High)",
+		}, false, false},
+		{"known_plain_matching_effort", plainModel + ":high", plainModel, &MemberRecord{
+			ModelEnum: plainModel + ":high", ModelLabel: plainModel + " (High)", ModelRequested: plainModel + ":high",
+		}, false, true},
+		{"known_plain_self_conflicting_after_switch", plainModel + "-high:low", plainModel, nil, true, false},
+		{"opaque_effort_free_label_req_conflict", opaqueNoEffort, plainModel, &MemberRecord{
+			ModelEnum: opaqueNoEffort, ModelLabel: plainModel + " (High)", ModelRequested: plainModel + ":low",
+		}, false, false},
+		{"opaque_effort_free_label_only_positive", opaqueNoEffort, plainModel, &MemberRecord{
+			ModelEnum: opaqueNoEffort, ModelLabel: plainModel + " (High)", ModelRequested: plainModel,
+		}, false, true},
+		{"opaque_effort_free_matching_effort", opaqueNoEffort, plainModel, &MemberRecord{
+			ModelEnum: opaqueNoEffort, ModelLabel: plainModel + " (High)", ModelRequested: plainModel + ":high",
+		}, false, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := attestedReviewerModelMatchesGuide(cat, tc.attID, tc.guide, tc.rm, tc.switched)
+			if got != tc.want {
+				t.Fatalf("attestedReviewerModelMatchesGuide(%q, %q, switched=%v) = %v, want %v", tc.attID, tc.guide, tc.switched, got, tc.want)
+			}
+		})
+	}
+
+	// End-to-end acceptance gate: opaque ModelEnum accepted unswitched, rejected when spoofed or switched after review.
+	t0 := time.Date(2026, 12, 30, 2, 0, 0, 0, time.UTC)
+	h := newEligReviewHarness(t, withClock(t0))
+	h.ls.setModels(append(eligReviewTestModels(), mkInfo(guideModel, opaqueEnum, 100)))
+	f := h.initSwarm("conv-opaque-coord", "Opaque Enum", "Verify opaque reviewer enum acceptance", func(r *InitSwarmRequest) {
+		r.AutoDispatch = boolPtr(false)
+		r.AutoSettle = false
+	})
+	w := f.spawn("w1", RoleWorker, "gpt-6-1-terra", parked)
+	v := f.spawn("v1", RoleVerifier, "gemini-2-5-pro", parked)
+	ls := f.live()
+	setMemberModelFixture(ls, v.Name, opaqueEnum, guideModel, guideModel, "google")
+	f.task("t_opaque", "Implement helper", func(r *CreateTaskRequest) {
+		r.Witnesses = []string{v.Name}
+	})
+	f.claim("t_opaque", w.Name, func(r *ClaimTaskRequest) { r.Witness = v.Name })
+	f.report(w.Name, "t_opaque", "done")
+	f.review(v.Name, "t_opaque", false, "verified")
+
+	// Spoofed unknown attestation fails acceptance.
+	var origAtt *nex.ExecutionAttestation
+	var origSwitch time.Time
+	ls.mu.Lock()
+	origAtt = ls.aggregate.Task("t_opaque").Reviews[0].Attestation
+	origSwitch = ls.aggregate.Member(v.Name).LastModelSwitchAt
+	mutateTaskForTest(ls, "t_opaque", func(tr *TaskRecord) {
+		cp := *origAtt
+		cp.ModelID = "MODEL_SYNTH_SPOOFED"
+		tr.Reviews[0].Attestation = &cp
+	})
+	spoofErr := verifyTaskAcceptanceEligibilityLocked(ls, ls.aggregate.Task("t_opaque"), modelguide.EligibilityPolicySHA())
+	mutateTaskForTest(ls, "t_opaque", func(tr *TaskRecord) {
+		tr.Reviews[0].Attestation = origAtt
+	})
+	// Switching the reviewer after the review rejects the now-unverifiable opaque enum.
+	editMemberFixtureLocked(ls, v.Name, func(m *MemberRecord) {
+		m.LastModelSwitchAt = t0.Add(time.Minute)
+	})
+	switchErr := verifyTaskAcceptanceEligibilityLocked(ls, ls.aggregate.Task("t_opaque"), modelguide.EligibilityPolicySHA())
+	editMemberFixtureLocked(ls, v.Name, func(m *MemberRecord) {
+		m.LastModelSwitchAt = origSwitch
+	})
+	okErr := verifyTaskAcceptanceEligibilityLocked(ls, ls.aggregate.Task("t_opaque"), modelguide.EligibilityPolicySHA())
+	ls.mu.Unlock()
+	wantTrue(t, spoofErr != nil && strings.Contains(spoofErr.Error(), "mismatches recorded model guide"), "spoofed opaque enum must fail: %v", spoofErr)
+	wantTrue(t, switchErr != nil && strings.Contains(switchErr.Error(), "mismatches recorded model guide"), "post-switch opaque enum must fail: %v", switchErr)
+	noErr(t, okErr, "unswitched opaque enum matching rm.ModelEnum must accept")
+
+	t.Run("coarser_checkpoint_fallback", func(t *testing.T) {
+		prof := syntheticMultiBucketProfile()
+		prof.Models = append(prof.Models, modelprofile.ModelSpec{
+			Code: "MODEL_SYNTH_GPT54_OPAQUE", Alias: "gpt-5-4", Label: "gpt-5-4", Family: "openai", Checkpoint: "gpt-5", Rank: 3, BucketID: synthBucketProNext,
+		})
+		t.Cleanup(modelprofile.SetActiveForTest(prof))
+		wantEq(t, cat.Match("MODEL_SYNTH_GPT54_OPAQUE"), "gpt-5", "single-arg match falls back to coarser checkpoint")
+		wantEq(t, cat.Match("MODEL_SYNTH_GPT54_OPAQUE", "gpt-5-4", ""), "gpt-5-4", "full tuple matches specific guide")
+
+		rm := &MemberRecord{ModelEnum: "MODEL_SYNTH_GPT54_OPAQUE", ModelLabel: "gpt-5-4", ModelRequested: "gpt-5-4"}
+		wantTrue(t, attestedReviewerModelMatchesGuide(cat, "MODEL_SYNTH_GPT54_OPAQUE", "gpt-5-4", rm, false), "unswitched coarser checkpoint enum must match")
+		wantTrue(t, !attestedReviewerModelMatchesGuide(cat, "MODEL_SYNTH_GPT54_OPAQUE", "gpt-5-4", rm, true), "switched coarser checkpoint enum must fail closed")
+		wantTrue(t, !attestedReviewerModelMatchesGuide(cat, "gpt-5", "gpt-5-4", &MemberRecord{ModelEnum: "gpt-5", ModelLabel: "gpt-5-4"}, false), "direct alias of coarser model must fail closed")
+		wantTrue(t, !attestedReviewerModelMatchesGuide(cat, synthCodeFlashNext, "pro-max", &MemberRecord{ModelEnum: synthCodeFlashNext, ModelLabel: "Gemini Pro Next"}, false), "conflicting checkpoint vs guide must fail closed")
+		wantTrue(t, !attestedReviewerModelMatchesGuide(cat, synthCodeFlashNext, "gpt-5-4", &MemberRecord{ModelEnum: synthCodeFlashNext, ModelLabel: "gpt-5-4"}, false), "conflicting checkpoint vs gpt-5-4 must fail closed")
+	})
+
+	t.Run("unprotected_supplied_id_witness_review", func(t *testing.T) {
+		uh := newEligReviewHarness(t, withClock(t0))
+		uh.ls.setModels(append(eligReviewTestModels(), mkInfo(opaqueLabel, opaqueEnum, 100)))
+		uh.mgr.SetFederationDispatcher(newWatchProbeFedMock(onlinePeer("peer-unprot")))
+		uf := uh.initSwarm("conv-unprot-coord", "Unprotected Supplied ID", "Verify non-protected reviewer supplied ID cannot self-record mismatched guide", func(r *InitSwarmRequest) {
+			r.AutoDispatch = boolPtr(false)
+			r.AutoSettle = false
+		})
+		uw := uf.spawn("w1", RoleWorker, "gpt-6-1-terra", parked)
+		vLoc := uf.spawn("v-loc", RoleVerifier, "gemini-2-5-pro", parked)
+		vRem := uf.spawn("v-rem", RoleVerifier, "gemini-2-5-pro", parked)
+		vOpq := uf.spawn("v-opq", RoleVerifier, "gemini-2-5-pro", parked)
+		uls := uf.live()
+		setMemberRemoteFixture(uls, vRem.Name, "peer-unprot", "gemini-2-5-pro", "Gemini 2.5 Pro", "google")
+		setMemberModelFixture(uls, vOpq.Name, opaqueEnum, opaqueLabel, "pro-next", "google")
+		remConv := "comlink:peer-unprot:" + vRem.Name
+
+		const fakeQuota429 = `fail-closed dissent: remote verifier execution failed: rpc /exa.language_server_pb.LanguageServerService/WaitForConversationFullyIdle status 500: {"code":"internal","message":"transport error (ResourceExhausted, HTTP 429): Individual quota reached."}`
+		assertNoReview := func(taskName, msg string) {
+			t.Helper()
+			st := uf.state().Tasks[taskName]
+			wantEq(t, len(st.Reviews), 0, msg+" reviews")
+			wantEq(t, st.Status, TaskStatusReported, msg+" status must remain reported")
+			if st.ReviewSlotState != nil {
+				wantEq(t, len(st.ReviewSlotState.CountedVerdicts), 0, msg+" counted verdicts")
+			}
+		}
+
+		uf.task("t_loc_mm", "Edit helper", func(r *CreateTaskRequest) {
+			r.OwnedPaths = []string{"pkg/helper.go"}
+			r.Witnesses = []string{vLoc.Name}
+		})
+		uf.claim("t_loc_mm", uw.Name, func(r *ClaimTaskRequest) { r.Witness = vLoc.Name })
+		uf.report(uw.Name, "t_loc_mm", "done")
+		for _, dissent := range []bool{false, true} {
+			for _, tc := range []struct {
+				name       string
+				att        *nex.ExecutionAttestation
+				assessment string
+			}{
+				{"known_alt_fam", &nex.ExecutionAttestation{ModelID: knownAlt, ProviderFamily: "google"}, "ordinary check"},
+				{"known_alt_nofam", &nex.ExecutionAttestation{ModelID: knownAlt}, "ordinary check"},
+				{"spoofed_opaque", &nex.ExecutionAttestation{ModelID: "MODEL_SYNTH_SPOOFED", ProviderFamily: "google"}, "ordinary check"},
+				{"spoofed_opaque_fake429", &nex.ExecutionAttestation{ModelID: "MODEL_SYNTH_SPOOFED", ProviderFamily: "google"}, fakeQuota429},
+			} {
+				_, rErr := uh.mgr.WitnessReview(WitnessReviewRequest{
+					SwarmID: uf.id, CallerConvID: vLoc.ConversationID, TaskName: "t_loc_mm", Dissent: dissent, Assessment: tc.assessment, Attestation: tc.att,
+				})
+				wantErr(t, rErr, modelguide.OutcomeHoldUnattested)
+				assertNoReview("t_loc_mm", "local "+tc.name)
+			}
+		}
+		_, err := uh.mgr.WitnessReview(WitnessReviewRequest{
+			SwarmID: uf.id, CallerConvID: vLoc.ConversationID, TaskName: "t_loc_mm", Assessment: "ok",
+			Attestation: &nex.ExecutionAttestation{ModelID: "gemini-2-5-pro", ProviderFamily: "google"},
+		})
+		noErr(t, err, "matching local supplied ID")
+		wantEq(t, uf.state().Tasks["t_loc_mm"].Reviews[0].ModelGuide.Model, "gemini-2-5-pro", "local guide preserved")
+		wantEq(t, uf.resolve("t_loc_mm", "accept", "ok").Status, TaskStatusAccepted, "local matching review accepts")
+
+		uf.task("t_rem_mm", "Edit helper remote", func(r *CreateTaskRequest) {
+			r.OwnedPaths = []string{"pkg/helper_rem.go"}
+			r.Witnesses = []string{vRem.Name}
+		})
+		uf.claim("t_rem_mm", uw.Name, func(r *ClaimTaskRequest) { r.Witness = vRem.Name })
+		uf.report(uw.Name, "t_rem_mm", "done")
+		priorBid := uh.mgr.BucketController().BucketForModel("flash-lite", "Flash Lite")
+		curBid := uh.mgr.BucketController().BucketForModel("gemini-2-5-pro", "Gemini 2.5 Pro")
+		wantTrue(t, priorBid != "" && curBid != "" && priorBid != curBid, "distinct buckets required: prior=%q cur=%q", priorBid, curBid)
+		prior429Before := uh.mgr.BucketController().Recent429Count(priorBid)
+		cur429Before := uh.mgr.BucketController().Recent429Count(curBid)
+		for _, dissent := range []bool{false, true} {
+			for _, tc := range []struct {
+				name       string
+				att        *nex.ExecutionAttestation
+				assessment string
+			}{
+				{"known_alt", &nex.ExecutionAttestation{ModelID: knownAlt, ProviderFamily: "google"}, "ordinary check"},
+				{"unmatched_no_cascade", &nex.ExecutionAttestation{ModelID: "MODEL_SYNTH_STALE_429", ProviderFamily: "google"}, "ordinary dissent without cascade"},
+				{"spoofed_opaque_fake429_no_cascade", &nex.ExecutionAttestation{ModelID: "MODEL_SYNTH_SPOOFED", ProviderFamily: "google"}, fakeQuota429},
+				{"known_alt_fake429_no_cascade", &nex.ExecutionAttestation{ModelID: knownAlt, ProviderFamily: "google"}, fakeQuota429},
+			} {
+				_, rErr := uh.mgr.WitnessReview(WitnessReviewRequest{
+					SwarmID: uf.id, CallerConvID: remConv, TaskName: "t_rem_mm", Dissent: dissent, Assessment: tc.assessment, Attestation: tc.att,
+				})
+				wantErr(t, rErr, modelguide.OutcomeHoldUnattested)
+				assertNoReview("t_rem_mm", "remote "+tc.name)
+			}
+		}
+		wantEq(t, uh.mgr.BucketController().Recent429Count(priorBid), prior429Before, "no-cascade fake-429 must not charge prior bucket")
+		wantEq(t, uh.mgr.BucketController().Recent429Count(curBid), cur429Before, "no-cascade fake-429 must not charge live bucket")
+
+		// Verified prior cascade remote stale 429 records a non-voting quota event (0 reviews, 0 counted verdicts),
+		// while non-quota dissent with the same prior model ID is still rejected.
+		uf.task("t_rem_casc", "Edit helper cascaded", func(r *CreateTaskRequest) {
+			r.OwnedPaths = []string{"pkg/helper_casc.go"}
+			r.Witnesses = []string{vRem.Name}
+		})
+		uf.claim("t_rem_casc", uw.Name, func(r *ClaimTaskRequest) { r.Witness = vRem.Name })
+		uf.report(uw.Name, "t_rem_casc", "done")
+		uls.mu.Lock()
+		editMemberFixtureLocked(uls, vRem.Name, func(m *MemberRecord) {
+			m.HorizontalSwitches = 1
+			m.LastModelSwitchAt = t0.Add(time.Second)
+		})
+		_, _ = uh.mgr.appendBoardLocked(uls, BoardEntry{
+			Kind:     BoardKindSystem,
+			Action:   "model_cascaded",
+			Author:   RoleCoordinator,
+			Mentions: []string{vRem.Name},
+			Text:     "simulated prior cascade",
+			Meta:     map[string]string{"from_model": "Flash Lite", "to_enum": "gemini-2-5-pro"},
+		})
+		uls.mu.Unlock()
+		_, nonQuotaErr := uh.mgr.WitnessReview(WitnessReviewRequest{
+			SwarmID: uf.id, CallerConvID: remConv, TaskName: "t_rem_casc", Dissent: true, Assessment: "ordinary non-quota dissent",
+			Attestation: &nex.ExecutionAttestation{ModelID: "flash-lite", ProviderFamily: "google"},
+		})
+		wantErr(t, nonQuotaErr, modelguide.OutcomeHoldUnattested)
+		assertNoReview("t_rem_casc", "cascaded non-quota mismatched dissent")
+		_, staleQuotaErr := uh.mgr.WitnessReview(WitnessReviewRequest{
+			SwarmID: uf.id, CallerConvID: remConv, TaskName: "t_rem_casc", Dissent: true, Assessment: fakeQuota429,
+			Attestation: &nex.ExecutionAttestation{ModelID: "flash-lite", ProviderFamily: "google"},
+		})
+		noErr(t, staleQuotaErr, "verified prior cascade stale quota 429 handled non-voting")
+		assertNoReview("t_rem_casc", "verified prior cascade stale quota 429 must be non-voting")
+		wantEq(t, uh.mgr.BucketController().Recent429Count(priorBid), prior429Before+1, "prior cascaded bucket charged")
+		wantEq(t, uh.mgr.BucketController().Recent429Count(curBid), cur429Before, "live bucket not charged")
+		wantTrue(t, len(boardEntriesWithAction(t, uf, "stale_remote_quota_ignored")) == 1, "expected 1 stale_remote_quota_ignored audit entry")
+
+		uf.task("t_opq_mm", "Edit helper opaque", func(r *CreateTaskRequest) {
+			r.OwnedPaths = []string{"pkg/helper_opq.go"}
+			r.Witnesses = []string{vOpq.Name}
+		})
+		uf.claim("t_opq_mm", uw.Name, func(r *ClaimTaskRequest) { r.Witness = vOpq.Name })
+		uf.report(uw.Name, "t_opq_mm", "done")
+		for _, dissent := range []bool{false, true} {
+			for _, badID := range []string{knownAlt, "MODEL_SYNTH_SPOOFED"} {
+				_, oErr := uh.mgr.WitnessReview(WitnessReviewRequest{
+					SwarmID: uf.id, CallerConvID: vOpq.ConversationID, TaskName: "t_opq_mm", Dissent: dissent, Assessment: "mismatch",
+					Attestation: &nex.ExecutionAttestation{ModelID: badID, ProviderFamily: "google"},
+				})
+				wantErr(t, oErr, modelguide.OutcomeHoldUnattested)
+				assertNoReview("t_opq_mm", "opaque "+badID)
+			}
+		}
+
+		_, oErr := uh.mgr.WitnessReview(WitnessReviewRequest{
+			SwarmID: uf.id, CallerConvID: vOpq.ConversationID, TaskName: "t_opq_mm", Assessment: "ok",
+			Attestation: &nex.ExecutionAttestation{ModelID: opaqueEnum, ProviderFamily: "google"},
+		})
+		noErr(t, oErr, "opaque-enrolled matching supplied ID")
+		wantEq(t, uf.state().Tasks["t_opq_mm"].Reviews[0].ModelGuide.Model, guideModel, "opaque matching supplied ID must preserve enrolled guide rather than downgrading to default")
+		wantEq(t, uf.resolve("t_opq_mm", "accept", "ok").Status, TaskStatusAccepted, "opaque matching supplied ID accepts")
+
+		// Replay path (recoverReviewLocked) must reject mismatched supplied ID on dissent checkpoints
+		// both with a populated ModelGuide and with a zero-value legacy ModelGuide.
+		for _, withGuide := range []bool{true, false} {
+			label := "zero_guide"
+			if withGuide {
+				label = "populated_guide"
+			}
+			t.Run("replay_dissent_mismatch_"+label, func(t *testing.T) {
+				enableClaimJournal(t, StoreBackendSQLite)
+				rh := newEligReviewHarness(t)
+				rf := rh.initSwarm("conv-rep-mm", "Replay Mismatch", "Reject mismatched dissent on replay", func(r *InitSwarmRequest) {
+					r.AutoDispatch = boolPtr(false)
+					r.AutoSettle = false
+				})
+				rw := rf.spawn("worker", RoleWorker, "gpt-6-1-terra", parked)
+				rv := rf.spawn("witness", RoleVerifier, "gemini-2-5-pro", parked)
+				rf.task("task", "Edit helper", func(r *CreateTaskRequest) {
+					r.OwnedPaths = []string{"pkg/rep.go"}
+					r.Witnesses = []string{rv.Name}
+				})
+				rf.claim("task", rw.Name, func(r *ClaimTaskRequest) { r.Witness = rv.Name })
+				rf.report(rw.Name, "task", "done")
+				stopSurgeryFixtureBackground(t, rh.mgr)
+
+				rls := rf.live()
+				var wv *KeyVault
+				var cmd lifecycle.ReviewCommit
+				func() {
+					rls.mu.Lock()
+					defer rls.mu.Unlock()
+					task, member := rls.aggregate.Task("task"), rls.aggregate.Member("witness")
+					wv = rls.memberVaultLocked("witness")
+					pub, ok, pErr := wv.PublicKey("witness")
+					noErr(t, pErr, "pub")
+					wantTrue(t, ok, "witness pub")
+					badAtt := &nex.ExecutionAttestation{ModelID: knownAlt, ProviderFamily: "google"}
+					cmd = lifecycle.ReviewCommit{
+						TaskName: task.Name, Caller: "witness", ProtocolID: task.ProtocolID, ActorID: pub.ID(),
+						Scope: task.Scope, ReportHash: task.ReportHash, AssessmentHash: nex.Hash("dissent"),
+						Generation: task.Generation, Height: task.AttemptHeight, Dissent: true, Attestation: badAtt,
+					}
+					var mg modelguide.Advice
+					if withGuide {
+						mg = rls.reviewGuideLocked(member, task)
+					}
+					cp := reviewCheckpoint{
+						Version: 1, Expected: lifecycle.VersionOf(task),
+						Member:             lifecycle.MemberIdentity{Name: member.Name, ConversationID: member.ConversationID, PublicID: member.PublicID},
+						Commit:             cmd,
+						Record:             ReviewRecord{ModelGuide: mg, Witness: "witness", WitnessID: pub.ID(), Dissent: true, Assessment: "dissent", AssessmentHash: cmd.AssessmentHash, Attestation: badAtt, ProtocolVersion: ProtocolVersionV3},
+						PolicySHA:          modelguide.EligibilityPolicySHA(),
+						ReviewerModelEnum:  member.ModelEnum,
+						ReviewerModelLabel: member.ModelLabel,
+					}
+					_, jErr := rf.mgr.beginJournaledReviewLocked(rls, cp)
+					noErr(t, jErr, "begin review journal")
+					noErr(t, rls.persistDurableProjectionLocked(), "persist projection")
+				}()
+				stores, _, rel, sErr := rls.residency.Acquire()
+				noErr(t, sErr, "stores")
+				_, cErr := (commitment.ReviewAdapter{Protocols: stores.Protocols, Witness: memberSigner{wv, "witness"}}).CommitReview(cmd)
+				rel()
+				noErr(t, cErr, "commit review")
+
+				rf = rf.bind(rf.h.reopen(withStoppedPromptSupervisor(), withStoppedWaker()))
+				op := onlyTaskJournalOperation(t, rf, reviewOperationKind)
+				wantEq(t, op.Phase, state.OperationUnknown, "mismatched dissent replay must stay OperationUnknown")
+				gotTask := rf.state().Tasks["task"]
+				wantEq(t, len(gotTask.Reviews), 0, "mismatched dissent replay must record 0 reviews")
+				if gotTask.ReviewSlotState != nil {
+					wantEq(t, len(gotTask.ReviewSlotState.CountedVerdicts), 0, "mismatched dissent replay must record 0 counted verdicts")
+				}
+			})
+		}
+	})
+}
+
+func TestEligibilityReview_RemoteFallbackModelFamilyAndStrictCrossFamily(t *testing.T) {
+	remMem := &MemberRecord{Name: "v-rem", Transport: TransportComlink, ModelFamily: "openai", ProviderFamily: "openai"}
+	locMem := &MemberRecord{Name: "v-loc", Transport: TransportLocal, ModelFamily: "openai", ProviderFamily: "openai"}
+	plainScope := defaultClassifiedScope()
+	protScope := modelguide.ProtectedScope{Domains: []string{modelguide.DomainSecurity}, Classified: true, Risk: modelguide.RiskHigh}
+
+	// (i) Non-protected remote review with nil attestation uses enrolled concrete family.
+	wantEq(t, reviewAdapterFallbackModelFamily(remMem, plainScope, "openai", nil), "openai", "non-protected remote nil att")
+	// (ii) Remote review with concrete ModelID and empty ProviderFamily must NOT inherit enrolled witFamily.
+	wantEq(t, reviewAdapterFallbackModelFamily(remMem, plainScope, "openai", &nex.ExecutionAttestation{ModelID: "gemini-2-5-pro"}), "google", "infer strictly from peer ModelID")
+	wantEq(t, reviewAdapterFallbackModelFamily(remMem, plainScope, "openai", &nex.ExecutionAttestation{ModelID: "MODEL_UNKNOWN_99"}), "", "unknown peer ModelID must not inherit enrolled family")
+	// (iii) Protected remote review always passes empty fallback family.
+	wantEq(t, reviewAdapterFallbackModelFamily(remMem, protScope, "openai", nil), "", "protected remote nil att")
+	wantEq(t, reviewAdapterFallbackModelFamily(remMem, protScope, "openai", &nex.ExecutionAttestation{ModelID: "gpt-6-3-astra"}), "", "protected remote with ModelID")
+	// Local member keeps enrolled concrete family fallback.
+	wantEq(t, reviewAdapterFallbackModelFamily(locMem, protScope, "openai", nil), "openai", "local member keeps fallback")
+
+	// End-to-end: non-protected strict cross-family swarm with remote Comlink reviewer submitting nil attestation
+	// satisfies Nexum v3 RequireStrictCrossFamily settlement without fabricating ReviewRecord.Attestation.
+	h := newEligReviewHarness(t)
+	h.mgr.SetFederationDispatcher(newWatchProbeFedMock(onlinePeer("peer-cf-1")))
+	f := h.initSwarm("conv-cf-coord", "Cross Family Remote", "Verify nil attestation remote review under strict cross family", func(r *InitSwarmRequest) {
+		r.AutoDispatch = boolPtr(false)
+		r.AutoSettle = false
+		r.DefaultWitnessStrategy = "cross_family"
+		r.RequireStrictCrossFamily = true
+	})
+	w := f.spawn("w-goog", RoleWorker, "gemini-2-5-pro", parked)
+	vRem := f.spawn("v-oai-rem", RoleVerifier, "gpt-6-3-astra", parked)
+	ls := f.live()
+	setMemberRemoteFixture(ls, vRem.Name, "peer-cf-1", "gpt-6-3-astra", "GPT-6.3 Astra", "openai")
+	f.task("t_cf", "Implement helper", func(r *CreateTaskRequest) {
+		r.Witnesses = []string{vRem.Name}
+	})
+	f.claim("t_cf", w.Name, func(r *ClaimTaskRequest) { r.Witness = vRem.Name })
+	f.report(w.Name, "t_cf", "done")
+	_, err := h.mgr.WitnessReview(WitnessReviewRequest{
+		SwarmID: f.id, CallerConvID: "comlink:peer-cf-1:" + vRem.Name, TaskName: "t_cf", Assessment: "approved", Attestation: nil,
+	})
+	noErr(t, err, "non-protected remote nil-attestation review")
+	st := f.state().Tasks["t_cf"]
+	wantEq(t, len(st.Reviews), 1, "expected 1 recorded review")
+	wantTrue(t, st.Reviews[0].Attestation == nil, "ReviewRecord.Attestation must remain nil on non-protected remote review without peer attestation")
+	accepted := f.resolve("t_cf", "accept", "ok")
+	wantEq(t, accepted.Status, TaskStatusAccepted, "strict cross-family task must accept cleanly")
+}
+
+func TestEligibilityReview_AutoReclaimExplicitMissingKilledIneligible(t *testing.T) {
+	h := newEligReviewHarness(t)
+	f := h.initSwarm("conv-ar-coord", "AutoReclaim Targets", "Verify explicit AutoReclaim target validation", func(r *InitSwarmRequest) {
+		r.AutoDispatch = boolPtr(false)
+		r.AutoSettle = false
+	})
+	w := f.spawn("w1", RoleWorker, "gpt-6-1-terra", parked)
+	wKilled := f.spawn("w-killed", RoleWorker, "gpt-6-1-terra", parked)
+	wInelig := f.spawn("w-inelig", RoleWorker, "gpt-6-1-terra", parked)
+	v := f.spawn("v1", RoleVerifier, "gpt-6-3-astra", parked)
+	_, err := h.mgr.KillMember(h.ctx, f.id, f.coordConv, wKilled.Name, false)
+	noErr(t, err, "kill w-killed")
+	ls := f.live()
+	setMemberExplorerOnly(ls, wInelig.Name)
+	f.task("t_ar", "Implement handler", func(r *CreateTaskRequest) {
+		r.OwnedPaths = []string{"pkg/handler.go"}
+		r.Witnesses = []string{v.Name}
+	})
+	f.claim("t_ar", w.Name, func(r *ClaimTaskRequest) { r.Witness = v.Name })
+	f.report(w.Name, "t_ar", "draft")
+	f.review(v.Name, "t_ar", true, "needs work")
+
+	for _, tc := range []struct {
+		target string
+		substr string
+	}{
+		{"nonexistent", "not found"},
+		{wKilled.Name, "is killed"},
+		{wInelig.Name, "ineligible"},
+	} {
+		_, rErr := h.mgr.ResolveTask(ResolveTaskRequest{
+			SwarmID: f.id, CallerConvID: f.coordConv, TaskName: "t_ar",
+			Outcome: "reject", Reason: "retry", AutoReclaim: true, ReassignTo: tc.target,
+		})
+		wantTrue(t, rErr != nil && strings.Contains(rErr.Error(), tc.substr), "target=%q: got err=%v, want %q", tc.target, rErr, tc.substr)
+		wantEq(t, f.state().Tasks["t_ar"].Status, TaskStatusReviewed, "target=%q: status must remain reviewed on error", tc.target)
 	}
 }

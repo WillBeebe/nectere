@@ -169,7 +169,7 @@ func (m *Manager) dispatchRemoteWithPolicySHA(ls *liveSwarm, task *TaskRecord, m
 			if cur.Status != TaskStatusActive || cur.Assignee != mem.Name {
 				return false
 			}
-			if !cur.ModelGuide.Allowed && (cur.ModelGuide.Model != "" || cur.ModelGuide.Reason != "" || cur.ModelGuide.Digest != "") {
+			if !cur.ModelGuide.Allowed && hasRecordedModelGuide(cur.ModelGuide) {
 				return false
 			}
 			if enrolled.Transport != TransportExec && cur.ClaimModelSHA256 != "" && cur.ClaimModelSHA256 != claimModelSHA256(enrolled) {

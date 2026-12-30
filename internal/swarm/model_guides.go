@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -1577,14 +1578,46 @@ func parentHopTaskAttached(pActive bool, pStatus, pGoalID, curChildID, parentTas
 	return true
 }
 
+// tryRLockWithBriefRetry acquires mu for reading without blocking indefinitely.
+// It absorbs transient write locks from concurrent flush or housekeeping work
+// while still failing closed promptly when the caller already holds mu on the
+// same goroutine or an AB-BA lock inversion is in progress.
+func tryRLockWithBriefRetry(mu *sync.RWMutex) bool {
+	if mu.TryRLock() {
+		return true
+	}
+	for range 16 {
+		runtime.Gosched()
+		if mu.TryRLock() {
+			return true
+		}
+	}
+	for _, d := range [...]time.Duration{
+		50 * time.Microsecond,
+		100 * time.Microsecond,
+		250 * time.Microsecond,
+		500 * time.Microsecond,
+		time.Millisecond,
+		2 * time.Millisecond,
+		4 * time.Millisecond,
+	} {
+		time.Sleep(d)
+		if mu.TryRLock() {
+			return true
+		}
+	}
+	return false
+}
+
 // revalidateParentHopUnderRLock verifies one ancestor hop without blocking.
 // Returns (nextLineage, status) where parentRevalidateContended means parentLS.mu
-// was write-locked and callers must fail closed without assuming staleness.
+// remained write-locked past the brief retry budget and callers must fail closed
+// without assuming staleness.
 func revalidateParentHopUnderRLock(parentLS *liveSwarm, hop eligibilityParentHop, curChildID, hopParentGoalID string) (*SwarmLineage, parentRevalidateStatus) {
 	if parentLS == nil || !parentLS.active.Load() {
 		return nil, parentRevalidateInvalid
 	}
-	if !parentLS.mu.TryRLock() {
+	if !tryRLockWithBriefRetry(&parentLS.mu) {
 		return nil, parentRevalidateContended
 	}
 	defer parentLS.mu.RUnlock()
@@ -1716,7 +1749,7 @@ func revalidateParentEligibilitySnapshotLocked(ls *liveSwarm, ps *eligibilityPar
 		if parentLS == nil || parentLS == ls {
 			return parentRevalidateInvalid
 		}
-		if !mgr.mu.TryRLock() {
+		if !tryRLockWithBriefRetry(&mgr.mu) {
 			return parentRevalidateContended
 		}
 		regParent := mgr.swarms[hop.ParentSwarmID]
@@ -2986,9 +3019,9 @@ func (m *Manager) refreshChildEligibilitySnapshot(ls *liveSwarm) *eligibilityPar
 			break
 		}
 		anyLocalParent = true
-		parentLS.mu.Lock()
+		parentLS.mu.RLock()
 		if !parentLS.aggregate.Hydrated() {
-			parentLS.mu.Unlock()
+			parentLS.mu.RUnlock()
 			allLocalHopsAccepted = false
 			allLocalHopsTrusted = false
 			allLocalHopsCurrent = false
@@ -3060,11 +3093,26 @@ func (m *Manager) refreshChildEligibilitySnapshot(ls *liveSwarm) *eligibilityPar
 		hopGrantHash := strings.TrimSpace(curLineage.DelegationGrantHash)
 		hopAttached := hopGrant != nil && hopGrantHash != "" && DelegationGrantHash(*hopGrant) == hopGrantHash &&
 			parentHopTaskAttached(parentLS.active.Load(), pStatus, strings.TrimSpace(pGoalID), curChildID, hopGrant.ParentTaskID, hopGrant.ParentGoalID, hopGrant.ParentGeneration, pTask)
+		var pTaskName string
+		if pTask != nil {
+			pTaskName = pTask.Name
+		}
+		parentStore := parentLS.stateStore
+		needsParentStore := hopAttached && pTaskName != "" && parentStore == nil && (parentLS.sqlState != nil || parentLS.dir != "")
+		parentLS.mu.RUnlock()
+
+		if needsParentStore {
+			parentLS.mu.Lock()
+			if parentLS.aggregate.Hydrated() {
+				parentStore = parentLS.ensureStateStoreLocked()
+			}
+			parentLS.mu.Unlock()
+		}
 
 		sproutedVerified := false
-		if hopAttached && pTask.Name != "" && (parentLS.stateStore != nil || parentLS.sqlState != nil || parentLS.dir != "") {
-			board, bErr := parentLS.ensureStateStoreLocked().QueryBoard(BoardPageQuery{
-				TaskName: pTask.Name,
+		if hopAttached && pTaskName != "" && parentStore != nil {
+			board, bErr := parentStore.QueryBoard(BoardPageQuery{
+				TaskName: pTaskName,
 				Action:   "child_swarm_sprouted",
 				Limit:    500,
 			})
@@ -3082,7 +3130,6 @@ func (m *Manager) refreshChildEligibilitySnapshot(ls *liveSwarm) *eligibilityPar
 				}
 			}
 		}
-		parentLS.mu.Unlock()
 
 		storeSwarmEligibilitySnapshot(parentLS, parentID, pGoalID, pTitle, pGoal, pDepth, pLineage, nil)
 
@@ -3164,12 +3211,31 @@ func (m *Manager) eligibilityOptionsForSwarm(ls *liveSwarm, mem *MemberRecord, t
 	if ls == nil {
 		return eligibilityOptions{}
 	}
+	var refreshed *eligibilityParentSnapshot
 	if m != nil {
-		m.refreshChildEligibilitySnapshot(ls)
+		refreshed = m.refreshChildEligibilitySnapshot(ls)
 	}
 	ls.mu.RLock()
-	defer ls.mu.RUnlock()
-	return ls.eligibilityOptionsForTaskLocked(mem, task)
+	opt := ls.eligibilityOptionsForTaskLocked(mem, task)
+	ls.mu.RUnlock()
+	// Because callers hold neither ls.mu nor m.mu, absorb a transient cross-lock
+	// TryRLock miss immediately after a positive refresh without weakening
+	// fail-closed revalidation (invalidation clears positive trust on refresh).
+	if m != nil && refreshed != nil && (refreshed.Accepted || refreshed.Trusted || refreshed.Current) &&
+		opt.ParentSnapshot != nil && !opt.ParentSnapshot.Accepted && !opt.ParentSnapshot.Trusted && !opt.ParentSnapshot.Current {
+		for _, d := range [...]time.Duration{2 * time.Millisecond, 5 * time.Millisecond, 10 * time.Millisecond, 20 * time.Millisecond} {
+			time.Sleep(d)
+			refreshed = m.refreshChildEligibilitySnapshot(ls)
+			ls.mu.RLock()
+			opt = ls.eligibilityOptionsForTaskLocked(mem, task)
+			ls.mu.RUnlock()
+			if refreshed == nil || (!refreshed.Accepted && !refreshed.Trusted && !refreshed.Current) ||
+				(opt.ParentSnapshot != nil && opt.ParentSnapshot.Accepted && opt.ParentSnapshot.Trusted && opt.ParentSnapshot.Current) {
+				break
+			}
+		}
+	}
+	return opt
 }
 
 // Capture assignment facts before releasing the swarm lock. An attested
