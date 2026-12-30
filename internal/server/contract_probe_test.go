@@ -569,6 +569,10 @@ func runContractProductJSWithHook(jsBin, jsName string, actions []contractAction
 	script.WriteString(strconv.Quote(jsName))
 	script.WriteString(";\n")
 	script.WriteString(contractProductDriverJS)
+	// The harness holds Node open until its work is handed to runPromise. Hand
+	// it a stdout flush (pipes are asynchronous on Linux), then let it exit.
+	script.WriteString("\nif (typeof process !== 'undefined') runPromise(new Promise((done) => process.stdout.write('', done)));\n")
+	script.WriteString(jsPromiseHarnessFinish)
 
 	testPath := filepath.Join(tmpDir, "contract_probe.js")
 	if err := os.WriteFile(testPath, script.Bytes(), 0o600); err != nil {

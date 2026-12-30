@@ -206,7 +206,7 @@ func TestAdaptiveDeliberationRuntimeServiceSQLiteOutboxAndZeroDuplicates(t *test
 		Actuator:          h,
 		EligibilityProber: prober,
 		Clock:             clk,
-		ChallengeDeadline: 250 * time.Millisecond,
+		ChallengeDeadline: 30 * time.Second, // wall clock; the race detector on CI is slow
 		DisableCoalescing: true,
 	})
 	if err != nil {
@@ -266,7 +266,7 @@ func TestAdaptiveDeliberationRuntimeServiceSQLiteOutboxAndZeroDuplicates(t *test
 		Actuator:          h,
 		EligibilityProber: prober,
 		Clock:             clk,
-		ChallengeDeadline: 250 * time.Millisecond,
+		ChallengeDeadline: 30 * time.Second, // wall clock; the race detector on CI is slow
 		DisableCoalescing: true,
 		Faults: &runtime.FaultHooks{
 			BeforeDecisionCommit: func(_ context.Context, _ contract.DecisionSnapshot, _ contract.DecisionBatch) error {

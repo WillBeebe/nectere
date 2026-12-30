@@ -283,6 +283,20 @@ func (s *Service) PublishDemand(ctx context.Context, spec contract.DemandSpec) (
 		return outcome, nil
 	}
 
+	// The controller bumps DemandRev on every cycle. Announce only a change in
+	// what is asked for: the poller turns "demand_updated" into a new cycle, so
+	// announcing a bare revision bump feeds itself forever.
+	changed := true
+	if current != nil {
+		same := current.Clone()
+		same.DemandRev = spec.DemandRev
+		sameDigest, err := same.Digest()
+		if err != nil {
+			return contract.DemandRevisionOutcome{}, err
+		}
+		changed = sameDigest != digest
+	}
+
 	specBytes, err := json.Marshal(spec)
 	if err != nil {
 		return contract.DemandRevisionOutcome{}, fmt.Errorf("%w: marshal demand: %v", ErrStorageFailure, err)
@@ -369,8 +383,10 @@ func (s *Service) PublishDemand(ctx context.Context, spec contract.DemandSpec) (
 		}
 	}
 
-	if _, err := appendEventTx(ctx, tx, &nextMeta, s.limits.MaxOutboxEvents, "demand_updated", "", "", contract.ReasonOK, nowUTC, nil); err != nil {
-		return contract.DemandRevisionOutcome{}, err
+	if changed {
+		if _, err := appendEventTx(ctx, tx, &nextMeta, s.limits.MaxOutboxEvents, "demand_updated", "", "", contract.ReasonOK, nowUTC, nil); err != nil {
+			return contract.DemandRevisionOutcome{}, err
+		}
 	}
 	if err := savePoolMeta(ctx, tx, nextMeta); err != nil {
 		return contract.DemandRevisionOutcome{}, err
