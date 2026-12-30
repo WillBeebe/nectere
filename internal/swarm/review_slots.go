@@ -842,6 +842,8 @@ func (m *Manager) handleLateFencedSlotVerdictLocked(
 				actionPrompt: fmt.Sprintf("- Task %q placed on SAFETY HOLD due to late authenticated dissent by fenced witness @%s (%s epoch %d): %s -> adjudicate before settling.", rec.Name, caller, histTr.SlotID, histTr.NextEpoch, truncateText(cleanAssess, 200)),
 				urgent:       true,
 				commitment:   true,
+				taskName:     rec.Name,
+				generation:   rec.Generation,
 			})
 		}
 		m.recordReviewPortLateDissentLocked(ls, updated, histTr, caller, witPub.ID(), lateDig, cleanAssess, now)

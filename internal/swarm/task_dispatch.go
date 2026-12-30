@@ -138,53 +138,9 @@ func (m *Manager) scheduleDispatchWakes(wakes []wakeRequest, changed bool) {
 }
 
 func (m *Manager) applyAutomaticModelChangeLocked(ls *liveSwarm, mem *MemberRecord, task *TaskRecord, ch lifecycle.AutomaticModelChange, touchMeta bool) (*MemberRecord, error) {
-	if ls == nil || mem == nil {
-		return nil, errors.New("automatic model change requires swarm and member")
-	}
-	policySHA := modelguide.EligibilityPolicySHA()
-	if policySHA == "" || modelguide.Err() != nil || modelguide.Active() == nil {
-		return nil, fmt.Errorf("automatic model change blocked: %s (policy unavailable)", modelguide.OutcomeHoldUnresolvedFacts)
-	}
-	if exp := strings.TrimSpace(ch.ExpectedPolicySHA); exp != "" && exp != policySHA {
-		return nil, fmt.Errorf("automatic model change blocked: eligibility policy_sha256 mismatch")
-	}
-	cand := candidateMemberWithModel(mem, ch.Enum, ch.Label, ch.Requested)
-	if ch.Family != "" {
-		cand.ModelFamily = ch.Family
-		cand.ProviderFamily = ch.Family
-	}
-	if ch.Kind == lifecycle.ModelRestore {
-		cand.FallbackFrom3P = false
-		cand.OriginalModel = ""
-	} else if ch.FallbackFrom3P {
-		cand.FallbackFrom3P = true
-	}
-	taskName := ""
-	if task != nil {
-		taskName = task.Name
-	}
-	dec := memberEligibilityLocked(ls, &cand, task)
-	if !dec.Allowed {
-		return nil, checkEligibility(dec, mem.Role)
-	}
-	if dec.PolicySHA != policySHA {
-		return nil, fmt.Errorf("automatic model change blocked: eligibility policy_sha256 mismatch")
-	}
-	if _, wErr := checkMemberRequiredWitnessesEligibilityLocked(ls, &cand, policySHA); wErr != nil {
-		return nil, wErr
-	}
-	baseMem := *mem
-	baseMem.ModelFamily = cand.ModelFamily
-	baseMem.ProviderFamily = cand.ProviderFamily
-	baseMem.FallbackFrom3P = cand.FallbackFrom3P
-	if err := checkMemberModelGuideLocked(ls, &baseMem, taskName, ch.Enum, ch.Label, ch.Requested); err != nil {
+	if err := prepareAutomaticModelChangeGuardLocked(ls, mem, task, &ch); err != nil {
 		return nil, err
 	}
-	adv := eligibilityDecisionToAdvice(dec, dec.Advice.Work, dec.Advice.Model)
-	ch.ModelGuide = &adv
-	ch.PolicySHA = dec.PolicySHA
-	ch.ExpectedPolicySHA = policySHA
-	ch.EnforceEligibility = true
 	prevEnumRaw, prevLabelRaw, prevReqRaw := mem.ModelEnum, mem.ModelLabel, mem.ModelRequested
 	next, err := ls.aggregate.AdaptMemberModel(ch)
 	if err != nil {
@@ -256,9 +212,11 @@ func (m *Manager) gateWorkerBucketForDispatchLocked(ls *liveSwarm, chosen *Membe
 		return bid, fam, switched, false
 	}
 	var cascOK bool
-	if filtered, _, fErr := filterModelsForMemberLocked(ls, chosen, tk, m.recoveryModelsSnapshot()); fErr == nil && len(filtered) > 0 {
+	liveSnap := m.recoveryModelsSnapshot()
+	filteredModels, _, fErr := filterModelsForMemberLocked(ls, chosen, tk, liveSnap)
+	if fErr == nil && len(filteredModels) > 0 {
 		preCasc := cloneMember(chosen)
-		cascOK, _ = m.tryCascadeMemberModelLocked(ls, chosen, taskName, filtered)
+		cascOK, _ = m.tryCascadeMemberModelLocked(ls, chosen, taskName, filteredModels)
 		if cascOK && !memberEligibilityLocked(ls, chosen, tk).Allowed {
 			revertMemberModelLocked(ls, chosen, preCasc)
 			cascOK = false
@@ -272,10 +230,21 @@ func (m *Manager) gateWorkerBucketForDispatchLocked(ls *liveSwarm, chosen *Membe
 	var spillAlias, sEnum, sLabel, sFam, sBid string
 	var sRank int
 	var spillOK, spillTargetBlk, spillGuideOK bool
-	if (postBucketBlk || postFamFzn) && m.quotaCtrl != nil && !m.isCodexMember(chosen) {
+	spillAllowed := m.quotaCtrl != nil && !m.isCodexMember(chosen) && !isMemberHardPinned(chosen)
+	if (postBucketBlk || postFamFzn) && spillAllowed {
 		if spillAlias = SpilloverModel(nonEmpty(chosen.ModelRequested, nonEmpty(chosen.ModelEnum, chosen.ModelLabel)), "", m.quotaCtrl); spillAlias != "" {
-			if sEnum, sLabel, sFam, sRank, spillOK = CanonicalModelSpec(spillAlias); spillOK && checkModelRankCap(sRank, ls.maxCostTierRankLocked()) == nil {
-				if m.bucketCtrl != nil {
+			spillGuideAllowed := func(enum, label, alias string) bool {
+				return checkMemberCandidateEligibilityLocked(ls, chosen, tk, false, true, false, enum, label, alias) == nil
+			}
+			if len(liveSnap) > 0 {
+				if len(filteredModels) > 0 {
+					spillAlias, sEnum, sLabel, sFam, sBid, sRank, spillOK = resolveModelSpecForSwarmWithGuide(spillAlias, filteredModels, true, m.bucketCtrl, spillGuideAllowed)
+				}
+			} else {
+				sEnum, sLabel, sFam, sRank, spillOK = CanonicalModelSpec(spillAlias)
+			}
+			if spillOK && checkModelRankCap(sRank, ls.maxCostTierRankLocked()) == nil {
+				if sBid == "" && m.bucketCtrl != nil {
 					sBid = m.bucketCtrl.BucketForModel(sEnum, sLabel)
 				}
 				spillCand := candidateMemberWithModel(chosen, sEnum, sLabel, spillAlias)
@@ -286,7 +255,8 @@ func (m *Manager) gateWorkerBucketForDispatchLocked(ls *liveSwarm, chosen *Membe
 				spillBase.ModelFamily, spillBase.ProviderFamily = spillCand.ModelFamily, spillCand.ProviderFamily
 				spillTargetBlk = isBucketBlk(sBid)
 				spillGuideOK = memberEligibilityLocked(ls, &spillCand, tk).Allowed &&
-					checkMemberModelGuideLocked(ls, &spillBase, taskName, sEnum, sLabel, spillAlias) == nil
+					checkMemberModelGuideLocked(ls, &spillBase, taskName, sEnum, sLabel, spillAlias) == nil &&
+					checkMemberCandidateEligibilityLocked(ls, chosen, tk, false, true, false, sEnum, sLabel, spillAlias) == nil
 			} else {
 				spillOK = false
 			}
@@ -294,13 +264,14 @@ func (m *Manager) gateWorkerBucketForDispatchLocked(ls *liveSwarm, chosen *Membe
 	}
 	gb, gbErr := taskflow.TryAppEvalGateWorkerBucket(
 		true, m.bucketCtrl != nil, m.quotaCtrl != nil, m.isCodexMember(chosen), cascOK,
-		postBucketBlk, postFamFzn, m.quotaCtrl != nil && !m.isCodexMember(chosen), spillOK, sBid != "",
+		postBucketBlk, postFamFzn, spillAllowed, spillOK, sBid != "",
 		spillTargetBlk, spillGuideOK, isBucketBlk(sBid), isFamFzn(sFam), bid != "", isTrackedQuotaFamily(fam),
 	)
 	if gbErr != nil {
 		return bid, fam, switched, true
 	}
 	if gb.NeedSpillover {
+		prevEnum, prevReq := chosen.ModelEnum, chosen.ModelRequested
 		prevLabel := nonEmpty(chosen.ModelLabel, nonEmpty(chosen.ModelRequested, "default"))
 		next, err := m.applyAutomaticModelChangeLocked(ls, chosen, ls.aggregate.Task(taskName), lifecycle.AutomaticModelChange{
 			Expected: lifecycle.ObserveMemberModel(chosen), Kind: lifecycle.ModelCascade, Requested: spillAlias, Enum: sEnum,
@@ -310,9 +281,11 @@ func (m *Manager) gateWorkerBucketForDispatchLocked(ls *liveSwarm, chosen *Membe
 			return bid, fam, switched, true
 		}
 		*chosen, fam, bid, switched = *next, sFam, sBid, true
+		meta := map[string]string{"from_model": prevLabel, "to_model": sLabel, "to_enum": sEnum, "to_alias": spillAlias, "bucket_id": sBid}
+		addCascadeIdentityMeta(meta, chosen, prevEnum, prevReq)
 		m.emitBoardLocked(ls, BoardKindSystem, "model_cascaded", RoleCoordinator, taskName, "", "", "", "", "",
 			fmt.Sprintf("Quota-cascaded @%s from %s -> %s (%s): family spillover", chosen.Name, prevLabel, sLabel, sEnum),
-			map[string]string{"from_model": prevLabel, "to_model": sLabel, "to_enum": sEnum, "to_alias": spillAlias, "bucket_id": sBid}, chosen.Name)
+			meta, chosen.Name)
 		if isBucketBlk(bid) || isFamFzn(fam) {
 			markDispatchDeferred(m, fam, bid)
 			return bid, fam, switched, true

@@ -1,6 +1,7 @@
 package swarm
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/reviewpolicy"
 )
@@ -221,6 +223,95 @@ func resolveModelSpecForSwarmWithGuide(query string, models []lsclient.ModelInfo
 		return alias, cEnum, cLabel, cFam, bucketID, cRank, true
 	}
 	return "", "", "", "", "", 0, false
+}
+
+func buildVerifiedModelChangeGuardLocked(
+	ls *liveSwarm,
+	mem *MemberRecord,
+	task *TaskRecord,
+	enum, label, requested, family, expectedPolicySHA string,
+	fallbackFrom3P, clearFallback bool,
+) (*modelguide.Advice, string, string, error) {
+	if ls == nil || mem == nil {
+		return nil, "", "", errors.New("automatic model change requires swarm and member")
+	}
+	policySHA := strings.TrimSpace(modelguide.EligibilityPolicySHA())
+	if policySHA == "" || modelguide.Err() != nil || modelguide.Active() == nil {
+		return nil, "", "", fmt.Errorf("automatic model change blocked: %s (policy unavailable)", modelguide.OutcomeHoldUnresolvedFacts)
+	}
+	if exp := strings.TrimSpace(expectedPolicySHA); exp != "" && exp != policySHA {
+		return nil, "", "", errors.New("automatic model change blocked: eligibility policy_sha256 mismatch")
+	}
+	cand := candidateMemberWithModel(mem, enum, label, requested)
+	if family != "" {
+		cand.ModelFamily = family
+		cand.ProviderFamily = family
+	}
+	if clearFallback {
+		cand.FallbackFrom3P = false
+		cand.OriginalModel = ""
+	} else if fallbackFrom3P {
+		cand.FallbackFrom3P = true
+	}
+	dec := memberEligibilityLocked(ls, &cand, task)
+	if !dec.Allowed {
+		return nil, "", "", checkEligibility(dec, mem.Role)
+	}
+	if dec.PolicySHA != policySHA {
+		return nil, "", "", errors.New("automatic model change blocked: eligibility policy_sha256 mismatch")
+	}
+	if _, wErr := checkMemberRequiredWitnessesEligibilityLocked(ls, &cand, policySHA); wErr != nil {
+		return nil, "", "", wErr
+	}
+	taskName := ""
+	if task != nil {
+		taskName = task.Name
+	}
+	baseMem := *mem
+	baseMem.ModelFamily = cand.ModelFamily
+	baseMem.ProviderFamily = cand.ProviderFamily
+	baseMem.FallbackFrom3P = cand.FallbackFrom3P
+	if err := checkMemberModelGuideLocked(ls, &baseMem, taskName, enum, label, requested); err != nil {
+		return nil, "", "", err
+	}
+	adv := eligibilityDecisionToAdvice(dec, dec.Advice.Work, dec.Advice.Model)
+	return &adv, dec.PolicySHA, policySHA, nil
+}
+
+func prepareAutomaticModelChangeGuardLocked(ls *liveSwarm, mem *MemberRecord, task *TaskRecord, ch *lifecycle.AutomaticModelChange) error {
+	if ch == nil {
+		return errors.New("automatic model change is required")
+	}
+	adv, gotSHA, wantSHA, err := buildVerifiedModelChangeGuardLocked(
+		ls, mem, task, ch.Enum, ch.Label, ch.Requested, ch.Family, ch.ExpectedPolicySHA,
+		ch.FallbackFrom3P, ch.Kind == lifecycle.ModelRestore,
+	)
+	if err != nil {
+		return err
+	}
+	ch.ModelGuide = adv
+	ch.PolicySHA = gotSHA
+	ch.ExpectedPolicySHA = wantSHA
+	ch.EnforceEligibility = true
+	return nil
+}
+
+func prepareMemberModelSwitchGuardLocked(ls *liveSwarm, mem *MemberRecord, task *TaskRecord, sw *lifecycle.MemberModelSwitch, clearFallback bool) error {
+	if sw == nil {
+		return errors.New("member model switch is required")
+	}
+	adv, gotSHA, wantSHA, err := buildVerifiedModelChangeGuardLocked(
+		ls, mem, task, sw.Enum, sw.Label, sw.Requested, sw.Family, sw.ExpectedPolicySHA,
+		false, clearFallback,
+	)
+	if err != nil {
+		return err
+	}
+	sw.ModelGuide = adv
+	sw.PolicySHA = gotSHA
+	sw.ExpectedPolicySHA = wantSHA
+	sw.EnforceEligibility = true
+	return nil
 }
 
 func (ls *liveSwarm) activeMemberTaskGenLocked(memberName, taskName string) uint64 {
@@ -692,7 +783,7 @@ func (m *Manager) maybeApplyVerifierTieringLocked(ls *liveSwarm, mem *MemberReco
 	prevLabel := nonEmpty(mem.ModelLabel, nonEmpty(mem.ModelRequested, "default"))
 	prevReq := nonEmpty(mem.ModelRequested, prevLabel)
 	now := m.nowForLineage().UTC()
-	next, applyErr := ls.aggregate.AdaptMemberModel(lifecycle.AutomaticModelChange{
+	ch := lifecycle.AutomaticModelChange{
 		Expected:       lifecycle.ObserveMemberModel(mem),
 		Kind:           lifecycle.ModelCascade,
 		Requested:      newAlias,
@@ -705,7 +796,11 @@ func (m *Manager) maybeApplyVerifierTieringLocked(ls *liveSwarm, mem *MemberReco
 		FallbackFrom3P: isGoogleFallback,
 		PreviousModel:  prevReq,
 		Now:            now,
-	})
+	}
+	if err := prepareAutomaticModelChangeGuardLocked(ls, mem, rec, &ch); err != nil {
+		return false
+	}
+	next, applyErr := ls.aggregate.AdaptMemberModel(ch)
 	if applyErr != nil {
 		return false
 	}

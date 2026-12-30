@@ -390,6 +390,42 @@ func (m *Manager) isLocalVerifierAutoScaleBlocked(family, modelAlias, bucketID s
 	return m.isLocalVerifierAutoScaleBlockedForSwarm(nil, family, modelAlias, bucketID, liveModels)
 }
 
+func (m *Manager) buildLocalVerifierAutoScaleCascadeRequest(alias string, reviewWork modelguide.Work, eligOpts eligibilityOptions) CascadeRequest {
+	guideAllowed := func(enum, label, candAlias string) bool {
+		postFam := inferModelFamily(label, enum, candAlias)
+		postMem := &MemberRecord{
+			Role: RoleVerifier, ModelEnum: enum, ModelLabel: label,
+			ModelRequested: nonEmpty(candAlias, enum), ModelFamily: postFam, ProviderFamily: postFam,
+		}
+		return evaluateEligibilityDecision(reviewWork, postMem, nil, eligOpts, enum, label, candAlias).Allowed
+	}
+	return CascadeRequest{
+		Requested:      alias,
+		Role:           RoleVerifier,
+		AllowSpillover: true,
+		Buckets:        m.bucketCtrl,
+		ModelProfile:   driverModelProfile(m.ls),
+		Congestion:     m.CongestionSnapshot(),
+		Now:            m.nowForLineage().UTC(),
+		GuideAllowed:   guideAllowed,
+		ModelsExplicit: true,
+	}
+}
+
+func (m *Manager) buildDeferredRestoreCascadeRequestLocked(ls *liveSwarm, mem *MemberRecord, congSnap CongestionSnapshot) CascadeRequest {
+	return CascadeRequest{
+		Requested:                mem.OriginalModel,
+		Role:                     RoleVerifier,
+		AllowSpillover:           true,
+		RequireStrictCrossFamily: true,
+		Buckets:                  m.bucketCtrl,
+		ModelProfile:             driverModelProfile(m.ls),
+		Congestion:               congSnap,
+		GuideAllowed:             memberGuidePredicateLocked(ls, mem, nil, false, true),
+		ModelsExplicit:           true,
+	}
+}
+
 func (m *Manager) isLocalVerifierAutoScaleBlockedForSwarm(poolLS *liveSwarm, family, modelAlias, bucketID string, liveModels []lsclient.ModelInfo) bool {
 	if m == nil {
 		return true
@@ -430,31 +466,46 @@ func (m *Manager) isLocalVerifierAutoScaleBlockedForSwarm(poolLS *liveSwarm, fam
 		if gErr != nil || len(eligibleModels) == 0 {
 			return true
 		}
-		dec, cErr := ResolveModelWithCascadeFromModels(eligibleModels, CascadeRequest{
-			Requested:      alias,
-			Role:           RoleVerifier,
-			AllowSpillover: true,
-			Buckets:        m.bucketCtrl,
-			ModelProfile:   driverModelProfile(m.ls),
-			Congestion:     m.CongestionSnapshot(),
-			Now:            m.nowForLineage().UTC(),
-		})
-		if errors.Is(cErr, ErrStrictCrossFamilyExhausted) {
+		dec, cErr := ResolveModelWithCascadeFromModels(eligibleModels, m.buildLocalVerifierAutoScaleCascadeRequest(alias, reviewWork, eligOpts))
+		if cErr != nil || dec.Resolved.Enum == "" {
 			return true
 		}
-		if cErr == nil {
-			if dec.FallbackFrom3P || (dec.Family != "" && !strings.EqualFold(dec.Family, family)) {
+		if dec.FallbackFrom3P || (dec.Family != "" && !strings.EqualFold(dec.Family, family)) {
+			return true
+		}
+		if dec.Cascaded && !strings.EqualFold(alias, dec.Resolved.Enum) && !strings.EqualFold(alias, dec.Alias) {
+			knownAlias := false
+			for _, md := range liveModels {
+				if strings.EqualFold(strings.TrimSpace(md.ModelEnum), alias) || strings.EqualFold(strings.TrimSpace(md.Label), alias) ||
+					slices.ContainsFunc(md.AliasHints, func(h string) bool { return strings.EqualFold(strings.TrimSpace(h), alias) }) {
+					knownAlias = true
+					break
+				}
+			}
+			if !knownAlias {
+				_, _, _, _, knownAlias = CanonicalModelSpec(alias)
+			}
+			if !knownAlias {
 				return true
 			}
-			postOpt := eligOpts
-			postOpt.IsFallback = dec.FallbackFrom3P
-			postFam := nonEmpty(dec.Family, inferModelFamily(dec.Resolved.Label, dec.Resolved.Enum, nonEmpty(dec.Alias, alias)))
-			postMem := &MemberRecord{
-				Role: RoleVerifier, ModelEnum: dec.Resolved.Enum, ModelLabel: dec.Resolved.Label,
-				ModelRequested: nonEmpty(dec.Alias, alias), ModelFamily: postFam, ProviderFamily: postFam,
-				FallbackFrom3P: dec.FallbackFrom3P,
+		}
+		postOpt := eligOpts
+		postOpt.IsFallback = dec.FallbackFrom3P
+		postFam := nonEmpty(dec.Family, inferModelFamily(dec.Resolved.Label, dec.Resolved.Enum, nonEmpty(dec.Alias, alias)))
+		postMem := &MemberRecord{
+			Role: RoleVerifier, ModelEnum: dec.Resolved.Enum, ModelLabel: dec.Resolved.Label,
+			ModelRequested: nonEmpty(dec.Alias, alias), ModelFamily: postFam, ProviderFamily: postFam,
+			FallbackFrom3P: dec.FallbackFrom3P,
+		}
+		if !evaluateEligibilityDecision(reviewWork, postMem, nil, postOpt, dec.Resolved.Enum, dec.Resolved.Label, dec.Alias).Allowed {
+			return true
+		}
+		if !strings.EqualFold(alias, dec.Resolved.Enum) && !strings.EqualFold(alias, dec.Alias) {
+			reqMem := &MemberRecord{
+				Role: RoleVerifier, ModelRequested: alias,
+				ModelFamily: family, ProviderFamily: family,
 			}
-			if !evaluateEligibilityDecision(reviewWork, postMem, nil, postOpt, dec.Resolved.Enum, dec.Resolved.Label, dec.Alias).Allowed {
+			if !evaluateEligibilityDecision(reviewWork, reqMem, nil, eligOpts, alias).Allowed {
 				return true
 			}
 		}
@@ -1262,16 +1313,11 @@ func (m *Manager) triggerDeferredDispatches(ctx context.Context) {
 					if gErr != nil || len(eligibleModels) == 0 {
 						continue
 					}
-					dec, rErr := ResolveModelWithCascadeFromModels(eligibleModels, CascadeRequest{
-						Requested:                mem.OriginalModel,
-						Role:                     RoleVerifier,
-						AllowSpillover:           true,
-						RequireStrictCrossFamily: true,
-						Buckets:                  m.bucketCtrl,
-						ModelProfile:             driverModelProfile(m.ls),
-						Congestion:               congSnap,
-					})
+					dec, rErr := ResolveModelWithCascadeFromModels(eligibleModels, m.buildDeferredRestoreCascadeRequestLocked(ls, mem, congSnap))
 					if rErr != nil || dec.Resolved.Enum == "" || !Is3PQuotaFamily(dec.Family) || dec.FallbackFrom3P {
+						continue
+					}
+					if !memberGuidePredicateLocked(ls, mem, nil, false, true)(mem.OriginalModel, "", mem.OriginalModel) {
 						continue
 					}
 					policySHA := modelguide.EligibilityPolicySHA()

@@ -535,6 +535,7 @@ func (m *Manager) deliverReviewSlotRepairWake(rc *durableRepairReceipt) (deliver
 		return true, false
 	}
 	sendModel := nonEmpty(liveEnum, staleEnum)
+	taskGen := rec.Generation
 	convID := nonEmpty(mem.ConversationID, rc.WakeConvID)
 	ls.mu.RUnlock()
 	if m.waker == nil || convID == "" {
@@ -550,6 +551,9 @@ func (m *Manager) deliverReviewSlotRepairWake(rc *durableRepairReceipt) (deliver
 		actionPrompt: rc.WakePrompt,
 		urgent:       true,
 		commitment:   true,
+		review:       true,
+		taskName:     rc.TaskName,
+		generation:   taskGen,
 	})
 	return true, false
 }

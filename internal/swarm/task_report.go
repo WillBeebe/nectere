@@ -1261,6 +1261,7 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 			urgent:       true, // 50ms urgent handoff to witness
 			commitment:   true,
 			freshStatus:  true,
+			review:       slices.Contains(rec.RequiredWitnesses, wn),
 			taskName:     taskName,
 			generation:   rec.Generation,
 			deliveryKey:  reportWakeDeliveryKey(taskName, rec.Generation, entry.Seq),

@@ -770,7 +770,7 @@ func (m *Manager) WatchObligations(
 				case tk.Status == TaskStatusReported || tk.Status == TaskStatusReviewed:
 					state = "pending"
 					if mem != nil && isRemoteSwarmMember(mem) && m != nil && m.dynamicModel != nil {
-						if pSnap, pOK := m.dynamicModel.latestFreshRemoteProgressForTask(swarmID, sl.CurrentMember, tk.Name, gen); pOK && remoteProgressRunnableForTaper(pSnap) {
+						if pSnap, pOK := m.dynamicModel.latestFreshRemoteProgressForTaskLocked(ls, swarmID, sl.CurrentMember, tk.Name, gen); pOK && remoteProgressRunnableForTaper(pSnap) {
 							state = "running"
 						}
 					}

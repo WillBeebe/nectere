@@ -1241,7 +1241,7 @@ func (m *Manager) applyPoolSwitchPreservingHistoryLocked(
 	if newBid == "" && m.bucketCtrl != nil {
 		newBid = m.bucketCtrl.BucketForModel(chosen.model.ModelEnum, newLabel)
 	}
-	next, err := ls.aggregate.AdaptMemberModel(lifecycle.AutomaticModelChange{
+	ch := lifecycle.AutomaticModelChange{
 		Expected:      lifecycle.ObserveMemberModel(mem),
 		Kind:          lifecycle.ModelCascade,
 		Requested:     nonEmpty(candAlias, chosen.model.ModelEnum),
@@ -1253,7 +1253,11 @@ func (m *Manager) applyPoolSwitchPreservingHistoryLocked(
 		UpdateBucket:  true,
 		PreviousModel: nonEmpty(prevReq, prevLabel),
 		Now:           now,
-	})
+	}
+	if err := prepareAutomaticModelChangeGuardLocked(ls, mem, ls.aggregate.Task(taskName), &ch); err != nil {
+		return QuotaTurnGuardResult{}, false
+	}
+	next, err := ls.aggregate.AdaptMemberModel(ch)
 	if err != nil {
 		return QuotaTurnGuardResult{}, false
 	}

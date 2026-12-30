@@ -1356,20 +1356,41 @@ func restoreMemberModelLocked(ls *liveSwarm, prev *MemberRecord, now time.Time) 
 	if cur == nil || cur.State == MemberStateKilled {
 		return cur
 	}
+	policySHA := strings.TrimSpace(modelguide.EligibilityPolicySHA())
+	if policySHA == "" || modelguide.Err() != nil || modelguide.Active() == nil {
+		return cur
+	}
+	var dec modelguide.EligibilityDecision
+	if prev.Role == RoleVerifier {
+		dec = ls.reviewEligibilityLocked(prev, nil)
+	} else {
+		dec = ls.eligibilityForTaskLocked(prev, nil)
+	}
+	if !dec.Allowed || dec.PolicySHA != policySHA {
+		return cur
+	}
+	if _, wErr := checkMemberRequiredWitnessesEligibilityLocked(ls, prev, policySHA); wErr != nil {
+		return cur
+	}
+	adv := eligibilityDecisionToAdvice(dec, dec.Advice.Work, dec.Advice.Model)
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
 	restored, err := ls.aggregate.SwitchMemberModel(lifecycle.MemberModelSwitch{
-		Expected:     lifecycle.ObserveEnrollment(cur),
-		Enum:         prev.ModelEnum,
-		Label:        prev.ModelLabel,
-		Requested:    prev.ModelRequested,
-		Family:       prev.ModelFamily,
-		CostTier:     prev.CostTier,
-		UpdateBucket: true,
-		BucketID:     prev.BucketID,
-		ExplicitPin:  prev.ExplicitModelPin,
-		Now:          now,
+		Expected:           lifecycle.ObserveEnrollment(cur),
+		Enum:               prev.ModelEnum,
+		Label:              prev.ModelLabel,
+		Requested:          prev.ModelRequested,
+		Family:             prev.ModelFamily,
+		CostTier:           prev.CostTier,
+		UpdateBucket:       true,
+		BucketID:           prev.BucketID,
+		ExplicitPin:        prev.ExplicitModelPin,
+		ModelGuide:         &adv,
+		PolicySHA:          dec.PolicySHA,
+		ExpectedPolicySHA:  policySHA,
+		EnforceEligibility: true,
+		Now:                now,
 	})
 	if err != nil {
 		return cur

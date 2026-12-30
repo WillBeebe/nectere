@@ -1972,8 +1972,8 @@ func (c *TurnLoopController) assignTasksToIdleWorkers(
 			if usedWorkers[workerName] {
 				continue
 			}
-			guardRes := c.mgr.GuardMemberTurn(ctx, swarmID, workerName, ce.TaskName)
-			if guardRes.Action == QuotaGuardActionStrictPin || guardRes.Action == QuotaGuardActionEscalate {
+			guardRes := c.mgr.GuardMemberTurn(ctx, swarmID, workerName, ce.TaskName, WithGuardModelsExplicit(c.mgr.recoveryModelsSnapshot()))
+			if guardRes.Action != QuotaGuardActionKeep && guardRes.Action != QuotaGuardActionSwitchPool {
 				reason := contract.EligibilityRejectQuotaBlocked
 				if guardRes.BlockedByStrictPin {
 					reason = contract.EligibilityRejectPinProtected
@@ -2767,10 +2767,12 @@ func (c *TurnLoopController) CheckAndRaceStalledTasks(ctx context.Context, swarm
 				SwarmID:        swarmID,
 				MemberName:     cand.assignee,
 				TaskName:       cand.name,
+				Models:         c.mgr.recoveryModelsSnapshot(),
+				ModelsExplicit: true,
 				Now:            now,
 				SkipAutoSwitch: true,
 			})
-			if wd.Stalled {
+			if wd.Stalled || wd.ShouldEscalate || (wd.Action != WatchdogActionOK && wd.Action != QuotaGuardActionKeep) {
 				stalled = true
 			}
 		}

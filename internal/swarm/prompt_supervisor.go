@@ -248,7 +248,7 @@ func (m *Manager) collectSupervisedMembers() []supervisedMember {
 			if !mem.WaitingExplicit && !isMemberProtectedFromTaper(mem, taperPol) {
 				comlinkOK := !isComlinkMember(mem) ||
 					(taperPol.ParentMidTaskComlinkEnabled && m.dynamicModel != nil &&
-						m.dynamicModel.hasFreshRemoteProgress(swarmID, mem.Name))
+						m.dynamicModel.hasFreshRemoteProgressLocked(ls, swarmID, mem.Name))
 				if comlinkOK {
 					if at := activeTaskByMember[mem.Name]; at != "" {
 						wmTaperEligible = true

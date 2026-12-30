@@ -403,8 +403,15 @@ func (m *Manager) SwitchModel(ctx context.Context, swarmID, callerConvID, target
 	if m.bucketCtrl != nil {
 		newBucketID = m.bucketCtrl.BucketForModel(nonEmpty(enum, modelQuery), label)
 	}
-	mem, switchErr := ls.aggregate.SwitchMemberModel(lifecycle.MemberModelSwitch{Expected: lifecycle.ObserveEnrollment(mem), Requested: modelQuery, Enum: enum, Label: label, Family: newFamily,
-		CostTier: CostTierFromRank(newRank), BucketID: newBucketID, UpdateBucket: m.bucketCtrl != nil, ExplicitPin: m.isCodexMember(mem) || (callerRec != nil && callerRec.Role == RoleCoordinator), Now: now})
+	sw := lifecycle.MemberModelSwitch{
+		Expected: lifecycle.ObserveEnrollment(mem), Requested: modelQuery, Enum: enum, Label: label, Family: newFamily,
+		CostTier: CostTierFromRank(newRank), BucketID: newBucketID, UpdateBucket: m.bucketCtrl != nil,
+		ExplicitPin: m.isCodexMember(mem) || (callerRec != nil && callerRec.Role == RoleCoordinator), Now: now,
+	}
+	if guardErr := prepareMemberModelSwitchGuardLocked(ls, mem, ls.primaryActiveTaskForMemberLocked(mem.Name), &sw, true); guardErr != nil {
+		return nil, guardErr
+	}
+	mem, switchErr := ls.aggregate.SwitchMemberModel(sw)
 	if switchErr != nil {
 		return nil, switchErr
 	}
@@ -640,12 +647,16 @@ func (m *Manager) tryAnnealMemberModelWithMinRankLocked(ls *liveSwarm, mem *Memb
 	if codex {
 		prevModelRef = nonEmpty(mem.ModelEnum, prevModelRef)
 	}
-	next, err := ls.aggregate.AdaptMemberModel(lifecycle.AutomaticModelChange{
+	ch := lifecycle.AutomaticModelChange{
 		Expected: lifecycle.ObserveMemberModel(mem), Kind: lifecycle.ModelAnneal,
 		Requested: nonEmpty(alias, nextEnum), Enum: nextEnum, Label: nextLabel,
 		Family: nonEmpty(nextFam, inferModelFamily(nextLabel, nextEnum, alias)), CostTier: CostTierFromRank(newRank),
 		BucketID: newBid, UpdateBucket: true, PreviousModel: prevModelRef, Now: now,
-	})
+	}
+	if err := prepareAutomaticModelChangeGuardLocked(ls, mem, rec, &ch); err != nil {
+		return false, ""
+	}
+	next, err := ls.aggregate.AdaptMemberModel(ch)
 	if err != nil {
 		return false, ""
 	}
@@ -799,11 +810,15 @@ func (manager *Manager) escalateMemberForTaskWithOptionsLocked(ls *liveSwarm, me
 				if rec != nil && rec.Generation > blockGen {
 					blockGen = rec.Generation
 				}
-				next, err := ls.aggregate.AdaptMemberModel(lifecycle.AutomaticModelChange{
+				ch := lifecycle.AutomaticModelChange{
 					Expected: lifecycle.ObserveMemberModel(mem), Kind: lifecycle.ModelReheat,
 					Requested: alias, Enum: nextEnum, Label: nextLabel, Family: nextFam, CostTier: CostTierFromRank(nextRank),
 					BucketID: nextBid, UpdateBucket: true, BlockGeneration: blockGen, Now: now,
-				})
+				}
+				if err := prepareAutomaticModelChangeGuardLocked(ls, mem, rec, &ch); err != nil {
+					return "", false
+				}
+				next, err := ls.aggregate.AdaptMemberModel(ch)
 				if err != nil {
 					return "", false
 				}
@@ -995,12 +1010,19 @@ func (manager *Manager) escalateMemberForTaskWithOptionsLocked(ls *liveSwarm, me
 	if rec != nil && rec.Generation > blockGen {
 		blockGen = rec.Generation
 	}
-	next, err := ls.aggregate.AdaptMemberModel(lifecycle.AutomaticModelChange{
+	ch := lifecycle.AutomaticModelChange{
 		Expected: lifecycle.ObserveMemberModel(mem), Kind: lifecycle.ModelEscalate,
 		Requested: alias, Enum: nextEnum, Label: nextLabel, Family: nextFam,
 		CostTier: CostTierFromRank(InferModelCostRank(nextLabel, nextEnum, alias)), BucketID: bucket, UpdateBucket: bc != nil,
 		FallbackFrom3P: fallbackFrom3P, PreviousModel: prevReq, BlockGeneration: blockGen, Now: now,
-	})
+	}
+	if err := prepareAutomaticModelChangeGuardLocked(ls, mem, rec, &ch); err != nil {
+		if reheatedLabel != "" {
+			return reheatedLabel, true
+		}
+		return "", false
+	}
+	next, err := ls.aggregate.AdaptMemberModel(ch)
 	if err != nil {
 		if reheatedLabel != "" {
 			return reheatedLabel, true
@@ -1199,12 +1221,16 @@ func (m *Manager) tryCascadeMemberModelLocked(ls *liveSwarm, mem *MemberRecord, 
 	prevLabel := nonEmpty(mem.ModelLabel, nonEmpty(mem.ModelRequested, "default"))
 	prevReq := nonEmpty(mem.ModelRequested, prevLabel)
 	now = m.nowForLineage().UTC()
-	next, applyErr := ls.aggregate.AdaptMemberModel(lifecycle.AutomaticModelChange{
+	ch := lifecycle.AutomaticModelChange{
 		Expected: lifecycle.ObserveMemberModel(mem), Kind: lifecycle.ModelCascade,
 		Requested: newAlias, Enum: dec.Resolved.Enum, Label: dec.Resolved.Label,
 		Family: nonEmpty(dec.Family, inferModelFamily(dec.Resolved.Label, dec.Resolved.Enum, newAlias)), CostTier: CostTierFromRank(newRank),
 		BucketID: newBid, UpdateBucket: true, FallbackFrom3P: dec.FallbackFrom3P, PreviousModel: prevReq, Now: now,
-	})
+	}
+	if err := prepareAutomaticModelChangeGuardLocked(ls, mem, rec, &ch); err != nil {
+		return false, ""
+	}
+	next, applyErr := ls.aggregate.AdaptMemberModel(ch)
 	if applyErr != nil {
 		return false, ""
 	}

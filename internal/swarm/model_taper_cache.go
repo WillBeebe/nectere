@@ -910,7 +910,7 @@ func (c *dynamicModelController) commitMidTaskSwitch(
 				}
 			}
 			prevEnumRaw, prevLabelRaw, prevReqRaw := curMem.ModelEnum, curMem.ModelLabel, curMem.ModelRequested
-			nextMem, adaptErr := ls.aggregate.AdaptMemberModel(lifecycle.AutomaticModelChange{
+			ch := lifecycle.AutomaticModelChange{
 				Expected:        lifecycle.ObserveMemberModel(curMem),
 				Kind:            kind,
 				Requested:       in.target.Alias,
@@ -923,7 +923,14 @@ func (c *dynamicModelController) commitMidTaskSwitch(
 				PreviousModel:   prevModelRef,
 				BlockGeneration: blockGen,
 				Now:             commitNow,
-			})
+			}
+			var (
+				nextMem  *MemberRecord
+				adaptErr = prepareAutomaticModelChangeGuardLocked(ls, curMem, curTask, &ch)
+			)
+			if adaptErr == nil {
+				nextMem, adaptErr = ls.aggregate.AdaptMemberModel(ch)
+			}
 			if adaptErr == nil && nextMem != nil {
 				curMem = nextMem
 				if c.mgr != nil {
