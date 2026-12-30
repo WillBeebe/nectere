@@ -289,7 +289,10 @@ func (s *stubLSAPI) HandlePermission(context.Context, string, string, uint32, bo
 func (s *stubLSAPI) GetModels(context.Context) ([]lsclient.ModelInfo, error) {
 	return []lsclient.ModelInfo{{Label: "Gemini Pro", ModelEnum: "MODEL_GEMINI_PRO"}}, nil
 }
-func (s *stubLSAPI) ResolveModel(_ context.Context, _ string) (lsclient.ResolvedModel, error) {
+func (s *stubLSAPI) ResolveModel(_ context.Context, q string) (lsclient.ResolvedModel, error) {
+	if enum, label, _, _, ok := swarm.CanonicalModelSpec(q); ok && enum != "" {
+		return lsclient.ResolvedModel{Enum: enum, Label: label}, nil
+	}
 	return lsclient.ResolvedModel{Label: "Gemini Pro", Enum: "MODEL_GEMINI_PRO"}, nil
 }
 func (s *stubLSAPI) GetCascadeTokenUsage(context.Context, string) (*lsclient.TokenUsage, error) {
