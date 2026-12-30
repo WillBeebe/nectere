@@ -29,8 +29,9 @@ const (
 	defaultHostMetricsTTL   = 5 * time.Second
 	defaultHostRepoTTL      = 60 * time.Second
 	defaultGoEnvTTL         = 5 * time.Minute
-	maxWarmRepoFingerprints = 8
-	maxHostMetricRepoScan   = 16
+	defaultHostRepoTimeout  = 3 * time.Second
+	maxWarmRepoFingerprints = 64
+	maxHostMetricRepoScan   = 128
 )
 
 type osHostMetrics struct {
@@ -63,6 +64,7 @@ type HostMetricsSnapshot struct {
 	DiskFreeBytes             uint64
 	GoCacheWarm               bool
 	WarmRepoFingerprints      []string
+	WarmReposComplete         bool
 	AvailableTools            []string
 	CollectedAt               time.Time
 }
@@ -92,16 +94,18 @@ type HostMetricsCollector struct {
 	collectMu sync.Mutex
 	mu        sync.Mutex
 
-	extraRepoDirs []string
-	extraRepoFPs  []string
-	lastAt        time.Time
-	lastSnap      HostMetricsSnapshot
-	prevCPU       procStatCPUSample
-	lastIdlePct   int
-	hasIdlePct    bool
+	extraRepoDirs         []string
+	extraRepoFPs          []string
+	extraRepoFPsTruncated bool
+	lastAt                time.Time
+	lastSnap              HostMetricsSnapshot
+	prevCPU               procStatCPUSample
+	lastIdlePct           int
+	hasIdlePct            bool
 
-	lastRepoAt  time.Time
-	lastRepoFPs []string
+	lastRepoAt           time.Time
+	lastRepoFPs          []string
+	lastRepoScanComplete bool
 
 	checkedGoBin   bool
 	hasGoBin       bool
@@ -139,8 +143,11 @@ func (c *HostMetricsCollector) SetRepoHints(knownFPs, extraDirs []string) {
 	defer c.mu.Unlock()
 	if len(knownFPs) == 0 && len(c.extraRepoFPs) == 0 {
 		// fast path: avoid empty map/slice alloc
+	} else if len(knownFPs) == 0 {
+		c.extraRepoFPs = nil
+		c.extraRepoFPsTruncated = false
 	} else {
-		c.extraRepoFPs = normalizeRepoFingerprintList(knownFPs)
+		c.extraRepoFPs, c.extraRepoFPsTruncated = normalizeRepoFingerprintListBounded(knownFPs)
 	}
 	if len(extraDirs) == 0 && len(c.extraRepoDirs) == 0 {
 		return
@@ -182,10 +189,12 @@ func (c *HostMetricsCollector) Collect(ctx context.Context) HostMetricsSnapshot 
 
 	now := c.now()
 	c.mu.Lock()
-	if !metricsTTLExpired(c.lastAt, now, c.opts.TTL) {
+	if !metricsTTLExpired(c.lastAt, now, c.opts.TTL) && !c.lastRepoAt.IsZero() {
 		snap := cloneHostMetricsSnapshot(c.lastSnap)
-		if len(c.extraRepoFPs) > 0 {
-			snap.WarmRepoFingerprints = mergeRepoFingerprints(c.extraRepoFPs, snap.WarmRepoFingerprints, maxWarmRepoFingerprints)
+		if len(c.extraRepoFPs) > 0 || c.extraRepoFPsTruncated {
+			merged, trunc := mergeRepoFingerprintsBounded(c.extraRepoFPs, c.lastRepoFPs, maxWarmRepoFingerprints)
+			snap.WarmRepoFingerprints = merged
+			snap.WarmReposComplete = c.lastRepoScanComplete && !c.extraRepoFPsTruncated && !trunc
 		}
 		c.mu.Unlock()
 		return snap
@@ -197,10 +206,12 @@ func (c *HostMetricsCollector) Collect(ctx context.Context) HostMetricsSnapshot 
 
 	now = c.now()
 	c.mu.Lock()
-	if !metricsTTLExpired(c.lastAt, now, c.opts.TTL) {
+	if !metricsTTLExpired(c.lastAt, now, c.opts.TTL) && !c.lastRepoAt.IsZero() {
 		snap := cloneHostMetricsSnapshot(c.lastSnap)
-		if len(c.extraRepoFPs) > 0 {
-			snap.WarmRepoFingerprints = mergeRepoFingerprints(c.extraRepoFPs, snap.WarmRepoFingerprints, maxWarmRepoFingerprints)
+		if len(c.extraRepoFPs) > 0 || c.extraRepoFPsTruncated {
+			merged, trunc := mergeRepoFingerprintsBounded(c.extraRepoFPs, c.lastRepoFPs, maxWarmRepoFingerprints)
+			snap.WarmRepoFingerprints = merged
+			snap.WarmReposComplete = c.lastRepoScanComplete && !c.extraRepoFPsTruncated && !trunc
 		}
 		c.mu.Unlock()
 		return snap
@@ -211,8 +222,10 @@ func (c *HostMetricsCollector) Collect(ctx context.Context) HostMetricsSnapshot 
 	hasPrevIdle := c.hasIdlePct
 	extraDirs := append([]string(nil), c.extraRepoDirs...)
 	extraFPs := append([]string(nil), c.extraRepoFPs...)
+	extraTrunc := c.extraRepoFPsTruncated
 	needRepoRefresh := metricsTTLExpired(c.lastRepoAt, now, c.opts.RepoTTL)
 	cachedRepoFPs := append([]string(nil), c.lastRepoFPs...)
+	cachedRepoComplete := c.lastRepoScanComplete
 	checkedGoBin := c.checkedGoBin
 	hasGoBin := c.hasGoBin
 	needGoEnv := opts.GoEnvFn != nil || metricsTTLExpired(c.lastGoEnvAt, now, defaultGoEnvTTL)
@@ -273,18 +286,21 @@ func (c *HostMetricsCollector) Collect(ctx context.Context) HostMetricsSnapshot 
 	tools := collectAvailableTools(goVer, opts.PermissionPolicy)
 
 	repoFPs := cachedRepoFPs
+	repoComplete := cachedRepoComplete
 	repoRefreshed := false
 	if needRepoRefresh {
-		probeCtx, cancel := boundedProbeContext(ctx, 1500*time.Millisecond)
+		probeCtx, cancel := boundedProbeContext(ctx, defaultHostRepoTimeout)
 		if opts.RepoFPFn != nil {
-			repoFPs = normalizeRepoFingerprintList(opts.RepoFPFn(probeCtx))
+			var trunc bool
+			repoFPs, trunc = normalizeRepoFingerprintListBounded(opts.RepoFPFn(probeCtx))
+			repoComplete = !trunc && probeCtx.Err() == nil
 		} else {
-			repoFPs = collectWarmRepoFingerprints(probeCtx, opts.DefaultGitDir, extraDirs, opts.RepoSearchRoots, maxWarmRepoFingerprints)
+			repoFPs, repoComplete = collectWarmRepoFingerprints(probeCtx, opts.DefaultGitDir, extraDirs, opts.RepoSearchRoots, maxWarmRepoFingerprints)
 		}
 		cancel()
 		repoRefreshed = true
 	}
-	mergedFPs := mergeRepoFingerprints(extraFPs, repoFPs, maxWarmRepoFingerprints)
+	mergedFPs, mergedTrunc := mergeRepoFingerprintsBounded(extraFPs, repoFPs, maxWarmRepoFingerprints)
 
 	snap := HostMetricsSnapshot{
 		CPUCores:                  osSample.CPUCores,
@@ -297,6 +313,7 @@ func (c *HostMetricsCollector) Collect(ctx context.Context) HostMetricsSnapshot 
 		DiskFreeBytes:             osSample.DiskFreeBytes,
 		GoCacheWarm:               goCacheWarm,
 		WarmRepoFingerprints:      mergedFPs,
+		WarmReposComplete:         repoComplete && !extraTrunc && !mergedTrunc,
 		AvailableTools:            tools,
 		CollectedAt:               now,
 	}
@@ -316,6 +333,7 @@ func (c *HostMetricsCollector) Collect(ctx context.Context) HostMetricsSnapshot 
 	if repoRefreshed {
 		c.lastRepoAt = now
 		c.lastRepoFPs = append([]string(nil), repoFPs...)
+		c.lastRepoScanComplete = repoComplete
 	}
 	c.lastAt = now
 	c.lastSnap = cloneHostMetricsSnapshot(snap)
@@ -391,9 +409,10 @@ func (c *HostMetricsCollector) WarmAsync(launch func(func(context.Context))) {
 				gotGoEnv = true
 			}
 		}
+		repoComplete := false
 		if needRepo && ctx.Err() == nil {
-			pCtx, cancel := boundedProbeContext(ctx, 1500*time.Millisecond)
-			repoFPs = collectWarmRepoFingerprints(pCtx, opts.DefaultGitDir, extraDirs, opts.RepoSearchRoots, maxWarmRepoFingerprints)
+			pCtx, cancel := boundedProbeContext(ctx, defaultHostRepoTimeout)
+			repoFPs, repoComplete = collectWarmRepoFingerprints(pCtx, opts.DefaultGitDir, extraDirs, opts.RepoSearchRoots, maxWarmRepoFingerprints)
 			cancel()
 			gotRepos = true
 		}
@@ -409,6 +428,7 @@ func (c *HostMetricsCollector) WarmAsync(launch func(func(context.Context))) {
 		}
 		if gotRepos {
 			c.lastRepoFPs = append([]string(nil), repoFPs...)
+			c.lastRepoScanComplete = repoComplete
 			c.lastRepoAt = probeNow
 		}
 		if !c.lastAt.IsZero() {
@@ -417,7 +437,9 @@ func (c *HostMetricsCollector) WarmAsync(launch func(func(context.Context))) {
 				c.lastSnap.AvailableTools = collectAvailableTools(c.cachedGoVer, opts.PermissionPolicy)
 			}
 			if gotRepos {
-				c.lastSnap.WarmRepoFingerprints = mergeRepoFingerprints(c.extraRepoFPs, c.lastRepoFPs, maxWarmRepoFingerprints)
+				merged, trunc := mergeRepoFingerprintsBounded(c.extraRepoFPs, c.lastRepoFPs, maxWarmRepoFingerprints)
+				c.lastSnap.WarmRepoFingerprints = merged
+				c.lastSnap.WarmReposComplete = c.lastRepoScanComplete && !c.extraRepoFPsTruncated && !trunc
 			}
 		}
 		c.mu.Unlock()
@@ -435,8 +457,10 @@ func (c *HostMetricsCollector) CollectFast(launch func(func(context.Context))) H
 	c.mu.Lock()
 	if !metricsTTLExpired(c.lastAt, now, c.opts.TTL) {
 		snap := cloneHostMetricsSnapshot(c.lastSnap)
-		if len(c.extraRepoFPs) > 0 {
-			snap.WarmRepoFingerprints = mergeRepoFingerprints(c.extraRepoFPs, snap.WarmRepoFingerprints, maxWarmRepoFingerprints)
+		if len(c.extraRepoFPs) > 0 || c.extraRepoFPsTruncated {
+			merged, trunc := mergeRepoFingerprintsBounded(c.extraRepoFPs, c.lastRepoFPs, maxWarmRepoFingerprints)
+			snap.WarmRepoFingerprints = merged
+			snap.WarmReposComplete = c.lastRepoScanComplete && !c.extraRepoFPsTruncated && !trunc
 		}
 		c.mu.Unlock()
 		return snap
@@ -446,7 +470,9 @@ func (c *HostMetricsCollector) CollectFast(launch func(func(context.Context))) H
 	prevIdle := c.lastIdlePct
 	hasPrevIdle := c.hasIdlePct
 	extraFPs := append([]string(nil), c.extraRepoFPs...)
+	extraTrunc := c.extraRepoFPsTruncated
 	cachedRepoFPs := append([]string(nil), c.lastRepoFPs...)
+	cachedRepoComplete := c.lastRepoScanComplete
 	checkedGoBin := c.checkedGoBin
 	hasGoBin := c.hasGoBin
 	goVer := c.cachedGoVer
@@ -485,6 +511,7 @@ func (c *HostMetricsCollector) CollectFast(launch func(func(context.Context))) H
 		}
 	}
 
+	mergedFastFPs, mergedFastTrunc := mergeRepoFingerprintsBounded(extraFPs, cachedRepoFPs, maxWarmRepoFingerprints)
 	snap := HostMetricsSnapshot{
 		CPUCores:                  osSample.CPUCores,
 		Load1mMilli:               osSample.Load1mMilli,
@@ -495,7 +522,8 @@ func (c *HostMetricsCollector) CollectFast(launch func(func(context.Context))) H
 		SwapUsedBytes:             osSample.SwapUsedBytes,
 		DiskFreeBytes:             osSample.DiskFreeBytes,
 		GoCacheWarm:               isGoCacheWarm(goCacheDir, goModCacheDir),
-		WarmRepoFingerprints:      mergeRepoFingerprints(extraFPs, cachedRepoFPs, maxWarmRepoFingerprints),
+		WarmRepoFingerprints:      mergedFastFPs,
+		WarmReposComplete:         cachedRepoComplete && !extraTrunc && !mergedFastTrunc,
 		AvailableTools:            collectAvailableTools(goVer, opts.PermissionPolicy),
 		CollectedAt:               now,
 	}
@@ -702,16 +730,18 @@ func collectAvailableTools(goMinorTag, permPolicy string) []string {
 	return tools
 }
 
-func collectWarmRepoFingerprints(ctx context.Context, defaultGitDir string, extraDirs, searchRoots []string, maxCount int) []string {
+func collectWarmRepoFingerprints(ctx context.Context, defaultGitDir string, extraDirs, searchRoots []string, maxCount int) ([]string, bool) {
 	if maxCount <= 0 {
-		return nil
+		return nil, false
 	}
-	seenDirs := make(map[string]struct{}, 16)
+	seenDirs := make(map[string]struct{}, 32)
 	seenFPs := make(map[string]struct{}, maxCount)
-	out := make([]string, 0, maxCount)
+	out := make([]string, 0, min(maxCount, 32))
+	complete := true
 	addRepo := func(raw string) bool {
 		if ctx != nil && ctx.Err() != nil {
-			return len(out) < maxCount
+			complete = false
+			return false
 		}
 		raw = strings.TrimSpace(raw)
 		if raw == "" {
@@ -724,6 +754,9 @@ func collectWarmRepoFingerprints(ctx context.Context, defaultGitDir string, extr
 		seenDirs[clean] = struct{}{}
 		perCtx, cancel := boundedProbeContext(ctx, 500*time.Millisecond)
 		top, fp := resolveLocalGitRepoDir(perCtx, clean)
+		if perCtx.Err() != nil {
+			complete = false
+		}
 		cancel()
 		if fp == "" {
 			return true
@@ -732,25 +765,31 @@ func collectWarmRepoFingerprints(ctx context.Context, defaultGitDir string, extr
 			seenDirs[filepath.Clean(top)] = struct{}{}
 		}
 		if _, ok := seenFPs[fp]; !ok {
+			if len(out) >= maxCount {
+				complete = false
+				return false
+			}
 			seenFPs[fp] = struct{}{}
 			out = append(out, fp)
 		}
-		return len(out) < maxCount
+		return true
 	}
 
 	if !addRepo(defaultGitDir) {
 		sort.Strings(out)
-		return out
+		return out, complete
 	}
 	for _, d := range extraDirs {
 		if !addRepo(d) {
 			sort.Strings(out)
-			return out
+			return out, complete
 		}
 	}
 	scanned := 0
-	for _, root := range searchRoots {
+	scanDirs := append(append([]string(nil), searchRoots...), collectRepoContainerDirs(searchRoots)...)
+	for _, root := range scanDirs {
 		if ctx != nil && ctx.Err() != nil {
+			complete = false
 			break
 		}
 		entries, err := os.ReadDir(root)
@@ -758,10 +797,6 @@ func collectWarmRepoFingerprints(ctx context.Context, defaultGitDir string, extr
 			continue
 		}
 		for _, e := range entries {
-			if scanned >= maxHostMetricRepoScan || len(out) >= maxCount {
-				sort.Strings(out)
-				return out
-			}
 			if !e.IsDir() && e.Type()&os.ModeSymlink == 0 {
 				continue
 			}
@@ -773,15 +808,23 @@ func collectWarmRepoFingerprints(ctx context.Context, defaultGitDir string, extr
 			if _, err := os.Stat(filepath.Join(cand, ".git")); err != nil {
 				continue
 			}
+			if _, dup := seenDirs[filepath.Clean(cand)]; dup {
+				continue
+			}
+			if scanned >= maxHostMetricRepoScan {
+				complete = false
+				sort.Strings(out)
+				return out, complete
+			}
 			scanned++
 			if !addRepo(cand) {
 				sort.Strings(out)
-				return out
+				return out, complete
 			}
 		}
 	}
 	sort.Strings(out)
-	return out
+	return out, complete
 }
 
 func normalizeAndCapStringsFedW5(xs []string, capLimit int) []string {
@@ -831,9 +874,9 @@ func normalizeUniquePaths(in []string) []string {
 	return normalizeAndCapStringsFedW5(cleaned, -1)
 }
 
-func normalizeRepoFingerprintList(in []string) []string {
+func normalizeRepoFingerprintListBounded(in []string) ([]string, bool) {
 	if len(in) == 0 {
-		return nil
+		return nil, false
 	}
 	trimmed := make([]string, 0, len(in))
 	for _, fp := range in {
@@ -841,12 +884,21 @@ func normalizeRepoFingerprintList(in []string) []string {
 			trimmed = append(trimmed, fp)
 		}
 	}
-	return normalizeAndCapStringsFedW5(trimmed, maxWarmRepoFingerprints)
+	dedup := normalizeAndCapStringsFedW5(trimmed, -1)
+	if len(dedup) > maxWarmRepoFingerprints {
+		return dedup[:maxWarmRepoFingerprints], true
+	}
+	return dedup, false
 }
 
 func mergeRepoFingerprints(primary, secondary []string, capLimit int) []string {
+	merged, _ := mergeRepoFingerprintsBounded(primary, secondary, capLimit)
+	return merged
+}
+
+func mergeRepoFingerprintsBounded(primary, secondary []string, capLimit int) ([]string, bool) {
 	if capLimit <= 0 {
-		return nil
+		return nil, len(primary) > 0 || len(secondary) > 0
 	}
 	merged := make([]string, 0, len(primary)+len(secondary))
 	for _, src := range [][]string{primary, secondary} {
@@ -856,7 +908,11 @@ func mergeRepoFingerprints(primary, secondary []string, capLimit int) []string {
 			}
 		}
 	}
-	return normalizeAndCapStringsFedW5(merged, capLimit)
+	dedup := normalizeAndCapStringsFedW5(merged, -1)
+	if len(dedup) > capLimit {
+		return dedup[:capLimit], true
+	}
+	return dedup, false
 }
 
 func resolveDiskStatPath(diskPath, defaultGitDir string) string {

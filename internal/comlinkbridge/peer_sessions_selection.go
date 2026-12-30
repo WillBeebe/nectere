@@ -1,8 +1,11 @@
 package comlinkbridge
 
 import (
+	"context"
 	"fmt"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
+	"reflect"
+	"slices"
 	"strings"
 	"time"
 )
@@ -463,6 +466,80 @@ func (f *PeerSessions) SelectHostForProfile(profile TaskProfile) ScoreHostResult
 	return res
 }
 
+func (f *PeerSessions) resolveRequiredRepoFPsForTask(swarmID, taskName, taskPrefix string) []string {
+	if f == nil {
+		return nil
+	}
+	sid := strings.TrimSpace(swarmID)
+	tName := strings.TrimSpace(taskName)
+	tPrefix := strings.TrimSpace(taskPrefix)
+	if sid == "" || (tName == "" && tPrefix == "") {
+		return nil
+	}
+	var getter swarmSnapshotGetter
+	if ops := f.remoteOperations(); ops != nil && ops.swarms != nil {
+		if rv := reflect.ValueOf(ops.swarms); rv.Kind() != reflect.Ptr || !rv.IsNil() {
+			getter, _ = ops.swarms.(swarmSnapshotGetter)
+		}
+	}
+	if getter == nil {
+		if api := f.resolvedSwarmAPI(); api != nil {
+			getter, _ = api.(swarmSnapshotGetter)
+		}
+	}
+	if getter == nil {
+		return nil
+	}
+	snap, ok := getter.GetSwarm(sid)
+	if !ok || snap == nil || len(snap.WorkspaceURIs) == 0 || len(snap.Tasks) == 0 {
+		return nil
+	}
+	var owned, read []string
+	appendTask := func(t *swarm.TaskRecord) {
+		if t == nil {
+			return
+		}
+		owned = append(owned, t.OwnedPaths...)
+		read = append(read, t.ReadPaths...)
+	}
+	if tName != "" {
+		t, exists := snap.Tasks[tName]
+		if !exists || t == nil {
+			return nil
+		}
+		appendTask(t)
+	} else {
+		names := make([]string, 0, len(snap.Tasks))
+		for name, t := range snap.Tasks {
+			if t == nil || !strings.HasPrefix(name, tPrefix) || swarm.IsTaskTerminalStatus(t.Status) {
+				continue
+			}
+			names = append(names, name)
+		}
+		if len(names) == 0 {
+			return nil
+		}
+		slices.Sort(names)
+		for _, name := range names {
+			appendTask(snap.Tasks[name])
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	repos, err := resolveTaskLocalGitReposFromURIs(ctx, snap.WorkspaceURIs, owned, read)
+	if err != nil || len(repos) == 0 {
+		return nil
+	}
+	fps := make([]string, 0, len(repos))
+	for _, r := range repos {
+		if fp := strings.TrimSpace(r.fp); fp != "" && !slices.Contains(fps, fp) {
+			fps = append(fps, fp)
+		}
+	}
+	slices.Sort(fps)
+	return fps
+}
+
 // SelectHostForTaskProfile implements swarm.RemoteHostTaskProfileSelector by adapting
 // swarm.RemoteHostProfileRequest onto SelectHostForProfile and returning a complete
 // swarm.RemoteHostProfileSelection.
@@ -479,6 +556,7 @@ func (f *PeerSessions) SelectHostForTaskProfile(req swarm.RemoteHostProfileReque
 		ModelFamily:             req.ModelFamily,
 		ModelBucket:             req.ModelBucket,
 		RepoFP:                  req.RepoFP,
+		RequiredRepoFPs:         f.resolveRequiredRepoFPsForTask(req.SwarmID, req.TaskName, req.TaskPrefix),
 		StickyPeer:              req.StickyPeer,
 		RequireGitRef:           req.RequireGitRef,
 		MinFreeSlots:            req.MinFreeSlots,
@@ -605,6 +683,7 @@ func (f *PeerSessions) SelectBestRemotePeer(req PeerSelectionRequest) (string, b
 		ModelFamily:           req.TargetFamily,
 		ModelBucket:           req.TargetBucket,
 		RepoFP:                req.RepoFP,
+		RequiredRepoFPs:       req.RequiredRepoFPs,
 		StickyPeer:            req.StickyPeer,
 		RequireGitRef:         req.RequireGitRef,
 		MinFreeSlots:          req.MinFreeSlots,

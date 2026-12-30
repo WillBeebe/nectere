@@ -204,6 +204,7 @@ type TaskProfile struct {
 	ModelFamily          string
 	ModelBucket          string
 	RepoFP               string
+	RequiredRepoFPs      []string
 	StickyPeer           string // prior winning PeerID ("local" or 128-char peer number)
 	RequireGitRef        bool
 	MinFreeSlots         int
@@ -409,7 +410,26 @@ var fedw5RejectReasons = [...]string{
 	"inbound_queue_full", "missing_git_ref_remote", "host_kind_mismatch", "missing_required_capability",
 	"missing_compute_quote", "insufficient_compute_credit", "", "missing_mode_b_tool",
 	"inbound_exec_sem_full", "low_avail_ram", "low_disk_space", "high_swap_low_ram",
-	"family_quota_exhausted", "bucket_quota_low",
+	"family_quota_exhausted", "bucket_quota_low", "missing_required_repo",
+}
+
+func requiredRepoMatch(warmFPs, requiredFPs []string, softRepoFP string) (hasReq, hasAll, warmMatch bool) {
+	soft := strings.TrimSpace(softRepoFP)
+	hasAll = true
+	for _, raw := range requiredFPs {
+		fp := strings.TrimSpace(raw)
+		if fp == "" {
+			continue
+		}
+		hasReq = true
+		if !slices.Contains(warmFPs, fp) {
+			hasAll = false
+		}
+	}
+	if !hasReq {
+		return false, true, soft != "" && slices.Contains(warmFPs, soft)
+	}
+	return true, hasAll, hasAll && (soft == "" || slices.Contains(warmFPs, soft))
 }
 
 // scoreSingleCandidate evaluates one host candidate via fedw5.
@@ -480,6 +500,7 @@ func scoreSingleCandidate(h *HostCandidate, cfg *scoreHostConfig, profile *TaskP
 	if !capInfo.UpdatedAt.IsZero() {
 		staleAgeNs = int64(cfg.now.Sub(capInfo.UpdatedAt))
 	}
+	hasReqRepos, hasAllRepos, warmRepoMatch := requiredRepoMatch(capInfo.WarmRepoFingerprints, profile.RequiredRepoFPs, profile.RepoFP)
 	out, err := fedw5.TryScoreSingleCandidate(fedw5.CandEvalIn{
 		IsLocal: h.IsLocal, Policy: cfg.policy, TaskKind: fedw5BoundToken(cfg.taskKind, "__other__"), IsModeB: cfg.isZeroTokenModeB,
 		Online: h.Online, ProtoVer: int64(h.ProtoVersion), ProtoV2: ComlinkProtoV2, ProtoV3: ComlinkProtoV3,
@@ -491,6 +512,7 @@ func scoreSingleCandidate(h *HostCandidate, cfg *scoreHostConfig, profile *TaskP
 		CpuCores: int64(capInfo.CPUCores), ReqGitRef: profile.RequireGitRef, SupportsGitRef: capInfo.SupportsGitRefRemote,
 		HasReqHk: reqHK != "", HasHkMatch: reqHK != "" && sliceContainsFold(capInfo.HostKinds, reqHK),
 		HasReqCaps: len(profile.RequiredCapabilities) > 0, HasAllCaps: len(profile.RequiredCapabilities) > 0 && hasAllCapabilitiesFold(capInfo.Capabilities, profile.RequiredCapabilities),
+		HasReqRepos: hasReqRepos, WarmReposComplete: capInfo.WarmReposComplete, HasAllRepos: hasAllRepos,
 		ComputeQuoteRej: quoteRej, NodeRej: nodeReject != "", NodeDelta: nodeDelta,
 		HasAvailTools: len(capInfo.AvailableTools) > 0, HasModeBTool: hasModeBTool(capInfo.AvailableTools, cfg.taskKind),
 		MemTotal: capInfo.MemTotalBytes, MemAvail: capInfo.MemAvailBytes, MinRam: cfg.minRAM,
@@ -500,7 +522,7 @@ func scoreSingleCandidate(h *HostCandidate, cfg *scoreHostConfig, profile *TaskP
 		CpuIdlePct: int64(capInfo.CPUIdlePct), Load1mMilli: capInfo.Load1mMilli, PsiMilli: capInfo.CPUPressureSomeAvg10Milli,
 		LocalPressure: profile.LocalUnderPressure, PrefRole: prefRoleF5, CandRole: candRoleF5, HeavyCompute: profile.HeavyCompute,
 		PrefHkMatch:   prefHK != "" && sliceContainsFold(capInfo.HostKinds, prefHK),
-		WarmRepoMatch: profile.RepoFP != "" && slices.Contains(capInfo.WarmRepoFingerprints, profile.RepoFP),
+		WarmRepoMatch: warmRepoMatch,
 		GoCacheWarm:   capInfo.GoCacheWarm, DualLaneReady: capInfo.DualLaneReady,
 		StickyMatch: profile.StickyPeer != "" && peerID == profile.StickyPeer,
 		WakeP95Ms:   capInfo.WakeP95Ms, RttMs: capInfo.RTTMs, ActiveWorkers: int64(capInfo.ActiveWorkers),
@@ -584,6 +606,10 @@ func scoreSingleCandidateFallback(
 	if len(profile.RequiredCapabilities) > 0 && !hasAllCapabilitiesFold(capInfo.Capabilities, profile.RequiredCapabilities) {
 		return 0, false, "missing_required_capability"
 	}
+	hasReqRepos, hasAllRepos, warmRepoMatch := requiredRepoMatch(capInfo.WarmRepoFingerprints, profile.RequiredRepoFPs, profile.RepoFP)
+	if !h.IsLocal && hasReqRepos && capInfo.WarmReposComplete && !hasAllRepos {
+		return 0, false, "missing_required_repo"
+	}
 	if !h.IsLocal && quoteReason != "" {
 		return 0, false, quoteReason
 	}
@@ -654,7 +680,7 @@ func scoreSingleCandidateFallback(
 	if prefHK != "" && sliceContainsFold(capInfo.HostKinds, prefHK) {
 		score += 140
 	}
-	if profile.RepoFP != "" && slices.Contains(capInfo.WarmRepoFingerprints, profile.RepoFP) {
+	if warmRepoMatch {
 		score += 150
 	}
 	if capInfo.GoCacheWarm {
@@ -1038,6 +1064,7 @@ type PeerSelectionRequest struct {
 	TaskKind             string
 	HeavyCompute         bool
 	RepoFP               string
+	RequiredRepoFPs      []string
 	StickyPeer           string
 	MinAvailRAMBytes     uint64
 	// NodeSelector / PreferredNodeSelector / Tolerations: see TaskProfile.

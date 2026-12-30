@@ -2,6 +2,7 @@ package comlinkbridge
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -262,15 +263,26 @@ func TestHostMetricsCollector_WarmRepoFingerprintsCap(t *testing.T) {
 	if !slices.Equal(snap.WarmRepoFingerprints, []string{wantFP}) {
 		t.Fatalf("WarmRepoFingerprints = %v, want [%s]", snap.WarmRepoFingerprints, wantFP)
 	}
+	if !snap.WarmReposComplete {
+		t.Fatalf("expected WarmReposComplete=true under cap, got false")
+	}
 
-	// Verify >8 FPs cap and deduplication via SetRepoHints.
-	collector.SetRepoHints([]string{"fp-z", "fp-a", "fp-b", "fp-c", "fp-d", "fp-e", "fp-f", "fp-g", "fp-h", "fp-i", wantFP}, nil)
+	// Verify >maxWarmRepoFingerprints FPs cap, deduplication, and truncation flag via SetRepoHints.
+	hints := make([]string, 0, maxWarmRepoFingerprints+6)
+	for i := 0; i < maxWarmRepoFingerprints+5; i++ {
+		hints = append(hints, fmt.Sprintf("fp-%03d", i))
+	}
+	hints = append(hints, wantFP, "fp-000")
+	collector.SetRepoHints(hints, nil)
 	snap2 := collector.Collect(context.Background())
 	if len(snap2.WarmRepoFingerprints) != maxWarmRepoFingerprints {
 		t.Fatalf("expected WarmRepoFingerprints capped at %d, got %d (%v)", maxWarmRepoFingerprints, len(snap2.WarmRepoFingerprints), snap2.WarmRepoFingerprints)
 	}
 	if !slices.IsSorted(snap2.WarmRepoFingerprints) {
 		t.Fatalf("expected sorted WarmRepoFingerprints, got %v", snap2.WarmRepoFingerprints)
+	}
+	if snap2.WarmReposComplete {
+		t.Fatalf("expected WarmReposComplete=false when capped, got true")
 	}
 }
 

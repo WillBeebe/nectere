@@ -106,6 +106,41 @@ func safeURIPathBasename(rawURI string) string {
 	return base
 }
 
+// collectRepoContainerDirs returns up to maxRepoSearchRoots immediate
+// non-hidden subdirectories of roots that are not themselves git repositories
+// (for example, a ~/repos/Catena container holding sibling repo clones).
+func collectRepoContainerDirs(roots []string) []string {
+	var containerDirs []string
+	seenContainer := make(map[string]struct{}, 8)
+	for _, root := range roots {
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			name := e.Name()
+			if name == "" || strings.HasPrefix(name, ".") || name == "node_modules" || name == "worktrees" {
+				continue
+			}
+			sub := filepath.Join(root, name)
+			if _, err := os.Stat(filepath.Join(sub, ".git")); err == nil {
+				continue
+			}
+			if _, dup := seenContainer[sub]; !dup {
+				seenContainer[sub] = struct{}{}
+				containerDirs = append(containerDirs, sub)
+				if len(containerDirs) >= maxRepoSearchRoots {
+					return containerDirs
+				}
+			}
+		}
+	}
+	return containerDirs
+}
+
 func resolveRepoByFingerprintInSearchRoots(ctx context.Context, wantFP string, wsURIs, roots []string) string {
 	wantFP = strings.TrimSpace(wantFP)
 	if wantFP == "" || len(roots) == 0 {
@@ -132,34 +167,7 @@ func resolveRepoByFingerprintInSearchRoots(ctx context.Context, wantFP string, w
 	if limit > maxProbeWorkspaceURIs {
 		limit = maxProbeWorkspaceURIs
 	}
-	var containerDirs []string
-	seenContainer := make(map[string]struct{}, 8)
-	for _, root := range roots {
-		entries, err := os.ReadDir(root)
-		if err != nil {
-			continue
-		}
-		for _, e := range entries {
-			if !e.IsDir() {
-				continue
-			}
-			name := e.Name()
-			if name == "" || strings.HasPrefix(name, ".") || name == "node_modules" || name == "worktrees" {
-				continue
-			}
-			sub := filepath.Join(root, name)
-			if _, err := os.Stat(filepath.Join(sub, ".git")); err == nil {
-				continue
-			}
-			if _, dup := seenContainer[sub]; !dup {
-				seenContainer[sub] = struct{}{}
-				containerDirs = append(containerDirs, sub)
-				if len(containerDirs) >= maxRepoSearchRoots {
-					break
-				}
-			}
-		}
-	}
+	containerDirs := collectRepoContainerDirs(roots)
 	for i := 0; i < limit; i++ {
 		base := safeURIPathBasename(wsURIs[i])
 		if base == "" {

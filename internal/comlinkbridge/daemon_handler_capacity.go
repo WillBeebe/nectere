@@ -291,6 +291,7 @@ func (h *InboundDaemonHandler) LocalCapacity() HostCapacity {
 		InboundActive:             inboundActive,
 		InboundMax:                cap(h.execSem),
 		WarmRepoFingerprints:      metricsSnap.WarmRepoFingerprints,
+		WarmReposComplete:         metricsSnap.WarmReposComplete,
 		GoCacheWarm:               metricsSnap.GoCacheWarm,
 		AvailableTools:            metricsSnap.AvailableTools,
 		UpdatedAt:                 time.Now().UTC(),

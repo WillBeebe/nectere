@@ -57,7 +57,7 @@ Use `nex_swarm_init(host_peer=...)` to create the swarm on Antigravity. Pass the
 4. Use `remote_id` for status, artifact reads, review, resolution and finish. Detach with `nex_swarm_join(action="leave", swarm_id=remote_id)`. Close any local swarm separately.
 
 ## Step 3 — Declare Tasks, Spawn & Claim
-1. **Tasks:** `nex_task_create(tasks=[...])` (`name`, `purpose`, `acceptance_criteria`, `cost_tier`, `witnesses`, `owned_paths`, `depends_on`, `required_agent`).
+1. **Tasks:** `nex_task_create(tasks=[...])` (`name`, `purpose`, `acceptance_criteria`, `cost_tier`, `witnesses`, `owned_paths`, `read_paths`, `depends_on`, `required_agent`). In multi-repo workspaces, always list cross-repo source inputs in `read_paths` (not just prose) so remote Comlink workers sync those repos and filter placement; pass `placement_policy: "local_only"` on `nex_swarm_init` when tasks reference local scratch worktrees or un-synced private repos.
 2. **Spawn:** `nex_worker_spawn(members=[...])` / `pools=[...]` (`n`, `role`, `model: "auto"`, `start_parked: true`, `task_prefix`, `witness_pool`, `transport: "auto"`).
 3. **Claim:** `nex_task_claim(task_name=...)`, `nex_task_claim(next_ready=true, task_prefix=..., include_upstream_artifacts=true)`, or `claims=[...]`.
 

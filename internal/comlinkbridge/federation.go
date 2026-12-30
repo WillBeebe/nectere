@@ -287,6 +287,7 @@ type HostCapacity struct {
 	InboundActive             int               `json:"inbound_active,omitempty"`
 	InboundMax                int               `json:"inbound_max,omitempty"`
 	WarmRepoFingerprints      []string          `json:"warm_repo_fps,omitempty"`
+	WarmReposComplete         bool              `json:"warm_repos_complete,omitempty"`
 	GoCacheWarm               bool              `json:"gocache_warm,omitempty"`
 	AvailableTools            []string          `json:"available_tools,omitempty"`
 	SpeculumOperatorID        string            `json:"speculum_operator_id,omitempty"`
