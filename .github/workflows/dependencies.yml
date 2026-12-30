@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   workflow_call:
+    inputs:
+      force_verify:
+        description: "Reusable-call marker; verify always runs unconditionally on workflow_call regardless of value"
+        type: boolean
+        default: true
   pull_request:
     branches: [main]
     paths:
@@ -11,6 +16,10 @@ on:
       - "go.sum"
       - "claude/tui/go.mod"
       - "claude/tui/go.sum"
+      - "**/go.mod"
+      - "**/go.sum"
+      - "**/*.go"
+      - "Makefile"
       - "sdk/**"
       - "integration/extcompat/**"
       - "extensions.lock.json"
@@ -82,7 +91,54 @@ jobs:
           base=$(git rev-parse --verify --end-of-options "${COMPARE_BASE}^{commit}")
           GOWORK=off go run ./cmd/depcheck --mode static --compare-base "$base"
 
+  verify-scope:
+    name: Detect dependency verification scope
+    if: github.event_name == 'pull_request' && !contains(toJSON(inputs), '"force_verify"')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    outputs:
+      run_verify: ${{ steps.scope.outputs.run_verify }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Classify changed paths for full verify matrix
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$BASE_SHA" ]]; then
+            echo "::error::missing pull_request base sha"
+            exit 1
+          fi
+          base=$(git rev-parse --verify --end-of-options "${BASE_SHA}^{commit}")
+          merge_base=$(git merge-base "$base" HEAD)
+          changed="$RUNNER_TEMP/changed-paths.z"
+          git diff --name-only --no-renames -z "$merge_base" HEAD > "$changed"
+          run_verify=false
+          while IFS= read -r -d '' path; do
+            case "$path" in
+              go.mod|go.sum|*/go.mod|*/go.sum|\
+              sdk/*|integration/extcompat/*|\
+              extensions.lock.json|extensions/*|\
+              docs/dependencies.md|cmd/depcheck/*|\
+              internal/scripttools/depcheck/*|\
+              .github/workflows/dependencies.yml|Makefile)
+                run_verify=true
+                printf 'Full verify triggered by: %q\n' "$path"
+                break
+                ;;
+            esac
+          done < "$changed"
+          echo "run_verify=${run_verify}" >> "$GITHUB_OUTPUT"
+
   verify:
+    needs: [verify-scope]
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || contains(toJSON(inputs), '"force_verify"') || (needs.verify-scope.result == 'success' && needs.verify-scope.outputs.run_verify == 'true')) }}
     strategy:
       fail-fast: false
       matrix:
