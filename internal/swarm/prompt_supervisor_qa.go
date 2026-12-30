@@ -109,6 +109,48 @@ func (s *swarmPromptSupervisor) ensureSupervisorConv(ctx context.Context, target
 	return cid, resolved.Enum, resolved.Label, true, nil
 }
 
+func (s *swarmPromptSupervisor) checkPlanModelEligibility(target swarmruntime.SupervisedMember, planModel, planLabel string) error {
+	if s == nil || s.mgr == nil {
+		return nil
+	}
+	pm := strings.TrimSpace(planModel)
+	if pm == "" {
+		return fmt.Errorf("supervisor turn blocked: missing plan model")
+	}
+	ls, err := s.mgr.getLiveShallow(target.SwarmID)
+	if err != nil {
+		return fmt.Errorf("supervisor turn blocked: swarm %q unavailable: %w", target.SwarmID, err)
+	}
+	s.mgr.refreshChildEligibilitySnapshot(ls)
+	ls.mu.RLock()
+	defer ls.mu.RUnlock()
+	if !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive {
+		return fmt.Errorf("supervisor turn blocked: swarm %q is not active", target.SwarmID)
+	}
+	normName := normalizeMemberName(target.MemberName)
+	if normName == "" {
+		return fmt.Errorf("supervisor turn blocked: missing target member name")
+	}
+	mem := ls.aggregate.Member(normName)
+	if mem == nil {
+		return fmt.Errorf("supervisor turn blocked: target member @%s not found", target.MemberName)
+	}
+	if mem.State == MemberStateKilled {
+		return fmt.Errorf("supervisor turn blocked: target member @%s is killed", mem.Name)
+	}
+	cand := *mem
+	// planModel is the supervisor turn's own model, not a worker fallback override.
+	cand.FallbackFrom3P = false
+	if cand.Transport == TransportExec || EffectiveQuotaClass(cand.QuotaClass, cand.Role) == QuotaClassZeroToken {
+		cand.Transport = TransportLocal
+		cand.QuotaClass = ""
+	}
+	if _, eErr := ls.checkMemberExecutionEligibilityLocked(&cand, target.ActiveTaskName, cand.Role == RoleVerifier, pm, strings.TrimSpace(planLabel), pm); eErr != nil {
+		return fmt.Errorf("supervisor turn blocked: plan model %q ineligible for @%s: %w", pm, cand.Name, eErr)
+	}
+	return nil
+}
+
 func (s *swarmPromptSupervisor) answerWorkerQuestions(ctx context.Context, target swarmruntime.SupervisedMember, ws lsclient.WaitingStep) ([]lsclient.AskQuestionEntry, string) {
 	out := make([]lsclient.AskQuestionEntry, len(ws.Questions))
 	copy(out, ws.Questions)
@@ -130,9 +172,14 @@ func (s *swarmPromptSupervisor) answerWorkerQuestions(ctx context.Context, targe
 
 		prompt := swarmruntime.PrepareSupervisorPrompt(target.SwarmID, target.SwarmGoal, target.MemberName, ws.Questions)
 		slk := s.swarmLock(target.SwarmID)
-		runTurn := func(planModel string) (string, error) {
+		runTurn := func(planModel, planLabel string) (string, error) {
 			slk.Lock()
 			defer slk.Unlock()
+			if s.mgr != nil {
+				if eErr := s.checkPlanModelEligibility(target, planModel, planLabel); eErr != nil {
+					return "", eErr
+				}
+			}
 			msgID := fmt.Sprintf("nectere-supervise-%s-%s-%d-%s", target.SwarmID, ws.ConversationID, ws.StepIndex, sanitizeName(planModel))
 			if sErr := s.ls.SendUserCascadeMessage(ctx, lsclient.SendMessageParams{
 				CascadeID:       cid,
@@ -180,11 +227,11 @@ func (s *swarmPromptSupervisor) answerWorkerQuestions(ctx context.Context, targe
 		}
 
 		initialIsLite := InferModelCostRank(modelLabel, modelEnum, "") == 1
-		reply, turnErr := runTurn(modelEnum)
+		reply, turnErr := runTurn(modelEnum, modelLabel)
 		if turnErr != nil {
 			if initialIsLite {
 				if fb, fbErr := s.ls.ResolveModel(ctx, "flash-next"); fbErr == nil && fb.Enum != "" && fb.Enum != modelEnum {
-					if retryReply, retryErr := runTurn(fb.Enum); retryErr == nil && applyAnswers(retryReply) {
+					if retryReply, retryErr := runTurn(fb.Enum, fb.Label); retryErr == nil && applyAnswers(retryReply) {
 						source = "supervisor_spillover"
 					}
 				}
@@ -193,7 +240,7 @@ func (s *swarmPromptSupervisor) answerWorkerQuestions(ctx context.Context, targe
 			source = "supervisor_primary"
 		} else {
 			if coordRes, cErr := s.ls.ResolveModel(ctx, schema.DefaultCoordinatorModel); cErr == nil && coordRes.Enum != "" && coordRes.Enum != modelEnum {
-				if retryReply, retryErr := runTurn(coordRes.Enum); retryErr == nil && applyAnswers(retryReply) {
+				if retryReply, retryErr := runTurn(coordRes.Enum, coordRes.Label); retryErr == nil && applyAnswers(retryReply) {
 					source = "supervisor_coord_retry"
 				}
 			}

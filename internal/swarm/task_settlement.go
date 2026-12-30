@@ -724,7 +724,7 @@ func (m *Manager) autoReclaimRejectedTaskLocked(ls *liveSwarm, caller, taskName,
 			if m.maybeCascadeRemoteWorkerForDispatchLocked(ls, am, taskName) {
 				am = ls.aggregate.Member(autoReclaimAssignee)
 				if am == nil || !ls.eligibilityForTaskLocked(am, rec).Allowed {
-					am = restoreMemberModelLocked(ls, prevAM, now)
+					am = restoreMemberModelForTaskLocked(ls, prevAM, rec, now)
 				} else {
 					reclaimReason += fmt.Sprintf(" [quota-cascaded @%s -> %s]", autoReclaimAssignee, am.ModelLabel)
 				}
@@ -740,7 +740,7 @@ func (m *Manager) autoReclaimRejectedTaskLocked(ls *liveSwarm, caller, taskName,
 			if newLabel, escalated := m.escalateMemberForTaskWithOptionsLocked(ls, autoReclaimAssignee, escReason, rec, escPlan.JumpToCeiling, req.liveCodexModels); escalated {
 				am = ls.aggregate.Member(autoReclaimAssignee)
 				if am == nil || !ls.eligibilityForTaskLocked(am, rec).Allowed {
-					am = restoreMemberModelLocked(ls, prevAM, now)
+					am = restoreMemberModelForTaskLocked(ls, prevAM, rec, now)
 				} else {
 					if cur := ls.aggregate.Member(autoReclaimAssignee); cur != nil && cur.AnnealBlockedGen < nextGen {
 						setBlock(cur)

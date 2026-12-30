@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 	swarmruntime "github.com/WillBeebe/nectere/v2/internal/swarm/runtime"
@@ -70,13 +71,30 @@ func (m *Manager) PostBoard(req PostBoardRequest) (*BoardEntry, error) {
 	if !req.Silent {
 		m.refreshCodexRouting()
 	}
+	taskName := sanitizeName(req.TaskName)
+	m.refreshChildEligibilitySnapshot(ls)
 	ls.mu.Lock()
+	if mem := ls.aggregate.Member(caller); mem != nil {
+		if gErr := checkMemberCursorGuard(mem.Name, "record board post", ls.cursorGuardLocked(mem, taskName, mem.Role == RoleVerifier)); gErr != nil {
+			ls.mu.Unlock()
+			return nil, gErr
+		}
+	}
 	receipt, err := ls.coordinateLocked(&ls.mu, localCommand{Op: "board_post", From: caller, Request: req}, req.CallerConvID, nil)
 	if err != nil {
 		ls.mu.Unlock()
 		return nil, err
 	}
 	now := m.nowForLineage().UTC()
+	mem := ls.aggregate.Member(caller)
+	if mem == nil {
+		ls.mu.Unlock()
+		return nil, fmt.Errorf("member @%s is not enrolled", caller)
+	}
+	if _, pErr := ls.aggregate.RecordBoardPostGuarded(lifecycle.ObserveEnrollment(mem), now, ls.cursorGuardLocked(mem, taskName, mem.Role == RoleVerifier)); pErr != nil {
+		ls.mu.Unlock()
+		return nil, pErr
+	}
 	effectiveTTL, recordTTL, downgradeSilent := ls.resolveThreadTTLLocked(threadID, req.TTLHops, req.Silent, intent)
 	effectiveSilent := req.Silent || downgradeSilent
 	urgentPeer := !effectiveSilent && (intent == BoardIntentRequestReply || intent == BoardIntentCritique) && effectiveTTL > 0
@@ -109,10 +127,6 @@ func (m *Manager) PostBoard(req PostBoardRequest) (*BoardEntry, error) {
 		}
 	} else if len(req.Notify) > 0 {
 		setMeta("notify", strings.Join(effectiveMentions, ","))
-	}
-
-	if mem := ls.aggregate.Member(caller); mem != nil {
-		_, _ = ls.aggregate.RecordBoardPost(lifecycle.ObserveEnrollment(mem), now)
 	}
 
 	swarmID := ls.aggregate.SwarmID()
@@ -919,6 +933,79 @@ func memberWakeMode(requested, caller string) (string, error) {
 	}
 }
 
+func (ls *liveSwarm) memberHasBoundWorkLocked(mem *MemberRecord, taskName string) bool {
+	if ls == nil || mem == nil || !ls.aggregate.Hydrated() {
+		return true
+	}
+	if len(ls.aggregate.ActiveAssignments(mem.Name)) > 0 {
+		return true
+	}
+	if inf := ls.inFlightClaimByAssignee[mem.Name]; inf != "" {
+		if t := ls.aggregate.Task(inf); t != nil && !IsTaskTerminalStatus(t.Status) {
+			return true
+		}
+	}
+	for _, tn := range ls.aggregate.TaskOrder() {
+		t := ls.aggregate.Task(tn)
+		if t == nil || (t.Status != TaskStatusActive && t.Status != TaskStatusReported && t.Status != TaskStatusReviewed) {
+			continue
+		}
+		if slices.Contains(t.RequiredWitnesses, mem.Name) && !hasMemberReviewedTask(t, mem.Name) {
+			return true
+		}
+	}
+	if tn := sanitizeName(taskName); tn != "" {
+		if t := ls.aggregate.Task(tn); t != nil && !IsTaskTerminalStatus(t.Status) {
+			return true
+		}
+	}
+	return false
+}
+
+// cursorGuardLocked wraps memberCursorGuardLocked for wait/post cursor
+// transitions. When a non-verifier member has no bound tasks or reviews inside
+// a child swarm whose inherited lineage scope is strictly read-only, evaluate
+// the unbound read-only variant so wait/post transitions do not trip a spurious
+// write-vs-read-only scope violation.
+func (ls *liveSwarm) cursorGuardLocked(mem *MemberRecord, taskName string, isReview bool) lifecycle.MemberCursorGuard {
+	guard := ls.memberCursorGuardLocked(mem, taskName, isReview)
+	if guard.Allowed || mem == nil || mem.State == MemberStateKilled || isReview || mem.Role == RoleVerifier {
+		return guard
+	}
+	if guard.Code != modelguide.OutcomeDenyExistingPolicy || EffectiveQuotaClass(mem.QuotaClass, mem.Role) == QuotaClassZeroToken {
+		return guard
+	}
+	if ls.memberHasBoundWorkLocked(mem, taskName) {
+		return guard
+	}
+	opt := ls.eligibilityOptionsForTaskLocked(mem, nil)
+	if !inheritedScopeIsReadOnly(opt) {
+		return guard
+	}
+	wantSHA := strings.TrimSpace(modelguide.EligibilityPolicySHA())
+	dec := eligibilityForUnboundMember(mem, true, opt)
+	return lifecycle.MemberCursorGuard{
+		PolicySHA:         dec.PolicySHA,
+		ExpectedPolicySHA: wantSHA,
+		Code:              dec.Code,
+		Reason:            nonEmpty(strings.TrimSpace(dec.Error), dec.Reason),
+		Allowed:           dec.Allowed && wantSHA != "" && strings.TrimSpace(dec.PolicySHA) == wantSHA,
+	}
+}
+
+func checkMemberCursorGuard(memberName, op string, guard lifecycle.MemberCursorGuard) error {
+	gotSHA := strings.TrimSpace(guard.PolicySHA)
+	wantSHA := strings.TrimSpace(guard.ExpectedPolicySHA)
+	if wantSHA == "" || gotSHA == "" || gotSHA != wantSHA {
+		return fmt.Errorf("cannot %s @%s: stale or missing eligibility policy digest (got=%q want=%q)", op, memberName, gotSHA, wantSHA)
+	}
+	if !guard.Allowed {
+		detail := nonEmpty(strings.TrimSpace(guard.Reason), nonEmpty(strings.TrimSpace(guard.Code), "eligibility denied"))
+		return fmt.Errorf("cannot %s @%s: %s", op, memberName, detail)
+	}
+	return nil
+}
+
 // CoordinatorWaitStatus inspects work and the board head together without parking
 // the coordinator or advancing its board cursor. Codex uses this to keep the
 // user-owned chat in the foreground while workers run.
@@ -931,6 +1018,7 @@ func (m *Manager) CoordinatorWaitStatus(swarmID, callerConvID, wakeMode string) 
 	if err != nil {
 		return nil, 0, err
 	}
+	m.refreshChildEligibilitySnapshot(ls)
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
 	mem := ls.aggregate.Member(caller)
@@ -940,10 +1028,11 @@ func (m *Manager) CoordinatorWaitStatus(swarmID, callerConvID, wakeMode string) 
 	if mem.WaitingExplicit {
 		// A coordinator resuming from an earlier parked turn has the same
 		// foreground ownership. Preserve unread board entries for its review.
-		mem, err = ls.aggregate.ApplyMemberWait(lifecycle.MemberWaitCommand{
+		guard := ls.cursorGuardLocked(mem, "", mem.Role == RoleVerifier)
+		mem, err = ls.aggregate.ApplyMemberWaitGuarded(lifecycle.MemberWaitCommand{
 			Expected: lifecycle.ObserveEnrollment(mem), Decision: lifecycle.WaitBlocked,
 			WakeMode: mode, Now: m.nowForLineage().UTC(),
-		})
+		}, guard)
 		if err != nil {
 			return nil, 0, err
 		}
@@ -1020,7 +1109,8 @@ func (m *Manager) MarkWaitWithOptions(swarmID, callerConvID, wakeMode string, op
 	}
 	refuseBlockingLocked := func(mem *MemberRecord, pending *PendingWork, maxMentionSeq uint64, now time.Time) (*WaitResult, error) {
 		// Refuse to park! Never set WaitingExplicit=true and never swallow unread entries beyond what we return.
-		updated, err := ls.aggregate.ApplyMemberWait(lifecycle.MemberWaitCommand{Expected: lifecycle.ObserveEnrollment(mem), Decision: lifecycle.WaitBlocked, WakeMode: mode, MentionSeq: maxMentionSeq, Now: now})
+		guard := ls.cursorGuardLocked(mem, "", mem.Role == RoleVerifier)
+		updated, err := ls.aggregate.ApplyMemberWaitGuarded(lifecycle.MemberWaitCommand{Expected: lifecycle.ObserveEnrollment(mem), Decision: lifecycle.WaitBlocked, WakeMode: mode, MentionSeq: maxMentionSeq, Now: now}, guard)
 		if err != nil {
 			eff := ls.takePostUnlockEffectsLocked()
 			ls.mu.Unlock()
@@ -1073,6 +1163,7 @@ func (m *Manager) MarkWaitWithOptions(swarmID, callerConvID, wakeMode string, op
 		return pw, maxSeq
 	}
 
+	m.refreshChildEligibilitySnapshot(ls)
 	ls.mu.Lock()
 	mem := ls.aggregate.Member(caller)
 	if mem == nil || mem.State == MemberStateKilled {
@@ -1096,7 +1187,8 @@ func (m *Manager) MarkWaitWithOptions(swarmID, callerConvID, wakeMode string, op
 			reason = fmt.Sprintf("SWARM NEEDS ATTENTION: no active or pending tasks remain; %d rejected task(s) await action (%s) -- revise/reclaim via nex_task_mutate(action=\"update\") + nex_task_claim, supersede/cancel via nex_task_resolve, or close via nex_worker_manage(action=\"finish\", status=\"completed\"|\"cancelled\", kill_members=true)", len(rejected), strings.Join(rejected, ", "))
 		}
 		if reason != "" {
-			mem, err = ls.aggregate.ApplyMemberWait(lifecycle.MemberWaitCommand{Expected: lifecycle.ObserveEnrollment(mem), Decision: lifecycle.WaitWorkReady, WakeMode: mode, Now: now})
+			guard := ls.cursorGuardLocked(mem, "", mem.Role == RoleVerifier)
+			mem, err = ls.aggregate.ApplyMemberWaitGuarded(lifecycle.MemberWaitCommand{Expected: lifecycle.ObserveEnrollment(mem), Decision: lifecycle.WaitWorkReady, WakeMode: mode, Now: now}, guard)
 			if err != nil {
 				ls.mu.Unlock()
 				return nil, err
@@ -1144,6 +1236,7 @@ func (m *Manager) MarkWaitWithOptions(swarmID, callerConvID, wakeMode string, op
 				unlockedForStartEval = true
 				ls.mu.Unlock()
 				_, _ = m.dynamicModel.EvaluateTaskStart(context.Background(), evalSwarmID, candName, caller)
+				m.refreshChildEligibilitySnapshot(ls)
 				ls.mu.Lock()
 				if !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive {
 					eff := ls.takePostUnlockEffectsLocked()
@@ -1199,9 +1292,12 @@ func (m *Manager) MarkWaitWithOptions(swarmID, callerConvID, wakeMode string, op
 				if curMem := ls.aggregate.Member(caller); curMem != nil {
 					mem = curMem
 				}
-				mem, err = ls.aggregate.ApplyMemberWait(lifecycle.MemberWaitCommand{Expected: lifecycle.ObserveEnrollment(mem), Decision: lifecycle.WaitWorkReady, WakeMode: mode, Now: now})
+				guard := ls.cursorGuardLocked(mem, claimed.Name, false)
+				mem, err = ls.aggregate.ApplyMemberWaitGuarded(lifecycle.MemberWaitCommand{Expected: lifecycle.ObserveEnrollment(mem), Decision: lifecycle.WaitWorkReady, WakeMode: mode, Now: now}, guard)
 				if err != nil {
+					eff := ls.takePostUnlockEffectsLocked()
 					ls.mu.Unlock()
+					m.runPostUnlockEffects(eff)
 					return nil, err
 				}
 				ls.dirtySet.MarkMeta()
@@ -1261,7 +1357,8 @@ func (m *Manager) MarkWaitWithOptions(swarmID, callerConvID, wakeMode string, op
 	if prevPendingSeq > prevReadSeq && convIDForWake != "" {
 		flushSeq = prevPendingSeq
 	}
-	mem, err = ls.aggregate.ApplyMemberWait(lifecycle.MemberWaitCommand{
+	guard := ls.cursorGuardLocked(mem, "", mem.Role == RoleVerifier)
+	mem, err = ls.aggregate.ApplyMemberWaitGuarded(lifecycle.MemberWaitCommand{
 		Expected:        lifecycle.ObserveEnrollment(mem),
 		Decision:        lifecycle.WaitPark,
 		WakeMode:        mode,
@@ -1271,7 +1368,7 @@ func (m *Manager) MarkWaitWithOptions(swarmID, callerConvID, wakeMode string, op
 		BlockedOnMember: opts.BlockedOnMember,
 		MaxWaitSec:      opts.MaxWaitSec,
 		Now:             now,
-	})
+	}, guard)
 	if err != nil {
 		eff := ls.takePostUnlockEffectsLocked()
 		ls.mu.Unlock()

@@ -1286,7 +1286,7 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 				if m.maybeCascadeRemoteVerifierForDispatchLocked(ls, wm, taskName) {
 					cascadedRemote, wm = true, cmp.Or(ls.aggregate.Member(wn), wm)
 					if !isCoordNotifyOnly && !evalMentionEligibility(wn, wm).Allowed {
-						wm = restoreMemberModelLocked(ls, prevWM, now)
+						wm = restoreMemberModelForTaskLocked(ls, prevWM, rec, now)
 					}
 				}
 				if !isCoordNotifyOnly && (wm == nil || !evalMentionEligibility(wn, wm).Allowed) {
@@ -1319,7 +1319,7 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 			if m.maybeCascadeLocalVerifierForDispatchLocked(ls, wm, taskName) || m.maybeApplyVerifierTieringLocked(ls, wm, rec) {
 				cascadedRemote, wm = true, cmp.Or(ls.aggregate.Member(wn), wm)
 				if !isCoordNotifyOnly && !evalMentionEligibility(wn, wm).Allowed {
-					wm = restoreMemberModelLocked(ls, prevWM, now)
+					wm = restoreMemberModelForTaskLocked(ls, prevWM, rec, now)
 				}
 			}
 			var revDec modelguide.EligibilityDecision

@@ -779,7 +779,63 @@ func (m *Manager) MarkWaitMulti(convID, swarmScope, wakeMode string) (*WaitResul
 	return m.MarkWaitMultiWithOptions(convID, swarmScope, wakeMode, WaitOptions{})
 }
 
+type stagedMultiWait struct {
+	ls             *liveSwarm
+	memSnap        *MemberRecord
+	pending        *PendingWork
+	status         string
+	policySHA      string
+	effMode        string
+	inFlightClaim  string
+	decision       lifecycle.WaitDecision
+	obs            lifecycle.EnrollmentObservation
+	cm             ConvMembership
+	eligFP         swarmEligibilityFingerprint
+	depth          int
+	boardSeq       uint64
+	taskMutSeq     uint64
+	maxMentionSeq  uint64
+	paused         bool
+	autoSettle     bool
+	hasOpenAccords bool
+	hasDecision    bool
+}
+
+func memberMultiWaitUnchanged(a, b *MemberRecord) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Name == b.Name &&
+		a.Role == b.Role &&
+		a.PublicID == b.PublicID &&
+		a.ConversationID == b.ConversationID &&
+		a.State == b.State &&
+		a.WaitingExplicit == b.WaitingExplicit &&
+		a.LastReadSeq == b.LastReadSeq &&
+		a.LastSeenPromptSeq == b.LastSeenPromptSeq &&
+		a.PendingWakeSeq == b.PendingWakeSeq &&
+		a.WakeMode == b.WakeMode &&
+		a.LastActiveAt.Equal(b.LastActiveAt) &&
+		a.ModelEnum == b.ModelEnum &&
+		a.ModelLabel == b.ModelLabel &&
+		a.ModelRequested == b.ModelRequested &&
+		a.ModelFamily == b.ModelFamily &&
+		a.ProviderFamily == b.ProviderFamily &&
+		a.FallbackFrom3P == b.FallbackFrom3P &&
+		a.QuotaClass == b.QuotaClass &&
+		a.CostTier == b.CostTier &&
+		a.Transport == b.Transport &&
+		a.ComlinkPeer == b.ComlinkPeer &&
+		a.Agent == b.Agent &&
+		a.Brief == b.Brief &&
+		slices.Equal(a.CapabilityTags, b.CapabilityTags)
+}
+
 func (m *Manager) MarkWaitMultiWithOptions(convID, swarmScope, wakeMode string, opts WaitOptions) (*WaitResult, error) {
+	return m.markWaitMultiWithOptions(convID, swarmScope, wakeMode, opts, nil)
+}
+
+func (m *Manager) markWaitMultiWithOptions(convID, swarmScope, wakeMode string, opts WaitOptions, beforeCommit func(attempt int)) (*WaitResult, error) {
 	scope := strings.TrimSpace(swarmScope)
 	if scope != "" && !strings.EqualFold(scope, "all") {
 		res, err := m.MarkWaitWithOptions(scope, convID, wakeMode, opts)
@@ -788,200 +844,324 @@ func (m *Manager) MarkWaitMultiWithOptions(convID, swarmScope, wakeMode string, 
 		}
 		return res, err
 	}
-	activeMems := m.MembershipsForConversation(convID)
-	if len(activeMems) == 0 {
-		return nil, errors.New("swarm_id not found for conversation (call nex_swarm_init first)")
-	}
-	if len(activeMems) == 1 {
-		res, err := m.MarkWaitWithOptions(activeMems[0].SwarmID, convID, wakeMode, opts)
-		if err == nil {
-			m.RecordMCPActivity(convID)
-		}
-		return res, err
-	}
-
 	modeOverride := strings.ToLower(strings.TrimSpace(wakeMode))
 	if modeOverride != "" && modeOverride != WakeModeMentions && modeOverride != WakeModeEvents && modeOverride != WakeModeAny {
 		return nil, fmt.Errorf("invalid wake_mode %q (want mentions, events, or any)", wakeMode)
 	}
 
-	// Phase 1: Inspect every active membership in ascending (Depth, SwarmID) order (single lock at a time).
-	mergedPending := &PendingWork{}
-	prevReadSeqBySwarm := make(map[string]uint64, len(activeMems))
-	var refusalReasons []string
-	var lastMem *MemberRecord
-	hasChildCoord := false
-	for _, cm := range activeMems {
-		if cm.Depth > 0 && cm.Role == RoleCoordinator {
-			hasChildCoord = true
-		}
-	}
-
-	for _, cm := range activeMems {
-		ls, err := m.getLiveShallow(cm.SwarmID)
-		if err != nil {
-			continue
-		}
-		if err := m.lockHydrated(ls); err != nil {
-			continue
-		}
-		mem := ls.aggregate.Member(cm.MemberName)
-		if mem == nil || mem.State == MemberStateKilled {
-			ls.mu.Unlock()
-			continue
-		}
-		prevReadSeqBySwarm[cm.SwarmID] = mem.LastReadSeq
-		pending, maxMentionSeq := ls.collectPendingWorkLocked(mem)
-		if !opts.AllowParkWithActiveLease && !ls.aggregate.Paused() {
-			pending.BlockingActiveTasks = ls.nonDelegatedActiveTasksLocked(pending.ActiveTasks)
-		}
-		if pending.HasBlocking() {
-			updated, err := ls.aggregate.ApplyMultiSwarmWait(lifecycle.MultiSwarmWait{Expected: lifecycle.ObserveEnrollment(mem), Decision: lifecycle.WaitBlocked, MentionSeq: maxMentionSeq, Now: m.nowForLineage().UTC()})
-			if err != nil {
-				ls.mu.Unlock()
-				return nil, err
-			}
-			mem = updated
-			m.markDirtyLocked(ls)
-			lastMem = cloneMember(mem)
-			mergedPending.BlockingActiveTasks = append(mergedPending.BlockingActiveTasks, pending.BlockingActiveTasks...)
-			mergedPending.PendingReviews = append(mergedPending.PendingReviews, pending.PendingReviews...)
-			mergedPending.PendingResolves = append(mergedPending.PendingResolves, pending.PendingResolves...)
-			mergedPending.OpenAccords = append(mergedPending.OpenAccords, pending.OpenAccords...)
-			mergedPending.UnreadMentions = append(mergedPending.UnreadMentions, pending.UnreadMentions...)
-			if len(pending.BlockingActiveTasks) > 0 {
-				refusalReasons = append(refusalReasons, fmt.Sprintf("swarm %s has non-delegated active lease(s): %s (submit via nex_work_report or pass allow_park_with_active_lease=true)", cm.SwarmID, strings.Join(pending.BlockingActiveTasks, ", ")))
-			} else {
-				refusalReasons = append(refusalReasons, fmt.Sprintf("swarm %s has pending actionable work", cm.SwarmID))
-			}
-		} else if cm.MemberName == RoleCoordinator && ls.aggregate.AutoSettle() && !ls.hasOpenAccordsLocked() {
-			var multiReason string
-			if ls.allTasksTerminalLocked() {
-				multiReason = fmt.Sprintf("SWARM COMPLETE on %s: all %d tasks terminal", cm.SwarmID, len(ls.aggregate.TaskOrder()))
-			} else if rejected, _ := ls.unresolvedRejectedOnlyLocked(); len(rejected) > 0 {
-				multiReason = fmt.Sprintf("SWARM NEEDS ATTENTION on %s: %d rejected task(s) remain (%s)", cm.SwarmID, len(rejected), strings.Join(rejected, ", "))
-			}
-			if multiReason != "" {
-				updated, err := ls.aggregate.ApplyMultiSwarmWait(lifecycle.MultiSwarmWait{Expected: lifecycle.ObserveEnrollment(mem), Decision: lifecycle.WaitWorkReady, Now: m.nowForLineage().UTC()})
-				if err != nil {
-					ls.mu.Unlock()
-					return nil, err
-				}
-				mem = updated
-				m.markDirtyLocked(ls)
-				lastMem = cloneMember(mem)
-				refusalReasons = append(refusalReasons, multiReason)
-			}
-		}
-		mergedPending.ActiveTasks = append(mergedPending.ActiveTasks, pending.ActiveTasks...)
-		ls.mu.Unlock()
-	}
-
-	if len(refusalReasons) > 0 {
-		return &WaitResult{
-			MemberRecord: lastMem,
-			Parked:       false,
-			Reason:       "refused to park — " + strings.Join(refusalReasons, "; "),
-			PendingWork:  mergedPending,
-		}, nil
-	}
-
-	// Phase 1b / 2: Track Phase-1 observed readSeq so any new event or deferred wake
-	// arriving after prevReadSeq triggers an immediate flush instead of being silently cleared.
 	type parkedTarget struct {
 		swarmID     string
 		member      string
+		convID      string
+		modelEnum   string
 		seq         uint64
 		prevReadSeq uint64
 		flushSeq    uint64
-		convID      string
-		modelEnum   string
 	}
-	var parkedList []parkedTarget
-	for _, cm := range activeMems {
-		ls, err := m.getLiveShallow(cm.SwarmID)
-		if err != nil {
-			continue
-		}
-		effMode := lineage.ResolveMultiSwarmWakeMode(cm, hasChildCoord, modeOverride)
 
-		ls.mu.Lock()
-		mem := ls.aggregate.Member(cm.MemberName)
-		if mem == nil || mem.State == MemberStateKilled {
+	const maxCommitAttempts = 4
+	for attempt := 0; attempt < maxCommitAttempts; attempt++ {
+		activeMems := m.MembershipsForConversation(convID)
+		if len(activeMems) == 0 {
+			return nil, errors.New("swarm_id not found for conversation (call nex_swarm_init first)")
+		}
+		if len(activeMems) == 1 {
+			res, err := m.MarkWaitWithOptions(activeMems[0].SwarmID, convID, wakeMode, opts)
+			if err == nil {
+				m.RecordMCPActivity(convID)
+			}
+			return res, err
+		}
+
+		// Pre-refresh all child eligibility snapshots off-lock before staging so
+		// refreshing a later child does not perturb an earlier parent's snapshot.
+		seen := make(map[string]bool, len(activeMems))
+		resolved := make([]struct {
+			ls *liveSwarm
+			cm ConvMembership
+		}, 0, len(activeMems))
+		for _, cm := range activeMems {
+			if seen[cm.SwarmID] {
+				continue
+			}
+			seen[cm.SwarmID] = true
+			ls, err := m.getLiveShallow(cm.SwarmID)
+			if err != nil {
+				continue
+			}
+			m.refreshChildEligibilitySnapshot(ls)
+			resolved = append(resolved, struct {
+				ls *liveSwarm
+				cm ConvMembership
+			}{ls: ls, cm: cm})
+		}
+
+		// Phase 1: Stage and guard every active membership read-only in ascending
+		// (Depth, SwarmID) order (single lock at a time so parent-hop TryRLock
+		// checks never contend and zero cursors mutate if any member is denied).
+		mergedPending := &PendingWork{}
+		var refusalReasons []string
+		hasChildCoord := false
+		for _, cm := range activeMems {
+			if cm.Depth > 0 && cm.Role == RoleCoordinator {
+				hasChildCoord = true
+			}
+		}
+		staged := make([]stagedMultiWait, 0, len(resolved))
+		for _, item := range resolved {
+			cm, ls := item.cm, item.ls
+			if err := m.lockHydrated(ls); err != nil {
+				continue
+			}
+			mem := ls.aggregate.Member(cm.MemberName)
+			if mem == nil || mem.State == MemberStateKilled {
+				ls.mu.Unlock()
+				continue
+			}
+			guard := ls.cursorGuardLocked(mem, "", mem.Role == RoleVerifier)
+			if gErr := checkMemberCursorGuard(mem.Name, "apply wait transition", guard); gErr != nil {
+				ls.mu.Unlock()
+				return nil, gErr
+			}
+			pending, maxMentionSeq := ls.collectPendingWorkLocked(mem)
+			paused := ls.aggregate.Paused()
+			if !opts.AllowParkWithActiveLease && !paused {
+				pending.BlockingActiveTasks = ls.nonDelegatedActiveTasksLocked(pending.ActiveTasks)
+			}
+			autoSettle := ls.aggregate.AutoSettle()
+			hasOpenAccords := ls.hasOpenAccordsLocked()
+			var (
+				decision    lifecycle.WaitDecision
+				hasDecision bool
+			)
+			if pending.HasBlocking() {
+				decision = lifecycle.WaitBlocked
+				hasDecision = true
+				mergedPending.BlockingActiveTasks = append(mergedPending.BlockingActiveTasks, pending.BlockingActiveTasks...)
+				mergedPending.PendingReviews = append(mergedPending.PendingReviews, pending.PendingReviews...)
+				mergedPending.PendingResolves = append(mergedPending.PendingResolves, pending.PendingResolves...)
+				mergedPending.OpenAccords = append(mergedPending.OpenAccords, pending.OpenAccords...)
+				mergedPending.UnreadMentions = append(mergedPending.UnreadMentions, pending.UnreadMentions...)
+				if len(pending.BlockingActiveTasks) > 0 {
+					refusalReasons = append(refusalReasons, fmt.Sprintf("swarm %s has non-delegated active lease(s): %s (submit via nex_work_report or pass allow_park_with_active_lease=true)", cm.SwarmID, strings.Join(pending.BlockingActiveTasks, ", ")))
+				} else {
+					refusalReasons = append(refusalReasons, fmt.Sprintf("swarm %s has pending actionable work", cm.SwarmID))
+				}
+			} else if cm.MemberName == RoleCoordinator && autoSettle && !hasOpenAccords {
+				var multiReason string
+				if ls.allTasksTerminalLocked() {
+					multiReason = fmt.Sprintf("SWARM COMPLETE on %s: all %d tasks terminal", cm.SwarmID, len(ls.aggregate.TaskOrder()))
+				} else if rejected, _ := ls.unresolvedRejectedOnlyLocked(); len(rejected) > 0 {
+					multiReason = fmt.Sprintf("SWARM NEEDS ATTENTION on %s: %d rejected task(s) remain (%s)", cm.SwarmID, len(rejected), strings.Join(rejected, ", "))
+				}
+				if multiReason != "" {
+					decision = lifecycle.WaitWorkReady
+					hasDecision = true
+					refusalReasons = append(refusalReasons, multiReason)
+				}
+			}
+			mergedPending.ActiveTasks = append(mergedPending.ActiveTasks, pending.ActiveTasks...)
+			staged = append(staged, stagedMultiWait{
+				ls:             ls,
+				memSnap:        cloneMember(mem),
+				pending:        pending,
+				status:         ls.aggregate.Status(),
+				policySHA:      strings.TrimSpace(guard.PolicySHA),
+				effMode:        lineage.ResolveMultiSwarmWakeMode(cm, hasChildCoord, modeOverride),
+				inFlightClaim:  ls.inFlightClaimByAssignee[cm.MemberName],
+				decision:       decision,
+				obs:            lifecycle.ObserveEnrollment(mem),
+				cm:             cm,
+				eligFP:         currentSwarmEligibilityFingerprint(cm.SwarmID),
+				depth:          ls.depth,
+				boardSeq:       ls.aggregate.BoardSeq(),
+				taskMutSeq:     ls.taskMutationSeq.Load(),
+				maxMentionSeq:  maxMentionSeq,
+				paused:         paused,
+				autoSettle:     autoSettle,
+				hasOpenAccords: hasOpenAccords,
+				hasDecision:    hasDecision,
+			})
 			ls.mu.Unlock()
-			continue
 		}
-		prevReadSeq := max(mem.LastReadSeq, prevReadSeqBySwarm[cm.SwarmID])
-		// Re-check for blocking pending work that raced in between Phase 1 and Phase 2.
-		racedPending, _ := ls.collectPendingWorkLocked(mem)
-		if !opts.AllowParkWithActiveLease && !ls.aggregate.Paused() {
-			racedPending.BlockingActiveTasks = ls.nonDelegatedActiveTasksLocked(racedPending.ActiveTasks)
+
+		if beforeCommit != nil {
+			beforeCommit(attempt)
 		}
-		var flushSeq uint64
-		racedRejected := false
-		if cm.MemberName == RoleCoordinator && ls.aggregate.AutoSettle() && !ls.hasOpenAccordsLocked() {
-			rej, _ := ls.unresolvedRejectedOnlyLocked()
-			racedRejected = len(rej) > 0
+
+		if len(staged) == 0 {
+			if len(refusalReasons) > 0 {
+				return &WaitResult{
+					Parked:      false,
+					Reason:      "refused to park — " + strings.Join(refusalReasons, "; "),
+					PendingWork: mergedPending,
+				}, nil
+			}
+			return &WaitResult{Parked: true}, nil
 		}
-		if racedPending.HasBlocking() || racedRejected || (cm.MemberName == RoleCoordinator && ls.aggregate.AutoSettle() && ls.allTasksTerminalLocked() && !ls.hasOpenAccordsLocked()) {
-			flushSeq = max(ls.aggregate.BoardSeq(), mem.PendingWakeSeq)
-		} else if mem.PendingWakeSeq > prevReadSeq && mem.ConversationID != "" {
-			flushSeq = mem.PendingWakeSeq
-		}
-		now := m.nowForLineage().UTC()
-		updated, err := ls.aggregate.ApplyMultiSwarmWait(lifecycle.MultiSwarmWait{Expected: lifecycle.ObserveEnrollment(mem), Decision: lifecycle.WaitPark, FlushSeq: flushSeq, WakeMode: effMode, Now: now})
-		if err != nil {
-			ls.mu.Unlock()
-			return nil, err
-		}
-		mem = updated
-		m.markDirtyLocked(ls)
-		lastMem = cloneMember(mem)
-		parkedList = append(parkedList, parkedTarget{
-			swarmID:     cm.SwarmID,
-			member:      cm.MemberName,
-			seq:         mem.LastReadSeq,
-			prevReadSeq: prevReadSeq,
-			flushSeq:    flushSeq,
-			convID:      mem.ConversationID,
-			modelEnum:   mem.ModelEnum,
+
+		// Phase 2: Acquire all staged swarm locks in canonical ascending (depth, SwarmID)
+		// order (parent before child), revalidate every staged snapshot before mutating
+		// any aggregate, and retry from Phase 1 if any swarm drifted.
+		sort.Slice(staged, func(i, j int) bool {
+			if staged[i].depth != staged[j].depth {
+				return staged[i].depth < staged[j].depth
+			}
+			return staged[i].cm.SwarmID < staged[j].cm.SwarmID
 		})
-		ls.mu.Unlock()
-	}
+		curPolicySHA := strings.TrimSpace(modelguide.EligibilityPolicySHA())
+		for i := range staged {
+			staged[i].ls.mu.Lock()
+		}
+		releaseAll := func() {
+			for i := len(staged) - 1; i >= 0; i-- {
+				staged[i].ls.mu.Unlock()
+			}
+		}
 
-	for _, pt := range parkedList {
-		if pt.flushSeq > 0 && pt.convID != "" {
-			if pt.prevReadSeq > 0 && pt.prevReadSeq < pt.flushSeq {
-				m.waker.CancelStale(pt.swarmID, pt.member, pt.prevReadSeq)
+		drifted := curPolicySHA == ""
+		for i := range staged {
+			if drifted {
+				break
 			}
-			if !m.waker.FlushDeferredForMember(pt.swarmID, pt.member) {
-				m.scheduleEligibleWake(wakeRequest{
-					swarmID:     pt.swarmID,
-					memberName:  pt.member,
-					convID:      pt.convID,
-					modelEnum:   pt.modelEnum,
-					seq:         pt.flushSeq,
-					reason:      fmt.Sprintf("flushed raced wake #%d on multi-swarm park (prev_read=#%d)", pt.flushSeq, pt.prevReadSeq),
-					urgent:      true,
-					commitment:  true,
-					freshStatus: true,
-				})
+			s := &staged[i]
+			if !s.ls.active.Load() || !s.ls.aggregate.Hydrated() || s.ls.aggregate.Metadata() == nil || s.ls.depth != s.depth {
+				drifted = true
+				break
 			}
+			if s.policySHA != curPolicySHA ||
+				s.ls.aggregate.BoardSeq() != s.boardSeq ||
+				s.ls.taskMutationSeq.Load() != s.taskMutSeq ||
+				s.ls.aggregate.Status() != s.status ||
+				s.ls.aggregate.Paused() != s.paused ||
+				s.ls.aggregate.AutoSettle() != s.autoSettle ||
+				s.ls.hasOpenAccordsLocked() != s.hasOpenAccords ||
+				s.ls.inFlightClaimByAssignee[s.cm.MemberName] != s.inFlightClaim {
+				drifted = true
+				break
+			}
+			if !currentSwarmEligibilityFingerprint(s.cm.SwarmID).equal(s.eligFP) {
+				drifted = true
+				break
+			}
+			cur := s.ls.aggregate.Member(s.cm.MemberName)
+			if cur == nil || cur.State == MemberStateKilled || !s.obs.Matches(cur) || !memberMultiWaitUnchanged(s.memSnap, cur) {
+				drifted = true
+				break
+			}
+			if !opts.AllowParkWithActiveLease && !s.paused && !slices.Equal(s.ls.nonDelegatedActiveTasksLocked(s.pending.ActiveTasks), s.pending.BlockingActiveTasks) {
+				drifted = true
+				break
+			}
+		}
+		if drifted {
+			releaseAll()
 			continue
 		}
-		m.waker.CancelStale(pt.swarmID, pt.member, pt.seq)
+
+		now := m.nowForLineage().UTC()
+		if now.IsZero() {
+			now = time.Now().UTC()
+		}
+		var lastMem *MemberRecord
+		if len(refusalReasons) > 0 {
+			for i := range staged {
+				s := &staged[i]
+				if !s.hasDecision {
+					continue
+				}
+				updated, err := s.ls.aggregate.ApplyMultiSwarmWait(lifecycle.MultiSwarmWait{
+					Expected:   s.obs,
+					Decision:   s.decision,
+					MentionSeq: s.maxMentionSeq,
+					Now:        now,
+				})
+				if err != nil {
+					releaseAll()
+					return nil, err
+				}
+				m.markDirtyLocked(s.ls)
+				lastMem = cloneMember(updated)
+			}
+			releaseAll()
+			return &WaitResult{
+				MemberRecord: lastMem,
+				Parked:       false,
+				Reason:       "refused to park — " + strings.Join(refusalReasons, "; "),
+				PendingWork:  mergedPending,
+			}, nil
+		}
+
+		parkedList := make([]parkedTarget, 0, len(staged))
+		for i := range staged {
+			s := &staged[i]
+			prevReadSeq := s.memSnap.LastReadSeq
+			var flushSeq uint64
+			if s.memSnap.PendingWakeSeq > prevReadSeq && s.memSnap.ConversationID != "" {
+				flushSeq = s.memSnap.PendingWakeSeq
+			}
+			updated, err := s.ls.aggregate.ApplyMultiSwarmWait(lifecycle.MultiSwarmWait{
+				Expected: s.obs,
+				Decision: lifecycle.WaitPark,
+				FlushSeq: flushSeq,
+				WakeMode: s.effMode,
+				Now:      now,
+			})
+			if err != nil {
+				releaseAll()
+				return nil, err
+			}
+			m.markDirtyLocked(s.ls)
+			lastMem = cloneMember(updated)
+			parkedList = append(parkedList, parkedTarget{
+				swarmID:     s.cm.SwarmID,
+				member:      s.cm.MemberName,
+				seq:         updated.LastReadSeq,
+				prevReadSeq: prevReadSeq,
+				flushSeq:    flushSeq,
+				convID:      updated.ConversationID,
+				modelEnum:   updated.ModelEnum,
+			})
+		}
+		releaseAll()
+
+		for _, pt := range parkedList {
+			if pt.flushSeq > 0 && pt.convID != "" {
+				if pt.prevReadSeq > 0 && pt.prevReadSeq < pt.flushSeq {
+					m.waker.CancelStale(pt.swarmID, pt.member, pt.prevReadSeq)
+				}
+				if !m.waker.FlushDeferredForMember(pt.swarmID, pt.member) {
+					m.scheduleEligibleWake(wakeRequest{
+						swarmID:     pt.swarmID,
+						memberName:  pt.member,
+						convID:      pt.convID,
+						modelEnum:   pt.modelEnum,
+						seq:         pt.flushSeq,
+						reason:      fmt.Sprintf("flushed raced wake #%d on multi-swarm park (prev_read=#%d)", pt.flushSeq, pt.prevReadSeq),
+						urgent:      true,
+						commitment:  true,
+						freshStatus: true,
+					})
+				}
+				continue
+			}
+			m.waker.CancelStale(pt.swarmID, pt.member, pt.seq)
+		}
+		m.scheduleActiveConvsSync()
+		res := &WaitResult{
+			MemberRecord: lastMem,
+			Parked:       true,
+		}
+		if len(mergedPending.ActiveTasks) > 0 {
+			res.Reason = fmt.Sprintf("parked across %d active swarms (keeping delegated/active tasks %v open)", len(parkedList), mergedPending.ActiveTasks)
+			res.PendingWork = mergedPending
+		} else {
+			res.Reason = fmt.Sprintf("parked across %d active swarms", len(parkedList))
+		}
+		m.RecordMCPActivity(convID)
+		return res, nil
 	}
-	m.scheduleActiveConvsSync()
-	res := &WaitResult{
-		MemberRecord: lastMem,
-		Parked:       true,
-	}
-	if len(mergedPending.ActiveTasks) > 0 {
-		res.Reason = fmt.Sprintf("parked across %d active swarms (keeping delegated/active tasks %v open)", len(parkedList), mergedPending.ActiveTasks)
-		res.PendingWork = mergedPending
-	}
-	m.RecordMCPActivity(convID)
-	return res, nil
+	return nil, fmt.Errorf("multi-swarm wait aborted after %d concurrent state updates; retry", maxCommitAttempts)
 }
 
 // --- Watchdog TTL Reaping, Periodic TreeBudget Polling, AIMD Re-Dispatch & Verifier Rotation ---

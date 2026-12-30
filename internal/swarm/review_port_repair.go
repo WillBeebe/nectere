@@ -544,7 +544,7 @@ func (p *nectereReviewPort) repairPendingSlot(ctx context.Context, req evnectere
 			if p.mgr.maybeCascadeLocalVerifierForDispatchLocked(ls, curRep, taskName) {
 				if refreshed := ls.aggregate.Member(chosen.MemberName); refreshed != nil {
 					if !ls.reviewEligibilityLocked(refreshed, updatedRec).Allowed {
-						restored := restoreMemberModelLocked(ls, prevRep, now)
+						restored := restoreMemberModelForTaskLocked(ls, prevRep, updatedRec, now)
 						if restored != nil {
 							repModelEnum = restored.ModelEnum
 						}

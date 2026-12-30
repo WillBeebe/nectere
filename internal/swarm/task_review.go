@@ -1250,7 +1250,7 @@ func (m *Manager) handlePrecheckDeferredWitnessesLocked(ls *liveSwarm, rec *Task
 			if m.maybeCascadeRemoteVerifierForDispatchLocked(ls, wm, taskName) {
 				cascadedDeferred, wm = true, cmp.Or(ls.aggregate.Member(dn), wm)
 				if !ls.reviewEligibilityLocked(wm, rec).Allowed {
-					wm = restoreMemberModelLocked(ls, prevWM, now)
+					wm = restoreMemberModelForTaskLocked(ls, prevWM, rec, now)
 				}
 			}
 			if wm == nil || !ls.reviewEligibilityLocked(wm, rec).Allowed {
@@ -1278,7 +1278,7 @@ func (m *Manager) handlePrecheckDeferredWitnessesLocked(ls *liveSwarm, rec *Task
 		if m.maybeCascadeLocalVerifierForDispatchLocked(ls, wm, taskName) {
 			cascadedDeferred, wm = true, cmp.Or(ls.aggregate.Member(dn), wm)
 			if !ls.reviewEligibilityLocked(wm, rec).Allowed {
-				wm = restoreMemberModelLocked(ls, prevWM, now)
+				wm = restoreMemberModelForTaskLocked(ls, prevWM, rec, now)
 			}
 		}
 		revDec := ls.reviewEligibilityLocked(wm, rec)

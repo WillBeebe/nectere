@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -16,7 +17,7 @@ const eventumProbeRPCTimeout = 3 * time.Second
 // ProbeSilentReviewResult summarizes the outcome of a single bounded,
 // deduplicated Eventum silence probe against a pending review slot.
 type ProbeSilentReviewResult struct {
-	Action       string // "noop_not_pending" | "running_ok" | "confirmed_loss" | "quota_waiting" | "rewoken" | "redispatched_remote" | "skipped_remote" | "unknown_remote_status" | "ls_error"
+	Action       string // "noop_not_pending" | "noop_ineligible" | "running_ok" | "confirmed_loss" | "quota_waiting" | "rewoken" | "redispatched_remote" | "skipped_remote" | "unknown_remote_status" | "ls_error"
 	Reviewer     string
 	QuotaResetAt time.Time
 }
@@ -39,6 +40,7 @@ type probeSlotTarget struct {
 	reviewer   string
 	convID     string
 	modelEnum  string
+	policySHA  string
 	boardSeq   uint64
 	assignee   string
 	outcomeStr string
@@ -109,6 +111,13 @@ func resolvePendingProbeTargetLocked(
 	if isRemoteSwarmMember(mem) || mem.Transport == TransportExec || mem.ConversationID == "" {
 		return probeSlotTarget{reviewer: target}, "skipped_remote"
 	}
+	curPolicySHA := strings.TrimSpace(modelguide.EligibilityPolicySHA())
+	if curPolicySHA == "" || modelguide.Err() != nil || modelguide.Active() == nil {
+		return probeSlotTarget{reviewer: target}, "noop_ineligible"
+	}
+	if dec := ls.reviewEligibilityLocked(mem, rec); !dec.Allowed || strings.TrimSpace(dec.PolicySHA) != curPolicySHA {
+		return probeSlotTarget{reviewer: target}, "noop_ineligible"
+	}
 
 	primaryDig, _, _ := primaryTaskArtifact(rec)
 	if primaryDig == "" {
@@ -119,6 +128,7 @@ func resolvePendingProbeTargetLocked(
 		reviewer:   target,
 		convID:     mem.ConversationID,
 		modelEnum:  mem.ModelEnum,
+		policySHA:  curPolicySHA,
 		boardSeq:   ls.aggregate.BoardSeq(),
 		assignee:   rec.Assignee,
 		outcomeStr: nonEmpty(string(rec.ReportOutcome), "completed"),
@@ -157,6 +167,7 @@ func (m *Manager) ProbeSilentReviewSlot(
 	if err != nil {
 		return ProbeSilentReviewResult{Action: "noop_not_pending"}, nil
 	}
+	m.refreshChildEligibilitySnapshot(ls)
 	if err := m.rlockHydrated(ls); err != nil {
 		return ProbeSilentReviewResult{Action: "noop_not_pending"}, nil
 	}
@@ -244,14 +255,21 @@ func (m *Manager) ProbeSilentReviewSlot(
 		}
 	}
 
-	// Re-validate generation, slot epoch, review completion, and member enrollment
+	// Re-validate generation, slot epoch, review completion, eligibility, and member enrollment
 	// under lock after unlocked LS RPCs so stale probes never act on moved slots.
+	m.refreshChildEligibilitySnapshot(ls)
 	if err := m.rlockHydrated(ls); err != nil {
 		return ProbeSilentReviewResult{Action: "noop_not_pending", Reviewer: info.reviewer}, nil
 	}
 	latest, latestSkip := resolvePendingProbeTargetLocked(ls, info.taskName, slotID, info.reviewer, info.recGen, epoch)
 	ls.mu.RUnlock()
-	if latestSkip != "" || latest.reviewer != info.reviewer || latest.convID != info.convID {
+	if latestSkip != "" {
+		if latestSkip == "noop_ineligible" {
+			return ProbeSilentReviewResult{Action: "noop_ineligible", Reviewer: info.reviewer}, nil
+		}
+		return ProbeSilentReviewResult{Action: "noop_not_pending", Reviewer: info.reviewer}, nil
+	}
+	if latest.reviewer != info.reviewer || latest.convID != info.convID || !strings.EqualFold(latest.modelEnum, info.modelEnum) || latest.policySHA != info.policySHA {
 		return ProbeSilentReviewResult{Action: "noop_not_pending", Reviewer: info.reviewer}, nil
 	}
 
@@ -269,13 +287,6 @@ func (m *Manager) ProbeSilentReviewSlot(
 	if m.waker == nil {
 		return ProbeSilentReviewResult{Action: "noop_not_pending", Reviewer: latest.reviewer}, nil
 	}
-	if quotaResetHit {
-		if rec := m.getRecovery(); rec != nil {
-			key := swarmID + ":" + latest.convID
-			rec.markQuotaStepRecovered(key, quotaStepIdx, quotaSnapCnt, quotaErrAt)
-			rec.markTrajectoryInspected(key, lsStepCount, now)
-		}
-	}
 	probeTok := sanitizePortTokenStr(probeID, 40)
 	if probeTok == "" {
 		probeTok = fmt.Sprintf("g%d-e%d", latest.recGen, epoch)
@@ -287,18 +298,32 @@ func (m *Manager) ProbeSilentReviewSlot(
 	actionHint := fmt.Sprintf("- [EVENTUM PROBE %s] Task %q (gen=%d, assignee=@%s, outcome=%s, sha256=%s) still awaits your independent WitnessReview: %s | Criteria: %s -> call `nex_artifact_read(swarm_id=%q, task_name=%q)` then `nex_witness_review(swarm_id=%q, task_name=%q, dissent=false|true, assessment=\"...\")`.",
 		probeTok, latest.taskName, latest.recGen, latest.assignee, latest.outcomeStr, latest.primaryDig,
 		latest.summary, latest.criteria, swarmID, latest.taskName, swarmID, latest.taskName)
-	m.waker.ScheduleEvent(wakeRequest{
+	wk := wakeRequest{
 		swarmID:      swarmID,
 		memberName:   latest.reviewer,
 		convID:       latest.convID,
 		modelEnum:    latest.modelEnum,
+		taskName:     latest.taskName,
+		generation:   latest.recGen,
+		review:       true,
 		seq:          latest.boardSeq,
 		deliveryKey:  deliveryKey,
 		reason:       fmt.Sprintf("eventum review probe %s on task %q (gen %d)", sanitizePortTokenStr(probeID, 32), latest.taskName, latest.recGen),
 		actionPrompt: actionHint,
 		urgent:       true,
 		commitment:   true,
-	})
+	}
+	if err := m.checkReviewWakeEligibility(wk); err != nil {
+		return ProbeSilentReviewResult{Action: "noop_ineligible", Reviewer: latest.reviewer}, nil
+	}
+	if quotaResetHit {
+		if rec := m.getRecovery(); rec != nil {
+			key := swarmID + ":" + latest.convID
+			rec.markQuotaStepRecovered(key, quotaStepIdx, quotaSnapCnt, quotaErrAt)
+			rec.markTrajectoryInspected(key, lsStepCount, now)
+		}
+	}
+	m.waker.ScheduleEvent(wk)
 	return ProbeSilentReviewResult{Action: "rewoken", Reviewer: latest.reviewer}, nil
 }
 

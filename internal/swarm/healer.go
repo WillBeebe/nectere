@@ -861,7 +861,7 @@ func (m *Manager) commitSwapStalledWitnessLocked(ls *liveSwarm, p *healerSwapPla
 				cascadedRemote = true
 				wm = cmp.Or(ls.aggregate.Member(wn), wm)
 				if !ls.reviewEligibilityLocked(wm, rec).Allowed {
-					wm = restoreMemberModelLocked(ls, prevWM, p.now)
+					wm = restoreMemberModelForTaskLocked(ls, prevWM, rec, p.now)
 				}
 			}
 			if wm == nil || !ls.reviewEligibilityLocked(wm, rec).Allowed {
@@ -880,7 +880,7 @@ func (m *Manager) commitSwapStalledWitnessLocked(ls *liveSwarm, p *healerSwapPla
 				wm = updated
 			}
 			if !ls.reviewEligibilityLocked(wm, rec).Allowed {
-				wm = restoreMemberModelLocked(ls, prevWM, p.now)
+				wm = restoreMemberModelForTaskLocked(ls, prevWM, rec, p.now)
 			}
 		}
 		if wm == nil || !ls.reviewEligibilityLocked(wm, rec).Allowed {

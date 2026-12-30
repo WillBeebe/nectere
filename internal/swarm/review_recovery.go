@@ -1349,6 +1349,10 @@ func (ls *liveSwarm) isMemberEligibleForTaskLocked(memberName string, rec *TaskR
 }
 
 func restoreMemberModelLocked(ls *liveSwarm, prev *MemberRecord, now time.Time) *MemberRecord {
+	return restoreMemberModelForTaskLocked(ls, prev, nil, now)
+}
+
+func restoreMemberModelForTaskLocked(ls *liveSwarm, prev *MemberRecord, task *TaskRecord, now time.Time) *MemberRecord {
 	if ls == nil || prev == nil {
 		return prev
 	}
@@ -1360,13 +1364,15 @@ func restoreMemberModelLocked(ls *liveSwarm, prev *MemberRecord, now time.Time) 
 	if policySHA == "" || modelguide.Err() != nil || modelguide.Active() == nil {
 		return cur
 	}
+	isAssignee := task != nil && normalizeMemberName(task.Assignee) != "" && normalizeMemberName(task.Assignee) == normalizeMemberName(prev.Name)
+	isReview := !isAssignee && (prev.Role == RoleVerifier || (task != nil && slices.Contains(task.RequiredWitnesses, prev.Name)))
 	var dec modelguide.EligibilityDecision
-	if prev.Role == RoleVerifier {
-		dec = ls.reviewEligibilityLocked(prev, nil)
+	if isReview {
+		dec = ls.reviewEligibilityLocked(prev, task)
 	} else {
-		dec = ls.eligibilityForTaskLocked(prev, nil)
+		dec = ls.eligibilityForTaskLocked(prev, task)
 	}
-	if !dec.Allowed || dec.PolicySHA != policySHA {
+	if !dec.Allowed || strings.TrimSpace(dec.PolicySHA) != policySHA {
 		return cur
 	}
 	if _, wErr := checkMemberRequiredWitnessesEligibilityLocked(ls, prev, policySHA); wErr != nil {

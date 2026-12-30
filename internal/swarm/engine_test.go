@@ -965,9 +965,10 @@ func TestPromptSupervisor_LiteQuotaSpilloverAndRetries(t *testing.T) {
 		{Label: "Gemini Flash Next", ModelEnum: "MODEL_GEMINI_FLASH_NEXT", QuotaKnown: true, QuotaPct: 80},
 	})
 	f := h.initSwarm("conv-wd-coord", "Supervisor Quota Spillover", "Verify ask_question supervisor spillover and retries")
-	target := supervisedMember{swarmID: f.id, swarmGoal: f.snap.GoalPurpose, memberName: "w1", convID: "conv-w1", permissionPolicy: schema.PermissionPolicyYOLO}
+	w1 := f.spawn("w1", RoleWorker, "MODEL_GEMINI_FLASH_NEXT", parked)
+	target := supervisedMember{swarmID: f.id, swarmGoal: f.snap.GoalPurpose, memberName: w1.Name, convID: w1.ConversationID, permissionPolicy: schema.PermissionPolicyYOLO}
 	ws := lsclient.WaitingStep{
-		ConversationID: "conv-w1", TrajectoryID: "traj-1", StepIndex: 1, Kind: "ask_question",
+		ConversationID: w1.ConversationID, TrajectoryID: "traj-1", StepIndex: 1, Kind: "ask_question",
 		Questions: []lsclient.AskQuestionEntry{{Question: "Choose mode?", Options: []lsclient.AskQuestionOption{{ID: "opt1", Text: "Fast"}, {ID: "opt2", Text: "Safe"}}}},
 	}
 

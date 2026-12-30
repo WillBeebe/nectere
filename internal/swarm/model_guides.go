@@ -209,6 +209,113 @@ func eligibilityDecisionToAdvice(dec modelguide.EligibilityDecision, fallbackWor
 	return adv
 }
 
+type swarmEligibilityFingerprint struct {
+	grantHash        string
+	revision         string
+	parentSwarmID    string
+	parentTaskID     string
+	scopeRisk        string
+	scopeDomains     []string
+	parentGeneration uint64
+	hasSwarm         bool
+	hasEvictedChild  bool
+	hasParent        bool
+	accepted         bool
+	trusted          bool
+	current          bool
+	scopeResolved    bool
+	scopeUnavailable bool
+	malformedExpiry  bool
+	touchesML        bool
+	mlUnknown        bool
+	classified       bool
+	readOnly         bool
+}
+
+func (a swarmEligibilityFingerprint) equal(b swarmEligibilityFingerprint) bool {
+	return a.hasSwarm == b.hasSwarm &&
+		a.hasEvictedChild == b.hasEvictedChild &&
+		a.hasParent == b.hasParent &&
+		a.accepted == b.accepted &&
+		a.trusted == b.trusted &&
+		a.current == b.current &&
+		a.scopeResolved == b.scopeResolved &&
+		a.scopeUnavailable == b.scopeUnavailable &&
+		a.malformedExpiry == b.malformedExpiry &&
+		a.touchesML == b.touchesML &&
+		a.mlUnknown == b.mlUnknown &&
+		a.classified == b.classified &&
+		a.readOnly == b.readOnly &&
+		a.parentGeneration == b.parentGeneration &&
+		a.grantHash == b.grantHash &&
+		a.revision == b.revision &&
+		a.parentSwarmID == b.parentSwarmID &&
+		a.parentTaskID == b.parentTaskID &&
+		a.scopeRisk == b.scopeRisk &&
+		slices.Equal(a.scopeDomains, b.scopeDomains)
+}
+
+func currentSwarmEligibilityFingerprint(swarmID string) swarmEligibilityFingerprint {
+	eligibilityCtxMu.RLock()
+	defer eligibilityCtxMu.RUnlock()
+	ss := eligSwarmByID[swarmID]
+	if ss == nil {
+		return swarmEligibilityFingerprint{}
+	}
+	fp := swarmEligibilityFingerprint{
+		hasSwarm:        true,
+		hasEvictedChild: ss.HasEvictedChild,
+	}
+	if ps := ss.ParentSnapshot; ps != nil {
+		fp.hasParent = true
+		fp.grantHash = ps.GrantHash
+		fp.revision = ps.Revision
+		fp.parentSwarmID = ps.ParentSwarmID
+		fp.parentTaskID = ps.ParentTaskID
+		fp.parentGeneration = ps.ParentGeneration
+		fp.accepted = ps.Accepted
+		fp.trusted = ps.Trusted
+		fp.current = ps.Current
+		fp.scopeResolved = ps.ScopeResolved
+		fp.scopeUnavailable = ps.ScopeUnavailable
+		fp.malformedExpiry = ps.MalformedExpiry
+		fp.touchesML = ps.Scope.TouchesML
+		fp.mlUnknown = ps.Scope.MLUnknown
+		fp.classified = ps.Scope.Classified
+		fp.readOnly = ps.Scope.ReadOnly
+		fp.scopeRisk = ps.Scope.Risk
+		fp.scopeDomains = slices.Clone(ps.Scope.Domains)
+	}
+	return fp
+}
+
+func inheritedScopeIsReadOnly(opt eligibilityOptions) bool {
+	if inheritedProtectedScope(opt.Lineage, opt.ParentScope).ReadOnly {
+		return true
+	}
+	return opt.ParentSnapshot != nil &&
+		parentSnapshotMatchesLineage(opt.ParentSnapshot, opt.Lineage, opt.SwarmID) &&
+		opt.ParentSnapshot.Scope.ReadOnly
+}
+
+// eligibilityForUnboundMember evaluates eligibility for a member with no bound
+// task. Callers should pass readOnly=false unless the enclosing swarm or
+// operation is strictly read-only (for example, cursor transitions in a child
+// swarm whose inherited lineage scope is read-only).
+func eligibilityForUnboundMember(mem *MemberRecord, readOnly bool, opts ...eligibilityOptions) modelguide.EligibilityDecision {
+	var opt eligibilityOptions
+	if len(opts) > 0 {
+		opt = opts[0]
+	} else {
+		opt = lookupCompatEligibilityOptions(mem, nil)
+	}
+	if mem == nil {
+		return unresolvedEligibilityDecision(modelguide.ProtectedScope{}, "missing member")
+	}
+	work := modelGuideWork(mem.Role, mem.CostTier, readOnly, mem.Agent, mem.Brief)
+	return evaluateEligibilityDecision(work, mem, nil, opt, mem.ModelEnum, mem.ModelLabel, mem.ModelRequested)
+}
+
 func eligibilityForTask(mem *MemberRecord, task *TaskRecord, opts ...eligibilityOptions) modelguide.EligibilityDecision {
 	var opt eligibilityOptions
 	if len(opts) > 0 {
@@ -219,13 +326,14 @@ func eligibilityForTask(mem *MemberRecord, task *TaskRecord, opts ...eligibility
 	if mem == nil {
 		return unresolvedEligibilityDecision(modelguide.ProtectedScope{}, "missing member")
 	}
-	var work modelguide.Work
 	if task == nil {
-		work = modelGuideWork(mem.Role, mem.CostTier, false, mem.Agent, mem.Brief)
-	} else {
-		// This is a worker lease, even for a member who also reviews other work.
-		work = modelGuideWork(RoleWorker, task.CostTier, task.ReadOnly, task.RequiredAgent, task.Name, task.Purpose)
+		// Fail closed: an unbound member has no task-level read-only boundary, so
+		// default to readOnly=false (callers inside a verified read-only lineage
+		// boundary use eligibilityForUnboundMember; reviewers use reviewEligibility).
+		return eligibilityForUnboundMember(mem, false, opt)
 	}
+	// This is a worker lease, even for a member who also reviews other work.
+	work := modelGuideWork(RoleWorker, task.CostTier, task.ReadOnly, task.RequiredAgent, task.Name, task.Purpose)
 	return evaluateEligibilityDecision(work, mem, task, opt, mem.ModelEnum, mem.ModelLabel, mem.ModelRequested)
 }
 
@@ -244,6 +352,9 @@ func reviewEligibility(mem *MemberRecord, task *TaskRecord, opts ...eligibilityO
 		hints = append(hints, task.OwnedPaths...)
 	}
 	work := modelGuideWork(RoleVerifier, tier, true, hints...)
+	// TransportExec reviewers run deterministic zero-token executables rather than
+	// an LLM, so omit LLM model names (matching the default guide) while keeping
+	// member tags/agent/brief, provider/domain, scope, and parent-linkage checks.
 	var names []string
 	if mem != nil && mem.Transport != TransportExec {
 		names = []string{mem.ModelEnum, mem.ModelLabel, mem.ModelRequested}
@@ -2819,6 +2930,10 @@ func (ls *liveSwarm) computeEligibilityOptionsLocked(mem *MemberRecord, task *Ta
 
 func (ls *liveSwarm) eligibilityForTaskLocked(mem *MemberRecord, task *TaskRecord) modelguide.EligibilityDecision {
 	return eligibilityForTask(mem, task, ls.eligibilityOptionsForTaskLocked(mem, task))
+}
+
+func (ls *liveSwarm) eligibilityForUnboundMemberLocked(mem *MemberRecord, readOnly bool) modelguide.EligibilityDecision {
+	return eligibilityForUnboundMember(mem, readOnly, ls.eligibilityOptionsForTaskLocked(mem, nil))
 }
 
 func (ls *liveSwarm) reviewEligibilityLocked(mem *MemberRecord, task *TaskRecord) modelguide.EligibilityDecision {
