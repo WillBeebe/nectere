@@ -16,8 +16,8 @@ github.com/WillBeebe/memoria v0.3.1 h1:cCaW3WT0bAYCeD/opNFI0uWdN20hhs+a7aPpG3pJT
 github.com/WillBeebe/memoria v0.3.1/go.mod h1:TfWytuMo+p6R+0d0Fd/tXbWElkLdm1F+NgFH6rNTPWY=
 github.com/WillBeebe/nectere/sdk v0.1.0 h1:M4D2aOF4sqGamg+B0y7pXmG5luUjDT6f1yv/xHK3IcY=
 github.com/WillBeebe/nectere/sdk v0.1.0/go.mod h1:CrzUXbZ7OlURCncUG3dS4zRFmPU2UY3w3jYWfczgM0E=
-github.com/WillBeebe/nexum/v3 v3.12.2 h1:EJc1y2nOMKvg4NnpjyB6a1JgTBJEMKTVAspzXoNmQWE=
-github.com/WillBeebe/nexum/v3 v3.12.2/go.mod h1:3BcRlPYqbQy8xeXy0wu+VnwwvhuCMNRuwPoc5s01OXQ=
+github.com/WillBeebe/nexum/v3 v3.13.0 h1:NEVWx6qnZj5VMhyLbvpsnyVBo/mPKN5ZYXsegpVazds=
+github.com/WillBeebe/nexum/v3 v3.13.0/go.mod h1:mQXIArJ1a3tpl5fgnDevK3O9CEE4LzTOpBh7K0LIab4=
 github.com/WillBeebe/pgwire v0.1.2 h1:3nDJpZmDA3yjCvLbCsYIfwmwRcEm5xq52jlYunozK7o=
 github.com/WillBeebe/pgwire v0.1.2/go.mod h1:11pTRzPd98t8C991pjJNmnobsdtFYqMRSnnbVx0qdZs=
 github.com/WillBeebe/posta v0.1.1 h1:GXPJzyPxqyqQdKyoMGVDXitarZiXM1xgMrj8dL3RGM8=

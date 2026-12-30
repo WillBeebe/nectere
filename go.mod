@@ -11,7 +11,7 @@ require (
 	github.com/WillBeebe/mater v1.0.2
 	github.com/WillBeebe/memoria v0.3.1
 	github.com/WillBeebe/nectere/sdk v0.1.0
-	github.com/WillBeebe/nexum/v3 v3.12.2
+	github.com/WillBeebe/nexum/v3 v3.13.0
 	github.com/WillBeebe/posta v0.1.1
 	github.com/WillBeebe/speculum v0.4.0
 	github.com/WillBeebe/vestigium v0.2.2
