@@ -36,7 +36,7 @@ type postaPeer struct {
 func buildCLI(t *testing.T) string {
 	t.Helper()
 	cli := filepath.Join(t.TempDir(), "dag-ctl")
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute) // a cold build of dag-ctl on a CI runner is slow
 	defer cancel()
 	build := exec.CommandContext(ctx, "go", "build", "-o", cli, "./cmd/dag-ctl")
 	build.Dir = repoRoot(t)
