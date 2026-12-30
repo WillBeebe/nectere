@@ -2,10 +2,11 @@ package lifecycle
 
 import (
 	"fmt"
-	"github.com/WillBeebe/nectere/v2/internal/modelguide/policy"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/v2/internal/modelguide/policy"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -55,6 +56,9 @@ type ClaimReceipt struct {
 // the aggregate bridge during the migration.
 type ClaimTransition struct {
 	ModelGuide               policy.Advice
+	PolicySHA                string
+	ExpectedPolicySHA        string
+	EnforceEligibility       bool
 	ClaimModelSHA256         string
 	Expected                 TaskVersion
 	Assignee                 string
@@ -63,6 +67,40 @@ type ClaimTransition struct {
 	Height, WorkBy, ReturnBy uint64
 	Receipt                  ClaimReceipt
 	Now                      time.Time
+}
+
+func advicePopulated(a policy.Advice) bool {
+	return a.Model != "" || a.Digest != "" || a.Reason != "" || a.Brief != "" ||
+		a.Score != 0 || a.Work.Role != "" || a.Work.Tier != "" || a.Work.ReadOnly
+}
+
+func validateLifecycleEligibility(op string, enforce bool, expectedPolicySHA, policySHA string, advice *policy.Advice) error {
+	expected := strings.TrimSpace(expectedPolicySHA)
+	actual := strings.TrimSpace(policySHA)
+	if expected != "" && actual != expected {
+		return fmt.Errorf("%s rejected: eligibility policy_sha256 mismatch (got %q, want %q)", op, actual, expected)
+	}
+	if enforce {
+		if advice == nil {
+			return fmt.Errorf("%s rejected: missing model eligibility decision", op)
+		}
+		if !advice.Allowed {
+			reason := strings.TrimSpace(advice.Reason)
+			if reason == "" {
+				reason = "not allowed"
+			}
+			return fmt.Errorf("%s rejected: model eligibility denied (%s)", op, reason)
+		}
+		return nil
+	}
+	if advice != nil && (advicePopulated(*advice) || actual != "") && !advice.Allowed {
+		reason := strings.TrimSpace(advice.Reason)
+		if reason == "" {
+			reason = "not allowed"
+		}
+		return fmt.Errorf("%s rejected: model eligibility denied (%s)", op, reason)
+	}
+	return nil
 }
 
 type ClaimResult struct{ Task *model.TaskRecord }
@@ -80,6 +118,9 @@ func ApplyClaim(current *model.TaskRecord, in ClaimTransition) (ClaimResult, err
 	}
 	if in.Now.IsZero() {
 		return ClaimResult{}, fmt.Errorf("claim transition requires an explicit timestamp")
+	}
+	if err := validateLifecycleEligibility(fmt.Sprintf("task %q claim", current.Name), in.EnforceEligibility, in.ExpectedPolicySHA, in.PolicySHA, &in.ModelGuide); err != nil {
+		return ClaimResult{}, err
 	}
 	nextGen := in.Expected.Generation + 1
 	if in.Receipt.Lease.Generation != nextGen || in.Receipt.Lease.TaskID != current.TaskID || in.Receipt.Lease.ProtocolID == "" || in.Receipt.ProtocolHead == "" {

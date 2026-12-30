@@ -12,23 +12,90 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/v2/internal/impact"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/fari5wave4/taskflow"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/resources"
 )
 
+func filterModelsForMemberLocked(ls *liveSwarm, member *MemberRecord, task *TaskRecord, models []lsclient.ModelInfo) ([]lsclient.ModelInfo, []uint8, error) {
+	if len(models) == 0 {
+		return nil, nil, fmt.Errorf("%w: %s", errNoGuideModel, modelguide.OutcomeHoldUnavailable)
+	}
+	var work modelguide.Work
+	if member != nil && member.Role == RoleVerifier {
+		tier := ""
+		var hints []string
+		if task != nil {
+			tier = task.CostTier
+			hints = append(hints, task.Name, task.Purpose)
+			hints = append(hints, task.OwnedPaths...)
+		} else {
+			tier = member.CostTier
+			hints = append(hints, member.Agent, member.Brief)
+		}
+		work = modelGuideWork(RoleVerifier, tier, true, hints...)
+	} else if task != nil {
+		work = modelGuideWork(RoleWorker, task.CostTier, task.ReadOnly, task.RequiredAgent, task.Name, task.Purpose)
+	} else if member != nil {
+		work = modelGuideWork(member.Role, member.CostTier, false, member.Agent, member.Brief)
+	} else {
+		work = modelGuideWork(RoleWorker, "", false)
+	}
+	var opt eligibilityOptions
+	if ls != nil {
+		opt = ls.eligibilityOptionsForTaskLocked(member, task)
+	}
+	var baseMem *MemberRecord
+	if member != nil {
+		cp := *member
+		cp.ModelEnum, cp.ModelLabel, cp.ModelRequested, cp.ModelFamily, cp.ProviderFamily = "", "", "", "", ""
+		baseMem = &cp
+	}
+	return guidedCatalogForEligibility(models, work, opt, task, baseMem)
+}
+
+func revertMemberModelLocked(ls *liveSwarm, mem, snap *MemberRecord) {
+	if ls == nil || mem == nil || snap == nil {
+		return
+	}
+	if reverted, err := ls.aggregate.RestoreMemberModelSnapshot(lifecycle.ObserveEnrollment(mem), snap); err == nil && reverted != nil {
+		*mem = *reverted
+		ls.dirtySet.MarkMember(mem.Name)
+		return
+	}
+	*mem = *snap
+}
+
 // ensureCodexClaimRouteLocked is shared by direct claims, work stealing, and
-// quota admission. An unsuccessful catalog read cannot justify a model change.
+// quota admission. An empty catalog is rejected whenever the member is ineligible.
 func (m *Manager) ensureCodexClaimRouteLocked(ls *liveSwarm, member *MemberRecord, taskName string) (switched, available bool) {
-	if member.ModelEnum == "" || member.Transport == TransportExec || !m.isCodexMember(member) {
+	if member == nil || member.ModelEnum == "" || member.Transport == TransportExec || !m.isCodexMember(member) {
 		return false, true
 	}
+	var task *TaskRecord
+	if ls != nil && ls.aggregate.Hydrated() {
+		task = ls.aggregate.Task(nonEmpty(sanitizeName(taskName), strings.TrimSpace(taskName)))
+	}
+	curAllowed := memberEligibilityLocked(ls, member, task).Allowed
 	models := m.recoveryModelsSnapshot()
-	if len(models) == 0 || codexCatalogSupportsRoute(models, member.ModelEnum) {
+	if len(models) == 0 {
+		return false, curAllowed
+	}
+	if codexCatalogSupportsRoute(models, member.ModelEnum) && curAllowed {
 		return false, true
 	}
-	switched, _ = m.tryCascadeMemberModelLocked(ls, member, taskName, models)
+	filtered, _, fErr := filterModelsForMemberLocked(ls, member, task, models)
+	if fErr != nil || len(filtered) == 0 {
+		return false, false
+	}
+	pre := cloneMember(member)
+	switched, _ = m.tryCascadeMemberModelLocked(ls, member, taskName, filtered)
+	if switched && !memberEligibilityLocked(ls, member, task).Allowed {
+		revertMemberModelLocked(ls, member, pre)
+		return false, false
+	}
 	return switched, switched
 }
 
@@ -53,26 +120,71 @@ func newCommitmentWake(swarmID, memberName string, mem *MemberRecord, seq uint64
 }
 
 func (m *Manager) scheduleDispatchWakes(wakes []wakeRequest, changed bool) {
+	if m == nil {
+		return
+	}
 	if changed || len(wakes) > 0 {
 		m.scheduleActiveConvsSync()
 	}
 	for _, wk := range wakes {
-		if m != nil && !wk.cancelRemote && wk.swarmID != "" && wk.memberName != "" {
-			var res QuotaTurnGuardResult
-			if normalizeMemberName(wk.memberName) == RoleCoordinator {
-				res = m.GuardCoordinatorWake(context.Background(), wk.swarmID, wk.taskName)
-			} else {
-				res = m.GuardMemberTurn(context.Background(), wk.swarmID, wk.memberName, wk.taskName, WithGuardTrigger("dispatch_wake"))
-			}
-			if res.Switched && res.ToEnum != "" {
-				wk.modelEnum = res.ToEnum
-			}
+		guarded, ok := m.prepareGuardedWake(context.Background(), wk, "dispatch_wake", wk.review || isInferredReviewWake(wk))
+		if !ok {
+			continue
 		}
-		m.waker.ScheduleEvent(wk)
+		if m.waker != nil {
+			m.waker.ScheduleEvent(guarded)
+		}
 	}
 }
 
 func (m *Manager) applyAutomaticModelChangeLocked(ls *liveSwarm, mem *MemberRecord, task *TaskRecord, ch lifecycle.AutomaticModelChange, touchMeta bool) (*MemberRecord, error) {
+	if ls == nil || mem == nil {
+		return nil, errors.New("automatic model change requires swarm and member")
+	}
+	policySHA := modelguide.EligibilityPolicySHA()
+	if policySHA == "" || modelguide.Err() != nil || modelguide.Active() == nil {
+		return nil, fmt.Errorf("automatic model change blocked: %s (policy unavailable)", modelguide.OutcomeHoldUnresolvedFacts)
+	}
+	if exp := strings.TrimSpace(ch.ExpectedPolicySHA); exp != "" && exp != policySHA {
+		return nil, fmt.Errorf("automatic model change blocked: eligibility policy_sha256 mismatch")
+	}
+	cand := candidateMemberWithModel(mem, ch.Enum, ch.Label, ch.Requested)
+	if ch.Family != "" {
+		cand.ModelFamily = ch.Family
+		cand.ProviderFamily = ch.Family
+	}
+	if ch.Kind == lifecycle.ModelRestore {
+		cand.FallbackFrom3P = false
+		cand.OriginalModel = ""
+	} else if ch.FallbackFrom3P {
+		cand.FallbackFrom3P = true
+	}
+	taskName := ""
+	if task != nil {
+		taskName = task.Name
+	}
+	dec := memberEligibilityLocked(ls, &cand, task)
+	if !dec.Allowed {
+		return nil, checkEligibility(dec, mem.Role)
+	}
+	if dec.PolicySHA != policySHA {
+		return nil, fmt.Errorf("automatic model change blocked: eligibility policy_sha256 mismatch")
+	}
+	if _, wErr := checkMemberRequiredWitnessesEligibilityLocked(ls, &cand, policySHA); wErr != nil {
+		return nil, wErr
+	}
+	baseMem := *mem
+	baseMem.ModelFamily = cand.ModelFamily
+	baseMem.ProviderFamily = cand.ProviderFamily
+	baseMem.FallbackFrom3P = cand.FallbackFrom3P
+	if err := checkMemberModelGuideLocked(ls, &baseMem, taskName, ch.Enum, ch.Label, ch.Requested); err != nil {
+		return nil, err
+	}
+	adv := eligibilityDecisionToAdvice(dec, dec.Advice.Work, dec.Advice.Model)
+	ch.ModelGuide = &adv
+	ch.PolicySHA = dec.PolicySHA
+	ch.ExpectedPolicySHA = policySHA
+	ch.EnforceEligibility = true
 	prevEnumRaw, prevLabelRaw, prevReqRaw := mem.ModelEnum, mem.ModelLabel, mem.ModelRequested
 	next, err := ls.aggregate.AdaptMemberModel(ch)
 	if err != nil {
@@ -97,17 +209,26 @@ func (m *Manager) gateWorkerBucketForDispatchLocked(ls *liveSwarm, chosen *Membe
 	if ls == nil || m == nil || chosen == nil || chosen.Transport == TransportComlink {
 		return "", "", false, false
 	}
+	tk := ls.aggregate.Task(nonEmpty(sanitizeName(taskName), strings.TrimSpace(taskName)))
+	preGate := cloneMember(chosen)
 	if IsDispatchableWorkerRole(chosen.Role) {
 		minRank := 0
-		if tk := ls.aggregate.Task(nonEmpty(sanitizeName(taskName), strings.TrimSpace(taskName))); tk != nil {
+		if tk != nil {
 			minRank = annealMinRank(tk.CostTier)
 		}
 		if annealed, _ := m.maybeAnnealEligibleWorkerLocked(ls, chosen, taskName, minRank); annealed {
+			if !memberEligibilityLocked(ls, chosen, tk).Allowed {
+				revertMemberModelLocked(ls, chosen, preGate)
+				return chosen.BucketID, chosen.ModelFamily, false, true
+			}
 			switched = true
 		}
 	}
 	if changed, available := m.ensureCodexClaimRouteLocked(ls, chosen, taskName); !available {
-		return chosen.BucketID, chosen.ModelFamily, switched, true
+		if switched {
+			revertMemberModelLocked(ls, chosen, preGate)
+		}
+		return chosen.BucketID, chosen.ModelFamily, false, true
 	} else if changed {
 		switched = true
 	}
@@ -129,9 +250,20 @@ func (m *Manager) gateWorkerBucketForDispatchLocked(ls *liveSwarm, chosen *Membe
 		recent429s, quotaDegraded = m.bucketCtrl.Recent429Count(bid), m.bucketCtrl.IsBucketDegradedQuota(bid)
 	}
 	if !isBucketBlk(bid) && !quotaDegraded && recent429s < 2 && !m.CongestionSnapshot().IsDegraded(chosen.ModelEnum, chosen.ModelLabel) && !isFamFzn(fam) {
+		if !memberEligibilityLocked(ls, chosen, tk).Allowed {
+			return bid, fam, switched, true
+		}
 		return bid, fam, switched, false
 	}
-	cascOK, _ := m.tryCascadeMemberModelLocked(ls, chosen, taskName, m.recoveryModelsSnapshot())
+	var cascOK bool
+	if filtered, _, fErr := filterModelsForMemberLocked(ls, chosen, tk, m.recoveryModelsSnapshot()); fErr == nil && len(filtered) > 0 {
+		preCasc := cloneMember(chosen)
+		cascOK, _ = m.tryCascadeMemberModelLocked(ls, chosen, taskName, filtered)
+		if cascOK && !memberEligibilityLocked(ls, chosen, tk).Allowed {
+			revertMemberModelLocked(ls, chosen, preCasc)
+			cascOK = false
+		}
+	}
 	if cascOK {
 		switched = true
 		fam, bid = nonEmpty(chosen.ModelFamily, inferModelFamily(chosen.ModelLabel, chosen.ModelEnum, chosen.ModelRequested)), chosen.BucketID
@@ -146,7 +278,15 @@ func (m *Manager) gateWorkerBucketForDispatchLocked(ls *liveSwarm, chosen *Membe
 				if m.bucketCtrl != nil {
 					sBid = m.bucketCtrl.BucketForModel(sEnum, sLabel)
 				}
-				spillTargetBlk, spillGuideOK = isBucketBlk(sBid), checkMemberModelGuideLocked(ls, chosen, taskName, sEnum, sLabel, spillAlias) == nil
+				spillCand := candidateMemberWithModel(chosen, sEnum, sLabel, spillAlias)
+				if sFam != "" {
+					spillCand.ModelFamily, spillCand.ProviderFamily = sFam, sFam
+				}
+				spillBase := *chosen
+				spillBase.ModelFamily, spillBase.ProviderFamily = spillCand.ModelFamily, spillCand.ProviderFamily
+				spillTargetBlk = isBucketBlk(sBid)
+				spillGuideOK = memberEligibilityLocked(ls, &spillCand, tk).Allowed &&
+					checkMemberModelGuideLocked(ls, &spillBase, taskName, sEnum, sLabel, spillAlias) == nil
 			} else {
 				spillOK = false
 			}
@@ -187,6 +327,9 @@ func (m *Manager) gateWorkerBucketForDispatchLocked(ls *liveSwarm, chosen *Membe
 		}
 		return bid, fam, switched, true
 	}
+	if !memberEligibilityLocked(ls, chosen, tk).Allowed {
+		return bid, fam, switched, true
+	}
 	return bid, fam, switched, false
 }
 
@@ -215,7 +358,7 @@ func (m *Manager) hasEligibleWorkerForTaskLocked(ls *liveSwarm, members map[stri
 			continue
 		}
 		r := memberCostRank(w)
-		if r >= minRank && (maxRankExcl <= 0 || r < maxRankExcl) && memberMatchesTaskRequirements(w, t) && m.checkObligationLocked(ls, w, t) == nil {
+		if r >= minRank && (maxRankExcl <= 0 || r < maxRankExcl) && memberMatchesTaskRequirementsLocked(ls, w, t) && m.checkObligationLocked(ls, w, t) == nil {
 			return true
 		}
 	}
@@ -272,7 +415,7 @@ func (m *Manager) findAutoDispatchTaskForWorkerLocked(ls *liveSwarm, mem *Member
 			registerWaitingTaskPathsLocked(m, ls, t, conflict)
 			continue
 		}
-		score, ok := taskRouteScore(mem, t)
+		score, ok := taskRouteScoreLocked(ls, mem, t)
 		st := (mem.TaskPrefix != "" && !strings.HasPrefix(t.Name, mem.TaskPrefix)) || (mem.TaskPrefix == "" && slices.ContainsFunc(allPrefixes, func(pfx string) bool { return strings.HasPrefix(t.Name, pfx) }))
 		reqRank := CostTierRank(t.CostTier)
 		el := ok && !ls.isReadOnlyWorkerBlockedFromWritableTaskLocked(mem, t) && (!st || m.isPrefixTaskStealableLocked(ls, t, now))
@@ -497,6 +640,28 @@ func normalizeCaps(rawCaps []string) ([]string, map[string]struct{}) {
 	return caps, seen
 }
 
+func dispatchEligibilityModelSigLocked(ls *liveSwarm, mem *MemberRecord) string {
+	policySHA := modelguide.EligibilityPolicySHA()
+	opt := ls.computeEligibilityOptionsLocked(mem, nil, false)
+	ps := inheritedProtectedScope(opt.Lineage, opt.ParentScope)
+	var b strings.Builder
+	b.Grow(192)
+	for _, s := range []string{
+		policySHA, mem.ModelEnum, mem.ModelLabel, mem.ModelRequested,
+		mem.ModelFamily, mem.ProviderFamily, mem.Role, mem.Transport, mem.ComlinkPeer,
+		mem.Brief, ps.Risk, strings.Join(ps.Domains, ","),
+		strconv.Itoa(opt.SwarmDepth),
+		strconv.FormatBool(ps.TouchesML), strconv.FormatBool(ps.Classified),
+		strconv.FormatBool(ps.ReadOnly), strconv.FormatBool(ps.MLUnknown),
+		strconv.FormatBool(opt.UpstreamDeclared), strconv.FormatBool(mem.FallbackFrom3P),
+		strconv.FormatBool(mem.ExplicitModelPin), strconv.FormatBool(isExplorerContext(mem, nil, opt)),
+	} {
+		b.WriteString(s)
+		b.WriteByte('\x00')
+	}
+	return b.String()
+}
+
 func buildDispatchWorker(ls *liveSwarm, mem *MemberRecord) *dispatchWorker {
 	caps, capSet := normalizeCaps(mem.CapabilityTags)
 	slices.Sort(caps)
@@ -504,7 +669,7 @@ func buildDispatchWorker(ls *liveSwarm, mem *MemberRecord) *dispatchWorker {
 		mem: mem, rank: memberCostRank(mem), agent: normalizeAgentArchetype(mem.Agent),
 		capKey: strings.Join(caps, "\x00"), capSet: capSet, zeroToken: isZeroTokenExecMember(mem),
 		priorRO: ls.aggregate.MemberPriorTaskWasReadOnly(mem.Name), bypassesPath: memberBypassesLocalPathIndex(mem),
-		modelSig: mem.ModelEnum + "\x00" + mem.ModelLabel + "\x00" + mem.ModelRequested,
+		modelSig: dispatchEligibilityModelSigLocked(ls, mem),
 	}
 }
 
@@ -886,7 +1051,7 @@ func (m *Manager) selectDispatchWorkerForTaskLocked(ls *liveSwarm, t *TaskRecord
 		if a, ok := guideCache[modelSig]; ok {
 			return a
 		}
-		a := guideForTask(mem, t)
+		a := ls.guideForTaskLocked(mem, t)
 		guideCache[modelSig] = a
 		return a
 	}
@@ -919,8 +1084,10 @@ func (m *Manager) selectDispatchWorkerForTaskLocked(ls *liveSwarm, t *TaskRecord
 	var f5Cands []taskflow.F5DispatchWorkerIn
 	var candDWs []*dispatchWorker
 	var guideReason string
+	hasAgentMismatch := false
 	addEmptyCand := func() {
-		f5Cands, candDWs = append(f5Cands, taskflow.F5DispatchWorkerIn{OrigIdx: int64(len(candDWs)), IsWaitingUnbusy: true, GuideAllowed: true, PfxOk: true, ObligationOk: true}), append(candDWs, nil)
+		// Record agent mismatch explicitly without inserting a synthetic nil candidate into f5Cands.
+		hasAgentMismatch = true
 	}
 	evalClass := func(cls *dispatchClass, prefixMatched bool, pfxLen int, pfxOK bool) {
 		first := m.nextEligibleIdle(cls, busyWorkers)
@@ -1037,6 +1204,9 @@ func (m *Manager) selectDispatchWorkerForTaskLocked(ls *liveSwarm, t *TaskRecord
 		}
 		_, misCode = selectDispatchWithFari(f5Cands, isLowCostTask)
 	}
+	if hasAgentMismatch && misCode == 8 {
+		misCode = 7
+	}
 	recordDispatchMismatchCodeLocked(ls, t, guideReason, misCode)
 	return nil, reqRank
 }
@@ -1117,7 +1287,12 @@ func (m *Manager) acquireStartQuotaForDispatchLocked(ls *liveSwarm, chosen *Memb
 	}
 	if !hasTaper {
 		if !(m.bucketCtrl != nil || (requireAnyQuotaCtrl && m.quotaCtrl != nil)) {
-			_, _ = m.maybeAnnealEligibleWorkerLocked(ls, chosen, taskName, fallbackMinRank)
+			tk := ls.aggregate.Task(nonEmpty(sanitizeName(taskName), strings.TrimSpace(taskName)))
+			pre := cloneMember(chosen)
+			if annealed, _ := m.maybeAnnealEligibleWorkerLocked(ls, chosen, taskName, fallbackMinRank); annealed && !memberEligibilityLocked(ls, chosen, tk).Allowed {
+				revertMemberModelLocked(ls, chosen, pre)
+				return nil, false, true
+			}
 			return nil, false, false
 		}
 		if bid, fam, switched, blocked = m.gateWorkerBucketForDispatchLocked(ls, chosen, taskName); blocked {
@@ -1170,6 +1345,7 @@ func (m *Manager) runPostSettlementAutoDispatch(ls *liveSwarm) {
 	if m == nil || ls == nil || m.closing.Load() || !ls.active.Load() {
 		return
 	}
+	m.refreshChildEligibilitySnapshot(ls)
 	if m.dynamicModel != nil {
 		m.dynamicModel.preEvaluateReadyTasks(ls)
 	}
@@ -1270,14 +1446,15 @@ func (m *Manager) hasIndependentReworkWitnessRLocked(ls *liveSwarm, rec *TaskRec
 		return false
 	}
 	if rec != nil && slices.ContainsFunc(rec.RequiredWitnesses, func(wn string) bool {
-		return ls.isEligibleDisjointWitnessLocked(wn, assignee, am)
+		return ls.isEligibleDisjointWitnessLocked(wn, assignee, am) && ls.reviewEligibilityLocked(ls.aggregate.Member(wn), rec).Allowed
 	}) {
 		return true
 	}
 	var verifiers []*MemberRecord
 	for _, mem := range ls.aggregate.Members() {
 		if mem != nil && mem.Role == RoleVerifier && mem.State != MemberStateKilled && mem.Name != assignee &&
-			ls.isCrossTreeWitnessDisjointLocked(mem.Name, mem.PublicID, mem.ConversationID, am) {
+			ls.isCrossTreeWitnessDisjointLocked(mem.Name, mem.PublicID, mem.ConversationID, am) &&
+			ls.reviewEligibilityLocked(mem, rec).Allowed {
 			verifiers = append(verifiers, mem)
 		}
 	}
@@ -1286,8 +1463,10 @@ func (m *Manager) hasIndependentReworkWitnessRLocked(ls *liveSwarm, rec *TaskRec
 	if len(verifiers) == 0 {
 		if lin := ls.aggregate.Lineage(); lin != nil && ls.treeTracker != nil && lin.VerifierPoolSwarmID != "" {
 			for _, pv := range ls.treeTracker.ListPoolVerifiers(lin.VerifierPoolSwarmID) {
+				pvMem := poolVerifierMemberRecord(pv)
 				if pv.Name != "" && !ls.aggregate.EnrollmentReserved(pv.Name) && strings.TrimSpace(pv.ForkRootConvID) == "" &&
 					strings.TrimSpace(pv.ForkSourceConvID) == "" && ls.isCrossTreeWitnessDisjointLocked(pv.Name, pv.PublicID, pv.ConvID, am) &&
+					ls.reviewEligibilityLocked(&pvMem, rec).Allowed &&
 					(strategy != "cross_family" || normalizedMemberModelFamily(pv.ModelFamily, pv.ModelLabel, pv.ModelEnum, pv.ModelRequested) != "auto") {
 					hasPoolCand = true
 					break
@@ -1295,7 +1474,8 @@ func (m *Manager) hasIndependentReworkWitnessRLocked(ls *liveSwarm, rec *TaskRec
 			}
 		}
 		if ls.depth == 0 {
-			coordElig = ls.isEligibleDisjointWitnessLocked(RoleCoordinator, assignee, am)
+			coordElig = ls.isEligibleDisjointWitnessLocked(RoleCoordinator, assignee, am) &&
+				ls.reviewEligibilityLocked(ls.aggregate.Member(RoleCoordinator), rec).Allowed
 		}
 	} else {
 		for _, vm := range verifiers {
@@ -1320,7 +1500,7 @@ func (m *Manager) hasIndependentReworkWitnessRLocked(ls *liveSwarm, rec *TaskRec
 func (m *Manager) reworkAssigneeUnavailableLocked(ls *liveSwarm, rec *TaskRecord, name string) bool {
 	mem := ls.aggregate.Member(name)
 	return ls.memberHasActiveTaskLeaseLocked(name, rec.Name) || m.checkObligationLocked(ls, mem, rec) != nil ||
-		(mem != nil && !guideForTask(mem, rec).Allowed)
+		(mem != nil && !ls.eligibilityForTaskLocked(mem, rec).Allowed)
 }
 
 // Speculative pre-evaluation runs under ls.mu.RLock and must not mutate
@@ -1348,7 +1528,7 @@ func (m *Manager) bestIdleReworkWorkerLocked(ls *liveSwarm, rec *TaskRecord, exc
 		if mem.TaskPrefix != "" && strings.HasPrefix(rec.Name, mem.TaskPrefix) {
 			hasDedicatedPool = true
 		}
-		score, eligible := taskRouteScore(mem, rec)
+		score, eligible := taskRouteScoreLocked(ls, mem, rec)
 		if !eligible {
 			continue
 		}
@@ -1460,6 +1640,7 @@ func (m *Manager) DrainWaitingPathsForSwarms(swarmIDs []string) {
 		if m.closing.Load() {
 			return
 		}
+		m.refreshChildEligibilitySnapshot(ls)
 		if m.dynamicModel != nil {
 			m.preEvaluateWaitingPaths(ls)
 			m.dynamicModel.preEvaluateReadyTasks(ls)

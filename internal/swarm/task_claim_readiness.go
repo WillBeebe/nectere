@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/obligations"
 )
 
@@ -160,16 +161,22 @@ func memberMatchesTaskSpecialty(mem *MemberRecord, t *TaskRecord) bool {
 }
 
 // taskRouteScore ranks automatic candidates only after checking the task's
-// hard requirements. A readiness probe without a member has no model to rank.
+// hard requirements and fari/model-eligibility/v1. Nil inputs fail closed.
 func taskRouteScore(mem *MemberRecord, t *TaskRecord) (int, bool) {
-	if !memberMatchesTaskSpecialty(mem, t) {
+	return taskRouteScoreLocked(nil, mem, t)
+}
+
+func taskRouteScoreLocked(ls *liveSwarm, mem *MemberRecord, t *TaskRecord) (int, bool) {
+	if mem == nil || t == nil || !memberMatchesTaskSpecialty(mem, t) {
 		return 0, false
 	}
-	if mem == nil {
-		return 50, true
+	var dec modelguide.EligibilityDecision
+	if ls != nil {
+		dec = ls.eligibilityForTaskLocked(mem, t)
+	} else {
+		dec = eligibilityForTask(mem, t)
 	}
-	advice := guideForTask(mem, t)
-	return advice.Score, advice.Allowed
+	return dec.Advice.Score, dec.Allowed
 }
 
 func memberMatchesTaskRequirements(mem *MemberRecord, t *TaskRecord) bool {
@@ -177,41 +184,50 @@ func memberMatchesTaskRequirements(mem *MemberRecord, t *TaskRecord) bool {
 	return eligible
 }
 
+func memberMatchesTaskRequirementsLocked(ls *liveSwarm, mem *MemberRecord, t *TaskRecord) bool {
+	_, eligible := taskRouteScoreLocked(ls, mem, t)
+	return eligible
+}
+
 func guideTaskClaimError(mem *MemberRecord, t *TaskRecord) error {
-	if mem != nil && t != nil {
-		if a := guideForTask(mem, t); !a.Allowed {
-			return fmt.Errorf("task %q: model guide excludes @%s (%s): %s", t.Name, mem.Name, a.Model, a.Reason)
-		}
+	return guideTaskClaimErrorLocked(nil, mem, t)
+}
+
+func guideTaskClaimErrorLocked(ls *liveSwarm, mem *MemberRecord, t *TaskRecord) error {
+	if mem == nil || t == nil {
+		return checkEligibility(unresolvedEligibilityDecision(modelguide.ProtectedScope{}, "missing member or task"), RoleWorker)
+	}
+	var dec modelguide.EligibilityDecision
+	if ls != nil {
+		dec = ls.eligibilityForTaskLocked(mem, t)
+	} else {
+		dec = eligibilityForTask(mem, t)
+	}
+	if !dec.Allowed {
+		return fmt.Errorf("task %q: model guide excludes @%s (%s): %w", t.Name, mem.Name, nonEmpty(dec.Advice.Model, nonEmpty(mem.ModelEnum, mem.ModelRequested)), checkEligibility(dec, RoleWorker))
 	}
 	return nil
 }
 
 func taskRequirementMismatchErr(mem *MemberRecord, t *TaskRecord) error {
-	if t == nil {
-		return nil
+	return taskRequirementMismatchErrLocked(nil, mem, t)
+}
+
+func taskRequirementMismatchErrLocked(ls *liveSwarm, mem *MemberRecord, t *TaskRecord) error {
+	if mem == nil || t == nil {
+		return guideTaskClaimErrorLocked(ls, mem, t)
 	}
 	reqAgent := normalizeAgentArchetype(t.RequiredAgent)
 	if reqAgent != "" {
-		haveAgent := ""
-		memName := ""
-		if mem != nil {
-			haveAgent = normalizeAgentArchetype(mem.Agent)
-			memName = mem.Name
-		}
+		haveAgent := normalizeAgentArchetype(mem.Agent)
 		if haveAgent != reqAgent {
-			return fmt.Errorf("task %q requires agent %q (assignee @%s has agent %q)", t.Name, t.RequiredAgent, memName, haveAgent)
+			return fmt.Errorf("task %q requires agent %q (assignee @%s has agent %q)", t.Name, t.RequiredAgent, mem.Name, haveAgent)
 		}
 	}
 	if len(t.CapabilityTags) > 0 && !memberMatchesTaskSpecialty(mem, t) {
-		memName := ""
-		var have []string
-		if mem != nil {
-			memName = mem.Name
-			have = mem.CapabilityTags
-		}
-		return fmt.Errorf("task %q requires capability_tags %v (assignee @%s has %v)", t.Name, t.CapabilityTags, memName, have)
+		return fmt.Errorf("task %q requires capability_tags %v (assignee @%s has %v)", t.Name, t.CapabilityTags, mem.Name, mem.CapabilityTags)
 	}
-	return guideTaskClaimError(mem, t)
+	return guideTaskClaimErrorLocked(ls, mem, t)
 }
 
 // findNextReadyTaskLocked prefers the highest-scoring ready task matching the
@@ -219,7 +235,7 @@ func taskRequirementMismatchErr(mem *MemberRecord, t *TaskRecord) error {
 // Unclaimed tasks must pass dependencies, AccordGate, path leases, specialist
 // and guide restrictions, and any specified cost-tier requirement.
 func (m *Manager) findNextReadyTaskLocked(ls *liveSwarm, prefix, assigneeWorkspaceMode string, assigneeRank int, assigneeMem *MemberRecord) (*TaskRecord, int) {
-	if ls == nil || !ls.aggregate.Hydrated() || ls.aggregate.Paused() {
+	if ls == nil || !ls.aggregate.Hydrated() || ls.aggregate.Paused() || assigneeMem == nil {
 		return nil, 0
 	}
 	cleanPrefix := sanitizeName(prefix)
@@ -268,7 +284,7 @@ func (m *Manager) findNextReadyTaskLocked(ls *liveSwarm, prefix, assigneeWorkspa
 			}
 			continue
 		}
-		score, eligible := taskRouteScore(assigneeMem, t)
+		score, eligible := taskRouteScoreLocked(ls, assigneeMem, t)
 		if !eligible {
 			continue
 		}
