@@ -257,7 +257,7 @@ func TestSpawnModelGuideBlocks1PWorkerTo3PHijackAndAllows3PVerifierChoice(t *tes
 	// 3P family (OpenAI over Anthropic) while staying strictly cross-family vs 1P Google.
 	verModels := []lsclient.ModelInfo{
 		{Label: "regular", ModelEnum: "claude-opus-4-6", BucketID: "3p-wtu-daily", QuotaKnown: true, QuotaPct: 95, ResetTime: reset},
-		{Label: "review-specialist", ModelEnum: "gpt-6.3-astra", BucketID: "3p-wtu-daily", QuotaKnown: true, QuotaPct: 95, ResetTime: reset},
+		{Label: "review-specialist", ModelEnum: "gpt-6-test-terra", BucketID: "3p-wtu-daily", QuotaKnown: true, QuotaPct: 95, ResetTime: reset},
 	}
 	verGuide := spawnModelGuide{work: modelGuideWork(RoleVerifier, CostTierComplex, true, "Review deliverable")}
 	verReq := CascadeRequest{
@@ -271,7 +271,7 @@ func TestSpawnModelGuideBlocks1PWorkerTo3PHijackAndAllows3PVerifierChoice(t *tes
 	}
 	gotVer, err := h.mgr.resolveSpawnCascade(verModels, verReq, verGuide, true)
 	noErr(t, err, "resolveSpawnCascade verifier")
-	if gotVer.Resolved.Enum != "gpt-6.3-astra" {
+	if gotVer.Resolved.Enum != "gpt-6-test-terra" {
 		t.Fatalf("expected 3P verifier to upgrade to higher-scoring 3P OpenAI reviewer, got %+v", gotVer)
 	}
 }

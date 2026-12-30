@@ -827,16 +827,18 @@ func (m *Manager) dispatchPostUnlockSettlementWakes(ls *liveSwarm, callerConvID 
 }
 
 type coordWakeIdentity struct {
-	taskName    string
-	generation  uint64
-	deliveryKey string
+	taskName     string
+	generation   uint64
+	deliveryKey  string
+	cancelRemote bool
 }
 
 func coordWakeIdentityOf(wk wakeRequest) coordWakeIdentity {
 	return coordWakeIdentity{
-		taskName:    strings.TrimSpace(wk.taskName),
-		generation:  wk.generation,
-		deliveryKey: strings.TrimSpace(wk.deliveryKey),
+		taskName:     strings.TrimSpace(wk.taskName),
+		generation:   wk.generation,
+		deliveryKey:  strings.TrimSpace(wk.deliveryKey),
+		cancelRemote: wk.cancelRemote,
 	}
 }
 
@@ -848,9 +850,9 @@ type coordWakeGroup struct {
 }
 
 // coalesceCoordWakes groups coordinator wakes in first-seen order by exact
-// normalized (taskName, generation, deliveryKey) identity (and compatible
-// non-empty swarmID/convID) so distinct tasks, generations, or delivery keys
-// are never cross-paired, fabricated, or dropped.
+// normalized (taskName, generation, deliveryKey, cancelRemote) identity (and compatible
+// non-empty swarmID/convID) so distinct tasks, generations, delivery keys, or
+// remote-cancel vs ordinary local wakes are never cross-paired, fabricated, or dropped.
 func coalesceCoordWakes(coordWakes []wakeRequest) []wakeRequest {
 	if len(coordWakes) <= 1 {
 		return coordWakes
@@ -916,9 +918,6 @@ func coalesceCoordWakes(coordWakes []wakeRequest) []wakeRequest {
 		}
 		if wk.freshStatus {
 			g.merged.freshStatus = true
-		}
-		if wk.cancelRemote {
-			g.merged.cancelRemote = true
 		}
 		if g.merged.dissenter == "" && wk.dissenter != "" {
 			g.merged.dissenter = wk.dissenter
@@ -1112,8 +1111,9 @@ func (m *Manager) canEscalateToTopRungLocked(ls *liveSwarm, memberName string, r
 	} else {
 		maxRank := int(pop.EffectiveMaxRank)
 		cong := m.CongestionSnapshot()
+		guideFn := func(enum, label, alias string) bool { return isAllowedCand(enum, label, alias, false) }
 		if mem.AnnealStep > 0 && (mem.InitialModel != "" || mem.AnnealedFrom != "") {
-			if nextAlias, nextEnum, nextLabel, _, nextBid, nextRank, rOK := resolveMemberReheat(mem, nonEmpty(mem.AnnealedFrom, mem.InitialModel), models, bc, cong, codex); rOK &&
+			if nextAlias, nextEnum, nextLabel, _, nextBid, nextRank, rOK := resolveMemberReheatWithGuide(mem, nonEmpty(mem.AnnealedFrom, mem.InitialModel), models, hadInputModels, bc, cong, codex, guideFn); rOK &&
 				!strings.EqualFold(nextEnum, mem.ModelEnum) && (maxRank <= 0 || nextRank <= maxRank) &&
 				isAllowedCand(nextEnum, nextLabel, nextAlias, false) &&
 				(bc == nil || nextBid == "" || (!bc.IsBucketFrozen(nextBid) && (UsesVerifierReserve(mem.QuotaClass, mem.Role) || !bc.IsVerifierReserveActive(nextBid)))) {
@@ -1141,12 +1141,11 @@ func (m *Manager) canEscalateToTopRungLocked(ls *liveSwarm, memberName string, r
 		} else {
 			probeBuckets = nil
 		}
-		// Cross-shard wiring: once w1b_dc_a adds VerticalEscalationRequest.GuideAllowed/ModelsExplicit,
-		// pass them here as well so offline rungs skip ineligible candidates in-loop.
 		nextAlias, nextEnum, nextLabel, _, _, fb3P, ok := SelectNextVerticalRung(VerticalEscalationRequest{
 			CurrentEnum: mem.ModelEnum, CurrentLabel: mem.ModelLabel, CurrentRequested: mem.ModelRequested, Role: mem.Role, QuotaClass: mem.QuotaClass,
 			MaxRank: maxRank, JumpToCeiling: true, RequireStrictCrossFamily: ls.aggregate.RequireStrictCrossFamily(), AvoidCheckpoints: avoidCheckpoints,
 			CustomLadder: customLadder, Models: evalModels, Buckets: probeBuckets, ModelProfile: driverModelProfile(m.ls), Congestion: cong,
+			GuideAllowed: guideFn, ModelsExplicit: pop.HasLiveCatalog && hadInputModels,
 		})
 		return ok && isAllowedCand(nextEnum, nextLabel, nextAlias, fb3P)
 	}

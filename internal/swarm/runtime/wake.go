@@ -1393,6 +1393,23 @@ func (w *WakeRouter) flush(key string) {
 			return
 		}
 		o := target.observation(WakeDelivered, reasonSummary)
+		if preSendGuard != nil {
+			params := lsclient.SendMessageParams{
+				CascadeID: target.convID,
+				PlanModel: target.modelEnum,
+			}
+			if guardErr := preSendGuard(ctx, o, params); guardErr != nil {
+				w.wakeMetrics().ObserveDispatch(wakeOutcomeSendError)
+				log.Printf("[nectere/wake] pre_send_blocked swarm=%s member=%s seq=%d err=%v", target.swarmID, target.memberName, target.latestSeq, guardErr)
+				msg := fmt.Sprintf("wake blocked (%v): %s", guardErr, reasonSummary)
+				if observer != nil {
+					observer(target.observation(WakeDeferred, msg))
+				} else if onDeferred != nil {
+					onDeferred(target.swarmID, target.memberName, target.latestSeq, msg)
+				}
+				return
+			}
+		}
 		handled, err := execWake(ctx, &o)
 		if !handled {
 			return

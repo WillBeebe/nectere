@@ -860,6 +860,8 @@ func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBac
 	m.waker.SetSwarmPrefixCallback(m.buildMultiSwarmWakePrefix)
 	m.waker.SetSteeringPrefixCallback(m.buildMemberSteeringWakeContext)
 	m.waker.SetCancelRemoteCallback(m.cancelRemoteTask)
+	m.waker.SetScheduleGuard(m.checkWakeEligibility)
+	m.waker.SetPreSendGuard(m.CheckWakeSendEligibility)
 	m.promptSupervisor = newSwarmPromptSupervisor(m, ls, m.hostRuntime, 800*time.Millisecond)
 
 	if err := m.loadExistingSwarms(); err != nil {

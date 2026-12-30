@@ -35,7 +35,7 @@ func TestMissedImplicitWakes_MarkWaitDoesNotWipePendingCommitmentWake(t *testing
 		swarmID:      f.id,
 		memberName:   w1.Name,
 		convID:       w1.ConversationID,
-		modelEnum:    w1.ModelEnum,
+		modelEnum:    f.state().Members[w1.Name].ModelEnum,
 		seq:          boardSeq,
 		reason:       "review/resolution commitment wake at current boardSeq",
 		actionPrompt: "- Resume active task.",

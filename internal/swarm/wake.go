@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/WillBeebe/nectere/v2/internal/harness"
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	swarmruntime "github.com/WillBeebe/nectere/v2/internal/swarm/runtime"
@@ -314,11 +315,76 @@ type wakeEligibilityOptions struct {
 	modelEnum             string
 	obsModelEnum          string
 	expectedPolicySHA     string
+	deliveryKey           string
 	tasks                 []swarmruntime.WakeTaskIdentity
 	tasksOverflow         bool
 	requireConvMatch      bool
 	requirePlanModelMatch bool
 	requireAssignment     bool
+}
+
+func (m *Manager) isMemoryTrialCodexEffortOverrideLocked(ls *liveSwarm, mem *MemberRecord, effectiveModel, curEnum string, opts wakeEligibilityOptions) bool {
+	if m == nil || ls == nil || mem == nil || m.memory == nil || !m.memory.trial || ls.memoryArm == "" {
+		return false
+	}
+	if m.modelHost().Name != harness.HostCodex || mem.Role != RoleWorker || mem.ExplicitModelPin || isMemberProtectedFromStartTaper(mem) {
+		return false
+	}
+	baseCur := stripCodexEffortSuffix(strings.TrimSpace(curEnum))
+	baseEff := stripCodexEffortSuffix(strings.TrimSpace(effectiveModel))
+	if baseCur == "" || !strings.EqualFold(baseCur, baseEff) {
+		return false
+	}
+	normMember := normalizeMemberName(mem.Name)
+	for _, ti := range opts.tasks {
+		if ti.Review {
+			continue
+		}
+		tn := nonEmpty(sanitizeName(ti.TaskName), strings.TrimSpace(ti.TaskName))
+		if tn == "" {
+			continue
+		}
+		if t := ls.aggregate.Task(tn); t != nil && t.Generation == 0 && normalizeMemberName(t.Assignee) == normMember {
+			return true
+		}
+	}
+	for _, a := range ls.aggregate.ActiveAssignments(mem.Name) {
+		if t := ls.aggregate.Task(a.Name); t != nil && t.Generation == 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func isVerifiedLocalCancelStopWakeLocked(ls *liveSwarm, normMember string, mem *MemberRecord, t *TaskRecord, ti swarmruntime.WakeTaskIdentity, opts wakeEligibilityOptions) bool {
+	if ls == nil || mem == nil || t == nil || ti.Review {
+		return false
+	}
+	if mem.Transport == TransportComlink || isComlinkConvID(mem.ConversationID) {
+		return false
+	}
+	if t.Status != TaskStatusCancelled || ti.Generation != t.Generation {
+		return false
+	}
+	if t.LifecycleReceipt == nil || t.LifecycleReceipt.ToStatus != TaskStatusCancelled || t.LifecycleReceipt.Signature == "" {
+		return false
+	}
+	wantKey := fmt.Sprintf("stop-cancel-%s-g%d", t.Name, t.Generation)
+	if strings.TrimSpace(opts.deliveryKey) != wantKey {
+		return false
+	}
+	if normalizeMemberName(t.Assignee) == normMember {
+		return true
+	}
+	receiptSig := t.LifecycleReceipt.Signature
+	for i := len(ls.boardCache) - 1; i >= 0; i-- {
+		e := ls.boardCache[i]
+		if e.Action == "task_cancelled" && e.TaskName == t.Name && e.ReceiptHash == receiptSig &&
+			normalizeMemberName(e.Meta["prior_assignee"]) == normMember {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Manager) checkWakeEligibilityLocked(ls *liveSwarm, opts wakeEligibilityOptions) error {
@@ -380,7 +446,8 @@ func (m *Manager) checkWakeEligibilityLocked(ls *liveSwarm, opts wakeEligibility
 			strings.TrimSpace(mem.ModelRequested) != "" ||
 			strings.TrimSpace(mem.ModelFamily) != "" ||
 			strings.TrimSpace(mem.ProviderFamily) != ""
-		if opts.requirePlanModelMatch && hasLiveModelIdentity && !strings.EqualFold(effectiveModel, curEnum) {
+		if opts.requirePlanModelMatch && hasLiveModelIdentity && !strings.EqualFold(effectiveModel, curEnum) &&
+			!m.isMemoryTrialCodexEffortOverrideLocked(ls, mem, effectiveModel, curEnum, opts) {
 			return fmt.Errorf("wake blocked: stale plan_model %q does not match member @%s model %q", effectiveModel, normMember, curEnum)
 		}
 		if !strings.EqualFold(effectiveModel, curEnum) {
@@ -457,7 +524,8 @@ func (m *Manager) checkWakeEligibilityLocked(ls *liveSwarm, opts wakeEligibility
 			}
 		}
 		if isAssignee {
-			if opts.requireAssignment && t.Status != TaskStatusActive && t.Status != TaskStatusReported {
+			if opts.requireAssignment && t.Status != TaskStatusActive && t.Status != TaskStatusReported &&
+				!isVerifiedLocalCancelStopWakeLocked(ls, normMember, mem, t, ti, opts) {
 				return fmt.Errorf("wake blocked: assignment wake for task %q is stale (status=%s)", tn, t.Status)
 			}
 			if err := checkAll(func(c *MemberRecord) modelguide.EligibilityDecision { return ls.eligibilityForTaskLocked(c, t) }, RoleWorker); err != nil {
@@ -466,6 +534,10 @@ func (m *Manager) checkWakeEligibilityLocked(ls *liveSwarm, opts wakeEligibility
 		}
 		if !isWitness && !isAssignee {
 			switch {
+			case isVerifiedLocalCancelStopWakeLocked(ls, normMember, mem, t, ti, opts):
+				if err := checkAll(func(c *MemberRecord) modelguide.EligibilityDecision { return ls.eligibilityForTaskLocked(c, t) }, RoleWorker); err != nil {
+					return err
+				}
 			case isCoordinator:
 				if err := checkAll(func(c *MemberRecord) modelguide.EligibilityDecision { return ls.eligibilityForTaskLocked(c, t) }, RoleCoordinator); err != nil {
 					return err
@@ -540,6 +612,7 @@ func (m *Manager) checkWakeObservationEligibilityLocked(ls *liveSwarm, o swarmru
 		modelEnum:             params.PlanModel,
 		obsModelEnum:          o.ModelEnum,
 		expectedPolicySHA:     expectedPolicySHA,
+		deliveryKey:           o.DeliveryKey,
 		tasks:                 o.TaskIdentities(),
 		tasksOverflow:         o.TasksOverflow,
 		requireConvMatch:      true,
@@ -663,6 +736,7 @@ func (m *Manager) checkWakeEligibility(r wakeRequest) error {
 		convID:                cid,
 		destCascadeID:         cid,
 		modelEnum:             r.modelEnum,
+		deliveryKey:           r.deliveryKey,
 		tasks:                 wakeTaskIdentitiesForRequest(r, false),
 		requireConvMatch:      cid != "",
 		requirePlanModelMatch: strings.TrimSpace(r.modelEnum) != "",

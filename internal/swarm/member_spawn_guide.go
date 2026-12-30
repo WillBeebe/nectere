@@ -254,6 +254,15 @@ func (g spawnModelGuide) resolveAutoMLVerifier(role, reqProviderFamily, inferred
 	return nonEmpty(prof.modelForTier(CostTierStandard), "flash")
 }
 
+func isInheritedReadOnlyScope(opt eligibilityOptions) bool {
+	if inheritedProtectedScope(opt.Lineage, opt.ParentScope).ReadOnly {
+		return true
+	}
+	return opt.ParentSnapshot != nil &&
+		parentSnapshotMatchesLineage(opt.ParentSnapshot, opt.Lineage, opt.SwarmID) &&
+		opt.ParentSnapshot.Scope.ReadOnly
+}
+
 func (ls *liveSwarm) checkFinalEnrollmentEligibilityLocked(guide spawnModelGuide, req SpawnMemberRequest, rec *MemberRecord, effectiveQC, transportMode, role string, localModelDeferred, strictPin bool) error {
 	if effectiveQC == QuotaClassZeroToken || transportMode == TransportExec {
 		return nil
@@ -279,6 +288,10 @@ func (ls *liveSwarm) checkFinalEnrollmentEligibilityLocked(guide spawnModelGuide
 	}
 	if role == RoleVerifier {
 		return checkEligibility(reviewEligibility(rec, liveTask, liveOpt), role)
+	}
+	if liveTask == nil && isInheritedReadOnlyScope(liveOpt) {
+		work := modelGuideWork(rec.Role, rec.CostTier, true, rec.Agent, rec.Brief)
+		return checkEligibility(evaluateEligibilityDecision(work, rec, nil, liveOpt, rec.ModelEnum, rec.ModelLabel, rec.ModelRequested), role)
 	}
 	return checkEligibility(eligibilityForTask(rec, liveTask, liveOpt), role)
 }
@@ -306,10 +319,14 @@ func (ls *liveSwarm) spawnModelGuideLocked(req SpawnMemberRequest, role, quota, 
 			}
 		}
 	}
+	opts := ls.eligibilityOptionsLocked(nil)
+	if !readOnly && sanitizeName(req.TaskName) == "" && isInheritedReadOnlyScope(opts) {
+		readOnly = true
+	}
 	work := modelGuideWork(role, tier, readOnly, req.Brief, req.TaskName, req.TaskPrefix, req.Agent)
 	return spawnModelGuide{
 		work: work, family: family, maxRank: maxRank,
-		opts: ls.eligibilityOptionsLocked(nil),
+		opts: opts,
 		role: role, agent: req.Agent, brief: req.Brief,
 		tags: slices.Clone(req.CapabilityTags), paths: slices.Clone(req.ScopedPaths),
 	}
@@ -327,15 +344,15 @@ func checkMemberModelGuideLocked(ls *liveSwarm, mem *MemberRecord, taskName stri
 	}
 	cand := *mem
 	if len(names) > 0 {
-		cand.ModelEnum = names[0]
-		cand.ModelLabel = ""
-		cand.ModelRequested = ""
+		enum := names[0]
+		label, requested := "", ""
 		if len(names) > 1 {
-			cand.ModelLabel = names[1]
+			label = names[1]
 		}
 		if len(names) > 2 {
-			cand.ModelRequested = names[2]
+			requested = names[2]
 		}
+		cand = candidateMemberWithModel(mem, enum, label, requested)
 	}
 	active := ls.aggregate.ActiveAssignments(mem.Name)
 	for _, task := range active {
@@ -378,6 +395,10 @@ func checkMemberModelGuideLocked(ls *liveSwarm, mem *MemberRecord, taskName stri
 			}
 		}
 		return checkEligibility(ls.reviewEligibilityLocked(&cand, nil), RoleVerifier)
+	}
+	if opts := ls.eligibilityOptionsLocked(nil); isInheritedReadOnlyScope(opts) {
+		work := modelGuideWork(cand.Role, cand.CostTier, true, cand.Agent, cand.Brief)
+		return checkEligibility(evaluateEligibilityDecision(work, &cand, nil, opts, cand.ModelEnum, cand.ModelLabel, cand.ModelRequested), mem.Role)
 	}
 	return checkEligibility(ls.eligibilityForTaskLocked(&cand, nil), mem.Role)
 }
@@ -487,6 +508,12 @@ func (m *Manager) resolveSpawnCascade(models []lsclient.ModelInfo, req CascadeRe
 	if err != nil {
 		return CascadeDecision{}, err
 	}
+	if req.GuideAllowed == nil {
+		req.GuideAllowed = func(enum, label, alias string) bool {
+			return guide.evaluate(cascOpts, nil, enum, label, alias).Allowed
+		}
+	}
+	req.ModelsExplicit = true
 	base, err := ResolveModelWithCascadeFromModels(eligible, req)
 	if err != nil {
 		return base, err

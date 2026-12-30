@@ -120,6 +120,8 @@ func TestWakeCallers_CoalescedCoordWakesPreserveFieldsFromTail(t *testing.T) {
 
 	var mu sync.Mutex
 	var captured []wakeRequest
+	// Isolate coalesceCoordWakes field preservation from engine ScheduleGuard using synthetic task IDs.
+	h.mgr.waker.SetScheduleGuard(nil)
 	h.mgr.waker.SetExternalWakeCallback(func(wk wakeRequest) bool {
 		mu.Lock()
 		captured = append(captured, wk)
@@ -136,7 +138,7 @@ func TestWakeCallers_CoalescedCoordWakesPreserveFieldsFromTail(t *testing.T) {
 	}
 
 	// Case 1: compatible non-zero atomic identity (matching after whitespace trim);
-	// coordWakes[0] omits flags/metadata and coordWakes[1] provides them.
+	// ordinary local coord wakes coalesce while cancelRemote stays strictly separate.
 	h.mgr.dispatchPostUnlockSettlementWakes(f.live(), "conv-v1", []wakeRequest{
 		{
 			swarmID:      f.id,
@@ -160,7 +162,6 @@ func TestWakeCallers_CoalescedCoordWakesPreserveFieldsFromTail(t *testing.T) {
 			urgentPeer:   true,
 			commitment:   true,
 			freshStatus:  true,
-			cancelRemote: true,
 			taskName:     "t-tail",
 			generation:   3,
 			dissenter:    "v1",
@@ -169,10 +170,25 @@ func TestWakeCallers_CoalescedCoordWakesPreserveFieldsFromTail(t *testing.T) {
 			reason:       "second reason",
 			actionPrompt: "- second prompt",
 		},
+		{
+			swarmID:      f.id,
+			memberName:   RoleCoordinator,
+			convID:       "conv-coord-coalesce",
+			modelEnum:    "MODEL_COORD",
+			seq:          15,
+			urgent:       true,
+			cancelRemote: true,
+			taskName:     "t-tail",
+			generation:   3,
+			peer:         "peer-a",
+			deliveryKey:  "coord-t-tail-g3",
+			reason:       "cancel remote reason",
+			actionPrompt: "- cancel remote prompt",
+		},
 	}, nil, false, true, false)
 
 	gotList := drain()
-	wantEq(t, len(gotList), 1, "expected 1 coalesced coordinator wake for matching atomic identity")
+	wantEq(t, len(gotList), 2, "expected ordinary local wake and cancelRemote wake to remain separate")
 	got := gotList[0]
 	wantEq(t, got.seq, uint64(14), "merged seq")
 	wantEq(t, got.convID, "conv-coord-coalesce", "merged convID")
@@ -182,7 +198,7 @@ func TestWakeCallers_CoalescedCoordWakesPreserveFieldsFromTail(t *testing.T) {
 	wantTrue(t, got.urgentPeer, "merged urgentPeer")
 	wantTrue(t, got.commitment, "merged commitment")
 	wantTrue(t, got.freshStatus, "merged freshStatus")
-	wantTrue(t, got.cancelRemote, "merged cancelRemote")
+	wantTrue(t, !got.cancelRemote, "ordinary merged wake must not absorb cancelRemote")
 	wantEq(t, got.taskName, "t-tail", "merged taskName")
 	wantEq(t, got.generation, uint64(3), "merged generation")
 	wantEq(t, got.dissenter, "v1", "merged dissenter")
@@ -192,6 +208,10 @@ func TestWakeCallers_CoalescedCoordWakesPreserveFieldsFromTail(t *testing.T) {
 	wantContains(t, got.reason, "second reason", "merged reason second")
 	wantContains(t, got.actionPrompt, "- first prompt", "merged prompt first")
 	wantContains(t, got.actionPrompt, "- second prompt", "merged prompt second")
+	gotCancel := gotList[1]
+	wantTrue(t, gotCancel.cancelRemote, "separate cancelRemote wake preserved")
+	wantEq(t, gotCancel.seq, uint64(15), "cancelRemote seq")
+	wantContains(t, gotCancel.reason, "cancel remote reason", "cancelRemote reason")
 
 	// Case 2: compatible blank-identity wakes coalesce (WitnessReviewBatch path) while
 	// a wake with a non-zero identity stays separate so no key is misattributed.
