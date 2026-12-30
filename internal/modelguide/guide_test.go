@@ -482,3 +482,40 @@ func TestMatchCheckpointFallback(t *testing.T) {
 		t.Fatalf("unknown model matched %q, want default", got)
 	}
 }
+
+func TestClaude56DoesNotFoldInto55(t *testing.T) {
+	c, err := BuiltinCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name  string
+		notID string
+	}{
+		{"anthropic/claude-opus-5-6", "claude-opus-5-5"},
+		{"claude-5.6-opus", "claude-opus-5-5"},
+		{"claude-opus-5-6", "claude-opus-5-5"},
+		{"claude-opus-5.6", "claude-opus-5-5"},
+		{"anthropic/claude-sonnet-5-6", "claude-sonnet-5-5"},
+		{"claude-5.6-sonnet", "claude-sonnet-5-5"},
+		{"claude-sonnet-5-6", "claude-sonnet-5-5"},
+		{"claude-sonnet-5.6", "claude-sonnet-5-5"},
+	} {
+		if got := c.Match(tc.name); got == tc.notID {
+			t.Errorf("Match(%q) = %q, must not fold into %s", tc.name, got, tc.notID)
+		} else if got != "default" {
+			t.Errorf("Match(%q) = %q, want default without dedicated 5.6 guide", tc.name, got)
+		}
+	}
+	// Existing 5.5 aliases remain intact.
+	for name, want := range map[string]string{
+		"anthropic/claude-opus-5-5":   "claude-opus-5-5",
+		"claude-opus-5.5":             "claude-opus-5-5",
+		"anthropic/claude-sonnet-5-5": "claude-sonnet-5-5",
+		"claude-sonnet-5.5":           "claude-sonnet-5-5",
+	} {
+		if got := c.Match(name); got != want {
+			t.Errorf("Match(%q) = %q, want %q", name, got, want)
+		}
+	}
+}

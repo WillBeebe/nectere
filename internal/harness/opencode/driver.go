@@ -94,14 +94,15 @@ type Driver struct {
 	closedCh chan struct{}
 	wg       sync.WaitGroup
 
-	modelsMu      sync.Mutex
-	cachedModels  []lsclient.ModelInfo
-	modelsFetched time.Time
-	modelsSeeded  bool
-	modelsStale   bool
-	modelsTTL     time.Duration
-	modelsEpoch   uint64
-	modelsFlight  lsclient.FlightGroup[[]lsclient.ModelInfo]
+	modelsMu         sync.Mutex
+	cachedModels     []lsclient.ModelInfo
+	modelsFetched    time.Time
+	modelsSeeded     bool
+	modelsStale      bool
+	modelsFromStatic bool
+	modelsTTL        time.Duration
+	modelsEpoch      uint64
+	modelsFlight     lsclient.FlightGroup[modelsFetchResult]
 
 	mu             sync.Mutex
 	sessions       map[string]*sessionState

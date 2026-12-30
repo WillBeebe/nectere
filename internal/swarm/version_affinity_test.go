@@ -294,14 +294,14 @@ func TestClaude56ModelGuidesAndTapers(t *testing.T) {
 		t.Fatalf("modelguide.BuiltinCatalog: %v", err)
 	}
 	for name, want := range map[string]string{
-		"anthropic/claude-opus-5-6":   "claude-opus-5-5",
-		"claude-opus-5-6":             "claude-opus-5-5",
-		"claude-opus-5.6":             "claude-opus-5-5",
-		"claude-5.6-opus":             "claude-opus-5-5",
-		"anthropic/claude-sonnet-5-6": "claude-sonnet-5-5",
-		"claude-sonnet-5-6":           "claude-sonnet-5-5",
-		"claude-sonnet-5.6":           "claude-sonnet-5-5",
-		"claude-5.6-sonnet":           "claude-sonnet-5-5",
+		"anthropic/claude-opus-5-6":   "default",
+		"claude-opus-5-6":             "default",
+		"claude-opus-5.6":             "default",
+		"claude-5.6-opus":             "default",
+		"anthropic/claude-sonnet-5-6": "default",
+		"claude-sonnet-5-6":           "default",
+		"claude-sonnet-5.6":           "default",
+		"claude-5.6-sonnet":           "default",
 	} {
 		if got := guideCat.Match(name); got != want {
 			t.Errorf("guideCat.Match(%q) = %q, want %q", name, got, want)

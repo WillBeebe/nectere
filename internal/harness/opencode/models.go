@@ -71,6 +71,11 @@ func staticOpenCodeCatalog() []lsclient.ModelInfo {
 	}
 }
 
+type modelsFetchResult struct {
+	models     []lsclient.ModelInfo
+	fromStatic bool
+}
+
 // InvalidateModelsCache marks the cached OpenCode model list stale.
 func (d *Driver) InvalidateModelsCache() {
 	if d == nil {
@@ -79,6 +84,7 @@ func (d *Driver) InvalidateModelsCache() {
 	d.modelsMu.Lock()
 	d.modelsStale = true
 	d.modelsFetched = time.Time{}
+	d.modelsFromStatic = false
 	d.modelsEpoch++
 	d.modelsMu.Unlock()
 }
@@ -101,59 +107,81 @@ func (d *Driver) CachedModelStatus() (count int, connected bool) {
 // and FlightGroup singleflight deduplication, falling back to
 // NECTERE_OPENCODE_MODELS and staticOpenCodeCatalog.
 func (d *Driver) GetModels(ctx context.Context) ([]lsclient.ModelInfo, error) {
-	tr, err := d.liveTransport()
+	res, err := d.getModelsWithSource(ctx)
 	if err != nil {
 		return nil, err
+	}
+	return res.models, nil
+}
+
+func (d *Driver) getModelsWithSource(ctx context.Context) (modelsFetchResult, error) {
+	tr, err := d.liveTransport()
+	if err != nil {
+		return modelsFetchResult{}, err
 	}
 	ctx = normalizeCtx(ctx)
 
 	d.modelsMu.Lock()
 	if d.modelsSeeded && !d.modelsStale && !d.modelsFetched.IsZero() && time.Since(d.modelsFetched) < d.modelsTTL {
-		out := slices.Clone(d.cachedModels)
+		out := modelsFetchResult{
+			models:     slices.Clone(d.cachedModels),
+			fromStatic: d.modelsFromStatic,
+		}
 		d.modelsMu.Unlock()
 		return out, nil
 	}
 	d.modelsMu.Unlock()
 
-	res, err := d.modelsFlight.Do(ctx, "models", func(fctx context.Context) ([]lsclient.ModelInfo, error) {
+	res, err := d.modelsFlight.Do(ctx, "models", func(fctx context.Context) (modelsFetchResult, error) {
 		return d.fetchModels(fctx, tr)
 	})
 	if err != nil {
-		return nil, err
+		return modelsFetchResult{}, err
 	}
-	return slices.Clone(res), nil
+	return modelsFetchResult{
+		models:     slices.Clone(res.models),
+		fromStatic: res.fromStatic,
+	}, nil
 }
 
-func (d *Driver) fetchModels(ctx context.Context, tr Transport) ([]lsclient.ModelInfo, error) {
+func (d *Driver) fetchModels(ctx context.Context, tr Transport) (modelsFetchResult, error) {
 	d.modelsMu.Lock()
 	startEpoch := d.modelsEpoch
 	d.modelsMu.Unlock()
 
-	models, err := tr.ListModels(ctx)
-	if err != nil {
-		if d.handleRateLimit("list-models", err) {
-			return nil, err
+	models, listErr := tr.ListModels(ctx)
+	if listErr != nil {
+		if d.handleRateLimit("list-models", listErr) {
+			return modelsFetchResult{}, listErr
 		}
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, err
+		if errors.Is(listErr, context.Canceled) || errors.Is(listErr, context.DeadlineExceeded) {
+			return modelsFetchResult{}, listErr
 		}
 	}
+	fromStatic := false
 	if len(models) == 0 {
 		models = parseEnvModels(envVal(d.cfg, "NECTERE_OPENCODE_MODELS"))
 	}
 	if len(models) == 0 {
 		models = staticOpenCodeCatalog()
+		fromStatic = true
 	}
 
-	d.modelsMu.Lock()
-	if d.modelsEpoch == startEpoch {
-		d.cachedModels = slices.Clone(models)
-		d.modelsFetched = time.Now()
-		d.modelsSeeded = true
-		d.modelsStale = false
+	if listErr == nil {
+		d.modelsMu.Lock()
+		if d.modelsEpoch == startEpoch {
+			d.cachedModels = slices.Clone(models)
+			d.modelsFetched = time.Now()
+			d.modelsSeeded = true
+			d.modelsStale = false
+			d.modelsFromStatic = fromStatic
+		}
+		d.modelsMu.Unlock()
 	}
-	d.modelsMu.Unlock()
-	return models, nil
+	return modelsFetchResult{
+		models:     slices.Clone(models),
+		fromStatic: fromStatic,
+	}, nil
 }
 
 // ResolveModel resolves an OpenCode `provider/model` slug, label, alias, or cost
@@ -171,21 +199,34 @@ func (d *Driver) ResolveModel(ctx context.Context, query string) (lsclient.Resol
 	}
 
 	var models []lsclient.ModelInfo
+	fromStatic := false
 	if d.tr != nil {
-		var err error
-		models, err = d.GetModels(ctx)
+		fetched, err := d.getModelsWithSource(ctx)
 		if err != nil && (errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || lsclient.IsRateLimitErr(err)) {
 			return lsclient.ResolvedModel{}, err
+		}
+		if err == nil {
+			models = fetched.models
+			fromStatic = fetched.fromStatic
 		}
 	}
 	if len(models) == 0 {
 		models = parseEnvModels(envVal(d.cfg, "NECTERE_OPENCODE_MODELS"))
+		fromStatic = false
 	}
 	if len(models) == 0 {
 		models = staticOpenCodeCatalog()
+		fromStatic = true
 	}
 
-	return resolveOpenCodeModelFromCatalog(q, models)
+	res, err := resolveOpenCodeModelFromCatalog(q, models)
+	if err == nil && fromStatic {
+		low := strings.ToLower(q)
+		if (low == "auto:complex" || low == "auto:critical") && res.Warning == "" {
+			res.Warning = "resolved from static fallback OpenCode model catalog (live model list unavailable)"
+		}
+	}
+	return res, err
 }
 
 func resolveOpenCodeModelFromCatalog(query string, models []lsclient.ModelInfo) (lsclient.ResolvedModel, error) {
