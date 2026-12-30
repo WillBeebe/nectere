@@ -65,7 +65,15 @@ func (f *PeerSessions) handleRepoSyncProbe(ctx context.Context, peerNum, callID 
 		f.mu.Lock()
 		probeWithURIsFn := f.hooks.OnRepoSyncProbeWithURIs
 		probeFn := f.hooks.OnRepoSyncProbe
+		bootstrapAllowedFn := f.hooks.OnRepoSyncBootstrapAllowed
 		client := f.client
+		meta := InboundMessageContext{
+			PeerNumber:   peerNum,
+			ProtoVersion: op.ProtoVersion,
+		}
+		if c := f.circuits[peerNum]; c != nil && c.helloVerified {
+			meta.PeerPubID = c.peerPubID
+		}
 		f.mu.Unlock()
 
 		var tips []string
@@ -86,6 +94,10 @@ func (f *PeerSessions) handleRepoSyncProbe(ctx context.Context, peerNum, callID 
 				}
 			}
 		}
+		wantFP := strings.TrimSpace(op.RepoFingerprint)
+		repoMissing := err == nil && len(t) == 0 && len(tips) == 0 &&
+			ValidateRepoFingerprint(wantFP) == nil &&
+			bootstrapAllowedFn != nil && bootstrapAllowedFn(runCtx, meta, wantFP)
 		if client == nil {
 			return
 		}
@@ -95,6 +107,7 @@ func (f *PeerSessions) handleRepoSyncProbe(ctx context.Context, peerNum, callID 
 			MsgID:           newMsgID(),
 			RepoFingerprint: op.RepoFingerprint,
 			RepoTips:        tips,
+			RepoMissing:     repoMissing,
 			ProbeID:         op.ProbeID,
 		}
 		if raw, err := json.Marshal(resp); err == nil {
@@ -118,21 +131,42 @@ func (f *PeerSessions) handleRepoSyncHeadsFromPeer(peerNum string, op remoteOpMe
 		}
 	}
 	fp := strings.TrimSpace(op.RepoFingerprint)
+	// Only accept an explicit repo_missing from an identified peer with a canonical fingerprint and zero tips.
+	res := RepoSyncProbeResult{
+		Tips:        valid,
+		RepoMissing: peerNum != "" && len(valid) == 0 && op.RepoMissing && ValidateRepoFingerprint(fp) == nil,
+	}
+	var ch chan RepoSyncProbeResult
+	var invalidateSynced bool
 	f.mu.Lock()
-	ch := f.repoProbes[op.ProbeID]
-	if ch == nil && peerNum != "" && fp != "" && len(valid) > 0 && f.repoProbeCacheTTL > 0 {
-		if f.repoProbeCache == nil {
-			f.repoProbeCache = make(map[string]repoProbeCacheEntry)
+	if w, ok := f.repoProbes[op.ProbeID]; ok {
+		peerMatch := w.peerNum == "" || peerNum == "" || w.peerNum == peerNum
+		fpMatch := w.repoFP == "" || fp == w.repoFP
+		if peerMatch && fpMatch {
+			ch = w.ch
 		}
-		f.repoProbeCache[peerNum+"\x00"+fp] = repoProbeCacheEntry{
-			tips:      append([]string(nil), valid...),
-			fetchedAt: time.Now(),
+	} else if peerNum != "" && fp != "" {
+		cacheKey := peerNum + "\x00" + fp
+		if res.RepoMissing {
+			delete(f.repoProbeCache, cacheKey)
+			invalidateSynced = true
+		} else if len(valid) > 0 && f.repoProbeCacheTTL > 0 {
+			if f.repoProbeCache == nil {
+				f.repoProbeCache = make(map[string]repoProbeCacheEntry)
+			}
+			f.repoProbeCache[cacheKey] = repoProbeCacheEntry{
+				tips:      append([]string(nil), valid...),
+				fetchedAt: time.Now(),
+			}
 		}
 	}
 	f.mu.Unlock()
+	if invalidateSynced {
+		f.invalidateSyncedCommitsForPeerRepo(peerNum, fp)
+	}
 	if ch != nil {
 		select {
-		case ch <- valid:
+		case ch <- res:
 		default:
 		}
 	}

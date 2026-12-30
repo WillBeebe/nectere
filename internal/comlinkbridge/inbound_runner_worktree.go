@@ -271,6 +271,7 @@ func collectSiblingGoReplacesFromURIs(wtPath string, wsURIs []string) map[string
 
 func (h *InboundDaemonHandler) acquireSharedROWorktrees(
 	ctx context.Context,
+	meta InboundMessageContext,
 	op remoteOpMessage,
 	bundles []remoteRepoBundle,
 ) (*remoteTaskWorktree, error) {
@@ -314,7 +315,11 @@ func (h *InboundDaemonHandler) acquireSharedROWorktrees(
 		if b.Spec.Mode == "" || b.Spec.Mode == CodeSyncModeNone {
 			continue
 		}
-		baseRepoDir, baseRepoFP := h.resolveInboundRepoForSpec(ctx, op.SwarmID, op.TaskName, &b.Spec, op.WorkspaceURIs, !multi)
+		baseRepoDir, baseRepoFP, alreadyImported, rErr := h.resolveOrBootstrapInboundRepo(ctx, meta, op, gen, b.Spec, b.BundleBytes, false, !multi)
+		if rErr != nil {
+			releaseAll()
+			return nil, fmt.Errorf("remote read-only code_sync entry[%d] (fp=%q): %w", i, b.Spec.RepoFingerprint, rErr)
+		}
 		if baseRepoDir == "" {
 			releaseAll()
 			return nil, fmt.Errorf("remote read-only code_sync entry[%d] (fp=%q): no matching local git repository found on worker host", i, b.Spec.RepoFingerprint)
@@ -323,9 +328,11 @@ func (h *InboundDaemonHandler) acquireSharedROWorktrees(
 			releaseAll()
 			return nil, fmt.Errorf("remote read-only code_sync repo fingerprint mismatch: local=%s incoming=%s", baseRepoFP, wantFP)
 		}
-		if err := h.ensureInboundCommitReady(ctx, baseRepoDir, baseRepoFP, op, gen, b.Spec, b.BundleBytes); err != nil {
-			releaseAll()
-			return nil, err
+		if !alreadyImported {
+			if err := h.ensureInboundCommitReady(ctx, baseRepoDir, baseRepoFP, op, gen, b.Spec, b.BundleBytes); err != nil {
+				releaseAll()
+				return nil, err
+			}
 		}
 		roDir, rel, err := roCache.Acquire(ctx, baseRepoDir, baseRepoFP, b.Spec.CommitSHA)
 		if err != nil {
@@ -434,12 +441,21 @@ func (h *InboundDaemonHandler) unpackRemoteTaskWorktrees(
 	op remoteOpMessage,
 	bundles []remoteRepoBundle,
 ) (*remoteTaskWorktree, error) {
+	return h.unpackRemoteTaskWorktreesForPeer(ctx, InboundMessageContext{}, op, bundles)
+}
+
+func (h *InboundDaemonHandler) unpackRemoteTaskWorktreesForPeer(
+	ctx context.Context,
+	meta InboundMessageContext,
+	op remoteOpMessage,
+	bundles []remoteRepoBundle,
+) (*remoteTaskWorktree, error) {
 	hasIncoming := len(bundles) > 0 || (op.CodeSync != nil && op.CodeSync.Mode != "" && op.CodeSync.Mode != CodeSyncModeNone)
 	if op.ReadOnly && hasIncoming {
-		return h.acquireSharedROWorktrees(ctx, op, bundles)
+		return h.acquireSharedROWorktrees(ctx, meta, op, bundles)
 	}
 	if len(bundles) > 1 || (len(bundles) == 1 && strings.TrimSpace(bundles[0].Spec.RelMount) != "") {
-		return h.createRemoteMultiRepoWorktree(ctx, op, bundles)
+		return h.createRemoteMultiRepoWorktree(ctx, meta, op, bundles)
 	}
 	var bundleBytes []byte
 	if len(bundles) == 1 {
@@ -453,7 +469,24 @@ func (h *InboundDaemonHandler) unpackRemoteTaskWorktrees(
 		}
 	}
 	hasIncomingCS := op.CodeSync != nil && op.CodeSync.Mode != "" && op.CodeSync.Mode != CodeSyncModeNone
-	baseRepoDir, baseRepoFP := h.resolveInboundTaskGitRepo(ctx, op)
+	gen := int(op.Generation)
+	if gen <= 0 {
+		gen = 1
+	}
+	var (
+		baseRepoDir     string
+		baseRepoFP      string
+		alreadyImported bool
+		rErr            error
+	)
+	if hasIncomingCS {
+		baseRepoDir, baseRepoFP, alreadyImported, rErr = h.resolveOrBootstrapInboundRepo(ctx, meta, op, gen, *op.CodeSync, bundleBytes, false, true)
+		if rErr != nil {
+			return nil, fmt.Errorf("remote worker task code_sync: %w", rErr)
+		}
+	} else {
+		baseRepoDir, baseRepoFP = h.resolveInboundTaskGitRepo(ctx, op)
+	}
 	if baseRepoDir == "" {
 		if hasIncomingCS {
 			return nil, errors.New("remote worker task carried code_sync but no matching local git repository was found on worker host")
@@ -463,11 +496,18 @@ func (h *InboundDaemonHandler) unpackRemoteTaskWorktrees(
 	if hasIncomingCS && strings.TrimSpace(op.CodeSync.RepoFingerprint) != "" && baseRepoFP != "" && strings.TrimSpace(op.CodeSync.RepoFingerprint) != baseRepoFP {
 		return nil, fmt.Errorf("remote worker code_sync repo fingerprint mismatch: local=%s incoming=%s", baseRepoFP, op.CodeSync.RepoFingerprint)
 	}
+	if alreadyImported && op.CodeSync != nil && strings.TrimSpace(op.CodeSync.Mode) == CodeSyncModeGitBundle {
+		specCopy := *op.CodeSync
+		specCopy.TransferID = ""
+		op.CodeSync = &specCopy
+		bundleBytes = nil
+	}
 	return h.createRemoteTaskWorktree(ctx, baseRepoDir, baseRepoFP, op, bundleBytes)
 }
 
 func (h *InboundDaemonHandler) createRemoteMultiRepoWorktree(
 	ctx context.Context,
+	meta InboundMessageContext,
 	op remoteOpMessage,
 	bundles []remoteRepoBundle,
 ) (*remoteTaskWorktree, error) {
@@ -483,7 +523,10 @@ func (h *InboundDaemonHandler) createRemoteMultiRepoWorktree(
 		if b.PreloadErr != nil {
 			return nil, fmt.Errorf("multi-repo entry[%d] code_sync transfer failed: %w", i, b.PreloadErr)
 		}
-		baseRepoDir, baseRepoFP := h.resolveInboundRepoForSpec(ctx, op.SwarmID, op.TaskName, &b.Spec, op.WorkspaceURIs, false)
+		baseRepoDir, baseRepoFP, alreadyImported, rErr := h.resolveOrBootstrapInboundRepo(ctx, meta, op, gen, b.Spec, b.BundleBytes, false, false)
+		if rErr != nil {
+			return nil, fmt.Errorf("multi-repo entry[%d] (fp=%q mount=%q): %w", i, b.Spec.RepoFingerprint, b.Spec.RelMount, rErr)
+		}
 		if baseRepoDir == "" {
 			return nil, fmt.Errorf("multi-repo entry[%d] (fp=%q mount=%q): no matching local git repository found on worker host",
 				i, b.Spec.RepoFingerprint, b.Spec.RelMount)
@@ -491,11 +534,22 @@ func (h *InboundDaemonHandler) createRemoteMultiRepoWorktree(
 		if wantFP := strings.TrimSpace(b.Spec.RepoFingerprint); wantFP != "" && baseRepoFP != wantFP {
 			return nil, fmt.Errorf("multi-repo entry[%d] repo fingerprint mismatch: local=%s incoming=%s", i, baseRepoFP, wantFP)
 		}
+		specCopy := b.Spec
+		bundleCopy := b.BundleBytes
+		if !alreadyImported && h.isManagedBootstrapRepo(baseRepoDir) && ValidateGitSHA(specCopy.CommitSHA) == nil {
+			if got, cErr := resolveCommitSHA(ctx, baseRepoDir, specCopy.CommitSHA); cErr == nil && got == specCopy.CommitSHA {
+				alreadyImported = true
+			}
+		}
+		if alreadyImported && strings.TrimSpace(specCopy.Mode) == CodeSyncModeGitBundle {
+			specCopy.TransferID = ""
+			bundleCopy = nil
+		}
 		entries = append(entries, MultiRepoApplyEntry{
-			RelMount:       b.Spec.RelMount,
+			RelMount:       specCopy.RelMount,
 			RepoDir:        baseRepoDir,
-			Spec:           b.Spec,
-			BundleBytes:    b.BundleBytes,
+			Spec:           specCopy,
+			BundleBytes:    bundleCopy,
 			MaxBundleBytes: h.maxTransferBytes,
 			LocalGitRemote: h.gitRemote,
 		})
@@ -518,6 +572,9 @@ func (h *InboundDaemonHandler) createRemoteMultiRepoWorktree(
 	})
 	if err != nil {
 		return nil, err
+	}
+	for _, m := range applied.Mounts {
+		h.advanceManagedBootstrapTip(ctx, m.BaseRepoDir, m.RepoFP, m.CommitSHA)
 	}
 	for i, m := range applied.Mounts {
 		if !h.registerActiveWorktreeEntry(activeRemoteWorktree{

@@ -46,7 +46,7 @@ func (h *InboundDaemonHandler) commitImportWaitCh() <-chan struct{} {
 // kickoffPreloadedBundleImports eagerly imports any preloaded git_bundle bytes into the local
 // base repository under single-flight BEFORE tasks/reviews queue on memberLocks or execSem,
 // so concurrent TransferID="" fast-path tasks/reviews for the same commit never race unbundle.
-func (h *InboundDaemonHandler) kickoffPreloadedBundleImports(op remoteOpMessage, bundles []remoteRepoBundle) {
+func (h *InboundDaemonHandler) kickoffPreloadedBundleImports(meta InboundMessageContext, op remoteOpMessage, bundles []remoteRepoBundle) {
 	if h == nil || len(bundles) == 0 {
 		return
 	}
@@ -80,6 +80,7 @@ func (h *InboundDaemonHandler) kickoffPreloadedBundleImports(op remoteOpMessage,
 		bundleCopy := b.BundleBytes
 		wsURIs := append([]string(nil), op.WorkspaceURIs...)
 		swarmID, taskName := op.SwarmID, op.TaskName
+		opMeta := remoteOpMessage{SwarmID: swarmID, TaskName: taskName, WorkspaceURIs: wsURIs}
 
 		h.mu.Lock()
 		if h.closed {
@@ -104,12 +105,18 @@ func (h *InboundDaemonHandler) kickoffPreloadedBundleImports(op remoteOpMessage,
 		go func() {
 			defer h.execWG.Done()
 			var err error
-			baseDir, baseFP := h.resolveInboundRepoForSpec(parentCtx, swarmID, taskName, &specCopy, wsURIs, true)
-			if baseDir == "" {
+			baseDir, baseFP, alreadyImported, rErr := h.resolveOrBootstrapInboundRepo(parentCtx, meta, opMeta, gen, specCopy, bundleCopy, true, true)
+			if rErr != nil {
+				err = rErr
+			} else if baseDir == "" {
 				err = errors.New("no matching local git repository for eager code_sync import")
 			} else if key.repoFP != "" && baseFP != "" && key.repoFP != baseFP {
 				err = fmt.Errorf("repo fingerprint mismatch: local=%s incoming=%s", baseFP, key.repoFP)
-			} else {
+			} else if !alreadyImported {
+				var packetMesh PacketMeshFetcher
+				if h.fed != nil {
+					packetMesh = h.fed.PacketMeshFetcher()
+				}
 				err = ApplyCodeSync(parentCtx, ApplyCodeSyncRequest{
 					RepoDir:        baseDir,
 					SwarmID:        swarmID,
@@ -119,6 +126,7 @@ func (h *InboundDaemonHandler) kickoffPreloadedBundleImports(op remoteOpMessage,
 					BundleBytes:    bundleCopy,
 					MaxBundleBytes: h.maxTransferBytes,
 					LocalGitRemote: h.gitRemote,
+					PacketMesh:     packetMesh,
 				})
 				if err == nil {
 					if isoRef, rErr := buildIsolatedBundleFetchRef(swarmID, taskName, gen); rErr == nil && isoRef != "" {
@@ -127,6 +135,7 @@ func (h *InboundDaemonHandler) kickoffPreloadedBundleImports(op remoteOpMessage,
 							uLock()
 						}
 					}
+					h.advanceManagedBootstrapTip(parentCtx, baseDir, baseFP, specCopy.CommitSHA)
 				}
 			}
 			h.commitImportMu.Lock()
@@ -263,6 +272,7 @@ func (h *InboundDaemonHandler) ensureInboundCommitReady(
 			uLock()
 		}
 	}
+	h.advanceManagedBootstrapTip(ctx, baseRepoDir, keyFP, commitSHA)
 	h.broadcastCommitImportDone()
 	return nil
 }

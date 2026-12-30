@@ -342,6 +342,21 @@ const (
 	defaultRepoSyncProbeTimeout      = 15 * time.Second
 )
 
+// RepoSyncProbeResult is the outcome of a single repo_sync_probe round-trip.
+// RepoMissing is true only when the authenticated peer explicitly reports that
+// it lacks the repository, has cold bootstrap enabled, and authorizes this
+// sender to transmit a full seed for the requested fingerprint.
+type RepoSyncProbeResult struct {
+	Tips        []string
+	RepoMissing bool
+}
+
+type repoProbeWaiter struct {
+	peerNum string
+	repoFP  string
+	ch      chan RepoSyncProbeResult
+}
+
 type repoProbeCacheEntry struct {
 	tips      []string
 	fetchedAt time.Time
@@ -349,7 +364,7 @@ type repoProbeCacheEntry struct {
 
 type repoProbeFlightEntry struct {
 	done chan struct{}
-	tips []string
+	res  RepoSyncProbeResult
 	err  error
 }
 

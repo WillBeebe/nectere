@@ -59,6 +59,7 @@ type PeerSessions struct {
 	workspacePeers              map[string]string // peerBase36 -> optional 64-hex Ed25519 pubID pin (strictly disjoint from allowedParents)
 	computePeers                map[string]struct{}
 	hasAllowedParents           atomic.Bool
+	allowColdBootstrapSend      *bool
 	localCapacityFn             func() HostCapacity
 	peerCapacityFn              func(string, HostCapacity) HostCapacity
 	hooks                       FederationHooks
@@ -69,7 +70,7 @@ type PeerSessions struct {
 	authorizedStreams           map[string]map[streamKey]struct{} // peerNumber -> authorized (swarmID, memberName)
 	completedXfers              map[string]*completedTransferEntry
 	pendingXferOps              map[string][]pendingTransferOp
-	repoProbes                  map[string]chan []string         // probeID -> tips channel
+	repoProbes                  map[string]repoProbeWaiter       // probeID -> correlated probe waiter
 	repoProbeCache              map[string]repoProbeCacheEntry   // peerNumber+"\x00"+repoFP -> cached tips
 	repoProbeFlight             map[string]*repoProbeFlightEntry // peerNumber+"\x00"+repoFP -> active single-flight probe
 	repoProbeCacheTTL           time.Duration                    // default 10s; <=0 disables TTL cache (single-flight still active)

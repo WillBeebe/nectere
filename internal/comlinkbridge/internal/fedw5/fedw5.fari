@@ -81,6 +81,7 @@ export record CandEvalIn
     has_req_repos: Bool
     warm_repos_complete: Bool
     has_all_repos: Bool
+    supports_cold_bootstrap: Bool
     compute_quote_rej: Int64
     node_rej: Bool
     node_delta: Int64
@@ -274,7 +275,7 @@ pure fn check_candidate_elig(in: CandEvalIn) -> Int64
     if in.has_req_caps && !in.has_all_caps then
         return 15i64
     end
-    if !in.is_local && in.has_req_repos && in.warm_repos_complete && !in.has_all_repos then
+    if !in.is_local && in.has_req_repos && in.warm_repos_complete && !in.has_all_repos && !in.supports_cold_bootstrap then
         return 26i64
     end
     if !in.is_local && in.compute_quote_rej != 0i64 then

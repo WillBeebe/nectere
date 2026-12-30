@@ -31,6 +31,28 @@ type remoteDelivery interface {
 	syncCommittedRepoToPeerSingleFlight(context.Context, string, string, string, string, int, string, string, string, []string, bool, bool) (CodeSyncSpec, string, func(error), error)
 }
 
+type repoProbeStatusProvider interface {
+	ProbeRepoHeadsStatusWithURIs(context.Context, string, string, []string) (RepoSyncProbeResult, error)
+	coldBootstrapSendEnabled() bool
+}
+
+func (f *RemoteOperations) probeRepoHeadsForForwardSync(ctx context.Context, peerNum, repoFP string, probeURIs []string) (res RepoSyncProbeResult, explicitMiss, allowSeed bool, err error) {
+	if sp, ok := f.delivery.(repoProbeStatusProvider); ok {
+		res, err = sp.ProbeRepoHeadsStatusWithURIs(ctx, peerNum, repoFP, probeURIs)
+		if err != nil {
+			return RepoSyncProbeResult{}, false, false, err
+		}
+		explicitMiss = res.RepoMissing && len(res.Tips) == 0
+		allowSeed = explicitMiss && sp.coldBootstrapSendEnabled()
+		return res, explicitMiss, allowSeed, nil
+	}
+	tips, err := f.delivery.ProbeRepoHeadsWithURIs(ctx, peerNum, repoFP, probeURIs)
+	if err != nil {
+		return RepoSyncProbeResult{}, false, false, err
+	}
+	return RepoSyncProbeResult{Tips: tips}, false, false, nil
+}
+
 type packetMeshCapabilityProvider interface {
 	peerSupportsPacketMesh(peerNum string) bool
 }
@@ -253,7 +275,7 @@ func (f *RemoteOperations) prepareTaskForwardCodeSyncWithRelease(
 		}
 
 		probeCtx, probeCancel := context.WithTimeout(ctx, defaultRepoSyncProbeTimeout)
-		peerTips, probeErr := f.delivery.ProbeRepoHeadsWithURIs(probeCtx, peerNum, repo.fp, probeURIs)
+		probeRes, explicitMiss, allowSeed, probeErr := f.probeRepoHeadsForForwardSync(probeCtx, peerNum, repo.fp, probeURIs)
 		probeCancel()
 		if probeErr != nil {
 			abortReleases(probeErr)
@@ -266,9 +288,11 @@ func (f *RemoteOperations) prepareTaskForwardCodeSyncWithRelease(
 			TaskName:                 task.Name,
 			Generation:               gen,
 			Direction:                CodeSyncDirectionIn,
-			PeerTips:                 peerTips,
+			PeerTips:                 probeRes.Tips,
 			MaxBundleBytes:           f.maxTransferBytes,
-			PeerSupportsGitRefRemote: peerSupportsGitRef,
+			PeerSupportsGitRefRemote: peerSupportsGitRef && !allowSeed,
+			DisableGitRefFallback:    allowSeed,
+			AllowFullSeed:            allowSeed,
 		}
 
 		// Gen+1 rework: seed the remote worktree from the newest prior clean deliverable
@@ -329,6 +353,9 @@ func (f *RemoteOperations) prepareTaskForwardCodeSyncWithRelease(
 			prepared, prepErr = PrepareCodeSync(ctx, prepReq)
 		}
 		if prepErr != nil {
+			if explicitMiss && !allowSeed && errors.Is(prepErr, ErrNoCommonGitBase) {
+				prepErr = fmt.Errorf("%w (peer authorized cold bootstrap; set %s=1 on sender to export a full seed)", prepErr, EnvComlinkColdBootstrapSend)
+			}
 			abortReleases(prepErr)
 			return nil, "", nil, nil, nil, fmt.Errorf("comlinkbridge: task_dispatch PrepareCodeSync failed for %s (%s): %w", repo.dir, repo.fp, prepErr)
 		}
@@ -760,7 +787,7 @@ func (f *RemoteOperations) prepareReviewForwardCodeSyncWithRelease(
 		// OwnedPaths without mutating HEAD/.git/index so remote witnesses can inspect disk edits.
 		if targetSHA == "" && !repoReadOnly && len(repoOwned) > 0 && (len(repos) == 1 || repo.fromMultiRepoParent || repoHasOwnedPathCandidate(repo.dir, repoOwned)) {
 			probeCtx, probeCancel := context.WithTimeout(ctx, defaultRepoSyncProbeTimeout)
-			peerTips, probeErr := f.delivery.ProbeRepoHeadsWithURIs(probeCtx, peerNum, repo.fp, probeURIs)
+			probeRes, explicitMiss, allowSeed, probeErr := f.probeRepoHeadsForForwardSync(probeCtx, peerNum, repo.fp, probeURIs)
 			probeCancel()
 			if probeErr != nil {
 				abortReleases(probeErr)
@@ -774,14 +801,19 @@ func (f *RemoteOperations) prepareReviewForwardCodeSyncWithRelease(
 				Generation:               gen,
 				Direction:                CodeSyncDirectionIn,
 				BaseSHA:                  resolveTrueBaseSHA(ctx, repo.dir, ""),
-				PeerTips:                 peerTips,
+				PeerTips:                 probeRes.Tips,
 				ScopedPaths:              append([]string(nil), repoOwned...),
 				AutoCheckpoint:           true,
 				MaxBundleBytes:           f.maxTransferBytes,
-				PeerSupportsGitRefRemote: peerSupportsGitRef,
+				PeerSupportsGitRefRemote: peerSupportsGitRef && !allowSeed,
+				DisableGitRefFallback:    allowSeed,
+				AllowFullSeed:            allowSeed,
 			}
 			prepared, prepErr := PrepareCodeSync(ctx, prepReq)
 			if prepErr != nil {
+				if explicitMiss && !allowSeed && errors.Is(prepErr, ErrNoCommonGitBase) {
+					prepErr = fmt.Errorf("%w (peer authorized cold bootstrap; set %s=1 on sender to export a full seed)", prepErr, EnvComlinkColdBootstrapSend)
+				}
 				abortReleases(prepErr)
 				return nil, "", nil, nil, nil, fmt.Errorf("comlinkbridge: review_request PrepareCodeSync failed for %s (%s): %w", repo.dir, repo.fp, prepErr)
 			}

@@ -943,7 +943,21 @@ func (f *PeerSessions) ProbeRepoHeads(ctx context.Context, peerNumber, repoFinge
 // coalesce via single-flight and reuse non-empty tips for repoProbeCacheTTL (10s)
 // so 30+ parallel dispatches never stampede the peer's control lane or git locks.
 func (f *PeerSessions) ProbeRepoHeadsWithURIs(ctx context.Context, peerNumber, repoFingerprint string, workspaceURIs []string) ([]string, error) {
-	cacheKey := peerNumber + "\x00" + strings.TrimSpace(repoFingerprint)
+	res, err := f.ProbeRepoHeadsStatusWithURIs(ctx, peerNumber, repoFingerprint, workspaceURIs)
+	if err != nil {
+		return nil, err
+	}
+	return res.Tips, nil
+}
+
+// ProbeRepoHeadsStatusWithURIs sends an on-demand repo_sync_probe carrying optional
+// workspace URI hints and returns both validated tips and whether the authenticated
+// peer explicitly advertised an authorized cold-bootstrap miss (RepoMissing).
+// Explicit misses are never cached as durable facts; instead they invalidate any
+// stale positive probe tips and confirmed-commit shortcuts for (peerNumber, repoFingerprint).
+func (f *PeerSessions) ProbeRepoHeadsStatusWithURIs(ctx context.Context, peerNumber, repoFingerprint string, workspaceURIs []string) (RepoSyncProbeResult, error) {
+	normFP := strings.TrimSpace(repoFingerprint)
+	cacheKey := peerNumber + "\x00" + normFP
 	var flight *repoProbeFlightEntry
 	var isLeader bool
 
@@ -951,17 +965,17 @@ func (f *PeerSessions) ProbeRepoHeadsWithURIs(ctx context.Context, peerNumber, r
 	c := f.circuits[peerNumber]
 	if c == nil || !c.answered || c.callID == "" {
 		f.mu.Unlock()
-		return nil, fmt.Errorf("comlink peer %.16s not online for repo_sync_probe", peerNumber)
+		return RepoSyncProbeResult{}, fmt.Errorf("comlink peer %.16s not online for repo_sync_probe", peerNumber)
 	}
 	ttl := f.repoProbeCacheTTL
-	if ttl > 0 && repoFingerprint != "" {
+	if ttl > 0 && normFP != "" {
 		if ent, ok := f.repoProbeCache[cacheKey]; ok && len(ent.tips) > 0 && time.Since(ent.fetchedAt) < ttl {
 			cached := append([]string(nil), ent.tips...)
 			f.mu.Unlock()
-			return cached, nil
+			return RepoSyncProbeResult{Tips: cached}, nil
 		}
 	}
-	if repoFingerprint != "" {
+	if normFP != "" {
 		if f.repoProbeFlight == nil {
 			f.repoProbeFlight = make(map[string]*repoProbeFlightEntry)
 		}
@@ -981,19 +995,22 @@ func (f *PeerSessions) ProbeRepoHeadsWithURIs(ctx context.Context, peerNumber, r
 		select {
 		case <-flight.done:
 			if flight.err != nil {
-				return nil, flight.err
+				return RepoSyncProbeResult{}, flight.err
 			}
-			return append([]string(nil), flight.tips...), nil
+			return RepoSyncProbeResult{
+				Tips:        append([]string(nil), flight.res.Tips...),
+				RepoMissing: flight.res.RepoMissing,
+			}, nil
 		case <-ctx.Done():
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) && repoFingerprint != "" {
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) && normFP != "" {
 				f.mu.Lock()
-				fallback := f.staleRepoProbeTipsLocked(peerNumber, repoFingerprint)
+				fallback := f.staleRepoProbeTipsLocked(peerNumber, normFP)
 				f.mu.Unlock()
 				if len(fallback) > 0 {
-					return fallback, nil
+					return RepoSyncProbeResult{Tips: fallback}, nil
 				}
 			}
-			return nil, ctx.Err()
+			return RepoSyncProbeResult{}, ctx.Err()
 		}
 	}
 
@@ -1010,34 +1027,49 @@ func (f *PeerSessions) ProbeRepoHeadsWithURIs(ctx context.Context, peerNumber, r
 	}
 
 	probeID := "probe-" + generateRandomHex(8)
-	ch := make(chan []string, 1)
+	ch := make(chan RepoSyncProbeResult, 1)
 	f.mu.Lock()
-	f.repoProbes[probeID] = ch
+	f.repoProbes[probeID] = repoProbeWaiter{
+		peerNum: peerNumber,
+		repoFP:  normFP,
+		ch:      ch,
+	}
 	f.mu.Unlock()
 
-	finishFlight := func(tips []string, err error) ([]string, error) {
+	finishFlight := func(res RepoSyncProbeResult, err error) (RepoSyncProbeResult, error) {
 		var usedStale bool
+		var invalidateSynced bool
+		if len(res.Tips) > 0 {
+			res.RepoMissing = false
+		}
 		f.mu.Lock()
 		delete(f.repoProbes, probeID)
-		if err != nil && errors.Is(err, context.DeadlineExceeded) && repoFingerprint != "" {
-			if fallback := f.staleRepoProbeTipsLocked(peerNumber, repoFingerprint); len(fallback) > 0 {
+		if err != nil && errors.Is(err, context.DeadlineExceeded) && normFP != "" {
+			if fallback := f.staleRepoProbeTipsLocked(peerNumber, normFP); len(fallback) > 0 {
 				log.Printf("[comlinkbridge/federation] repo_sync_probe timed out for peer=%.16s; reusing %d cached tip(s)", peerNumber, len(fallback))
-				tips = fallback
+				res = RepoSyncProbeResult{Tips: fallback}
 				err = nil
 				usedStale = true
 			}
 		}
-		if err == nil && !usedStale && len(tips) > 0 && repoFingerprint != "" && f.repoProbeCacheTTL > 0 {
+		if err == nil && res.RepoMissing && len(res.Tips) == 0 && normFP != "" {
+			// Explicit authorized miss: clear stale positive probe tips and do not cache the miss.
+			delete(f.repoProbeCache, cacheKey)
+			invalidateSynced = true
+		} else if err == nil && !usedStale && len(res.Tips) > 0 && normFP != "" && f.repoProbeCacheTTL > 0 {
 			if f.repoProbeCache == nil {
 				f.repoProbeCache = make(map[string]repoProbeCacheEntry)
 			}
 			f.repoProbeCache[cacheKey] = repoProbeCacheEntry{
-				tips:      append([]string(nil), tips...),
+				tips:      append([]string(nil), res.Tips...),
 				fetchedAt: time.Now(),
 			}
 		}
 		if isLeader && flight != nil {
-			flight.tips = append([]string(nil), tips...)
+			flight.res = RepoSyncProbeResult{
+				Tips:        append([]string(nil), res.Tips...),
+				RepoMissing: res.RepoMissing,
+			}
 			flight.err = err
 			if f.repoProbeFlight[cacheKey] == flight {
 				delete(f.repoProbeFlight, cacheKey)
@@ -1045,10 +1077,16 @@ func (f *PeerSessions) ProbeRepoHeadsWithURIs(ctx context.Context, peerNumber, r
 			close(flight.done)
 		}
 		f.mu.Unlock()
-		if err != nil {
-			return nil, err
+		if invalidateSynced {
+			f.invalidateSyncedCommitsForPeerRepo(peerNumber, normFP)
 		}
-		return append([]string(nil), tips...), nil
+		if err != nil {
+			return RepoSyncProbeResult{}, err
+		}
+		return RepoSyncProbeResult{
+			Tips:        append([]string(nil), res.Tips...),
+			RepoMissing: res.RepoMissing,
+		}, nil
 	}
 
 	msg := remoteOpMessage{
@@ -1061,17 +1099,17 @@ func (f *PeerSessions) ProbeRepoHeadsWithURIs(ctx context.Context, peerNumber, r
 	}
 	raw, err := json.Marshal(msg)
 	if err != nil {
-		return finishFlight(nil, err)
+		return finishFlight(RepoSyncProbeResult{}, err)
 	}
 	if err := f.sendCoordination(ctx, client, callID, raw); err != nil {
-		return finishFlight(nil, err)
+		return finishFlight(RepoSyncProbeResult{}, err)
 	}
 
 	select {
-	case tips := <-ch:
-		return finishFlight(tips, nil)
+	case res := <-ch:
+		return finishFlight(res, nil)
 	case <-ctx.Done():
-		return finishFlight(nil, ctx.Err())
+		return finishFlight(RepoSyncProbeResult{}, ctx.Err())
 	}
 }
 

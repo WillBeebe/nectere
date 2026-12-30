@@ -205,6 +205,7 @@ type TaskProfile struct {
 	ModelBucket          string
 	RepoFP               string
 	RequiredRepoFPs      []string
+	AllowColdBootstrap   bool
 	StickyPeer           string // prior winning PeerID ("local" or 128-char peer number)
 	RequireGitRef        bool
 	MinFreeSlots         int
@@ -513,7 +514,8 @@ func scoreSingleCandidate(h *HostCandidate, cfg *scoreHostConfig, profile *TaskP
 		HasReqHk: reqHK != "", HasHkMatch: reqHK != "" && sliceContainsFold(capInfo.HostKinds, reqHK),
 		HasReqCaps: len(profile.RequiredCapabilities) > 0, HasAllCaps: len(profile.RequiredCapabilities) > 0 && hasAllCapabilitiesFold(capInfo.Capabilities, profile.RequiredCapabilities),
 		HasReqRepos: hasReqRepos, WarmReposComplete: capInfo.WarmReposComplete, HasAllRepos: hasAllRepos,
-		ComputeQuoteRej: quoteRej, NodeRej: nodeReject != "", NodeDelta: nodeDelta,
+		SupportsColdBootstrap: profile.AllowColdBootstrap && capInfo.SupportsColdRepoBootstrap,
+		ComputeQuoteRej:       quoteRej, NodeRej: nodeReject != "", NodeDelta: nodeDelta,
 		HasAvailTools: len(capInfo.AvailableTools) > 0, HasModeBTool: hasModeBTool(capInfo.AvailableTools, cfg.taskKind),
 		MemTotal: capInfo.MemTotalBytes, MemAvail: capInfo.MemAvailBytes, MinRam: cfg.minRAM,
 		DiskFree: capInfo.DiskFreeBytes, MinDiskFree: DefaultMinDiskFreeBytes, SwapUsed: capInfo.SwapUsedBytes,
@@ -607,7 +609,7 @@ func scoreSingleCandidateFallback(
 		return 0, false, "missing_required_capability"
 	}
 	hasReqRepos, hasAllRepos, warmRepoMatch := requiredRepoMatch(capInfo.WarmRepoFingerprints, profile.RequiredRepoFPs, profile.RepoFP)
-	if !h.IsLocal && hasReqRepos && capInfo.WarmReposComplete && !hasAllRepos {
+	if !h.IsLocal && hasReqRepos && capInfo.WarmReposComplete && !hasAllRepos && !(profile.AllowColdBootstrap && capInfo.SupportsColdRepoBootstrap) {
 		return 0, false, "missing_required_repo"
 	}
 	if !h.IsLocal && quoteReason != "" {
@@ -1065,6 +1067,7 @@ type PeerSelectionRequest struct {
 	HeavyCompute         bool
 	RepoFP               string
 	RequiredRepoFPs      []string
+	AllowColdBootstrap   bool
 	StickyPeer           string
 	MinAvailRAMBytes     uint64
 	// NodeSelector / PreferredNodeSelector / Tolerations: see TaskProfile.

@@ -419,6 +419,42 @@ func (c *roWorktreeCache) collectEvictionsLocked(repoFP string) []*roWorktreeEnt
 	return evicted
 }
 
+// evictIdleRepo removes all unreferenced cached worktrees for repoFP if no entry
+// for repoFP is currently referenced or building. Returns false if repoFP is busy.
+func (c *roWorktreeCache) evictIdleRepo(repoFP string) bool {
+	if c == nil || strings.TrimSpace(repoFP) == "" {
+		return true
+	}
+	fp := strings.TrimSpace(repoFP)
+	c.mu.Lock()
+	for k, ent := range c.entries {
+		if k.repoFP == fp && ent.refCount > 0 {
+			c.mu.Unlock()
+			return false
+		}
+	}
+	for k := range c.inFlight {
+		if k.repoFP == fp {
+			c.mu.Unlock()
+			return false
+		}
+	}
+	var evicted []*roWorktreeEntry
+	for k, ent := range c.entries {
+		if k.repoFP == fp {
+			evicted = append(evicted, ent)
+			delete(c.entries, k)
+			c.evictions.Add(1)
+		}
+	}
+	c.mu.Unlock()
+	for _, ent := range evicted {
+		_ = os.Remove(ent.readyPath)
+		cleanupRemoteWorktree(ent.repoDir, ent.dir)
+	}
+	return true
+}
+
 func (c *roWorktreeCache) Close() {
 	if c == nil {
 		return

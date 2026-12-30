@@ -229,6 +229,10 @@ func (h *InboundDaemonHandler) LocalCapacity() HostCapacity {
 		if defaultDir := strings.TrimSpace(h.opts.DefaultGitDir); defaultDir != "" {
 			extraDirs = append(extraDirs, defaultDir)
 		}
+		if readyFPs, readyDirs := h.managedBootstrapReadyHints(); len(readyFPs) > 0 {
+			knownFPs = append(knownFPs, readyFPs...)
+			extraDirs = append(extraDirs, readyDirs...)
+		}
 		var activeDirs []string
 		activeSwarms, activeWorkers, allConvs, activeDirs = h.collectActiveSwarmStats()
 		activeWorkers += inboundActive
@@ -292,6 +296,7 @@ func (h *InboundDaemonHandler) LocalCapacity() HostCapacity {
 		InboundMax:                cap(h.execSem),
 		WarmRepoFingerprints:      metricsSnap.WarmRepoFingerprints,
 		WarmReposComplete:         metricsSnap.WarmReposComplete,
+		SupportsColdRepoBootstrap: h != nil && h.coldBootstrapEnabled(),
 		GoCacheWarm:               metricsSnap.GoCacheWarm,
 		AvailableTools:            metricsSnap.AvailableTools,
 		UpdatedAt:                 time.Now().UTC(),

@@ -124,6 +124,15 @@ type InboundDaemonOptions struct {
 	// AllowCrossOwnerDispatch explicitly overrides NECTERE_ALLOW_CROSS_OWNER_DISPATCH=1
 	// when non-nil; when nil, NECTERE_ALLOW_CROSS_OWNER_DISPATCH=1 is checked dynamically.
 	AllowCrossOwnerDispatch *bool
+	// ColdBootstrapRepos explicitly overrides NECTERE_COMLINK_COLD_BOOTSTRAP_REPOS=1
+	// when non-nil; when nil, NECTERE_COMLINK_COLD_BOOTSTRAP_REPOS is checked dynamically.
+	ColdBootstrapRepos *bool
+	// RepoCacheDir optionally overrides NECTERE_COMLINK_REPO_CACHE_DIR for managed
+	// first-dispatch repository bootstrap caches.
+	RepoCacheDir string
+	// RepoCacheMaxBytes optionally overrides NECTERE_COMLINK_REPO_CACHE_MAX_BYTES
+	// (defaults to DefaultRepoCacheMaxBytes = 10 GiB; < 0 disables eviction quota).
+	RepoCacheMaxBytes int64
 
 	// RoleHint optionally overrides NECTERE_HOST_ROLE_HINT for this daemon
 	// (e.g. "verifier_farm"). When effective RoleHint is "verifier_farm" and
@@ -211,6 +220,9 @@ type InboundDaemonHandler struct {
 	pactumBoundary        PactumBoundary
 	localPactumPolicy     *pactum.Policy
 	allowCrossOwner       *bool
+	coldBootstrapRepos    *bool
+	repoCacheDir          string
+	repoCacheMaxBytes     int64
 	peerSlotMu            sync.Mutex
 	peerActive            map[string]int
 	crossOwnerActive      int
@@ -242,6 +254,10 @@ type InboundDaemonHandler struct {
 	commitImportMu    sync.Mutex
 	commitImports     map[roWorktreeKey]*inboundCommitImport
 	commitImportCh    chan struct{}
+	bootstrapLocksMu  sync.Mutex
+	bootstrapLocks    map[string]chan struct{}
+	bootstrapActive   map[string]int
+	bootstrapStats    coldBootstrapStats
 	repoDirCache      map[string]string
 	repoDirVerifiedAt map[string]time.Time
 	lastModelWarmAt   time.Time
@@ -365,6 +381,11 @@ func NewInboundDaemonHandler(swarms *swarm.Manager, fed *FederationBridge, opts 
 		v := *opts.AllowCrossOwnerDispatch
 		allowCrossOwner = &v
 	}
+	var coldBootstrapRepos *bool
+	if opts.ColdBootstrapRepos != nil {
+		v := *opts.ColdBootstrapRepos
+		coldBootstrapRepos = &v
+	}
 	h := &InboundDaemonHandler{
 		swarms:                   swarms,
 		fed:                      fed,
@@ -385,6 +406,9 @@ func NewInboundDaemonHandler(swarms *swarm.Manager, fed *FederationBridge, opts 
 		pactumBoundary:           opts.PactumBoundary,
 		localPactumPolicy:        clonePactumPolicy(opts.LocalPactumPolicy),
 		allowCrossOwner:          allowCrossOwner,
+		coldBootstrapRepos:       coldBootstrapRepos,
+		repoCacheDir:             strings.TrimSpace(opts.RepoCacheDir),
+		repoCacheMaxBytes:        opts.RepoCacheMaxBytes,
 		peerActive:               make(map[string]int),
 		execCtx:                  execCtx,
 		execCancel:               execCancel,
@@ -717,32 +741,33 @@ func (h *InboundDaemonHandler) Close() {
 // FederationHooks returns the complete FederationHooks struct wired to h.
 func (h *InboundDaemonHandler) FederationHooks() FederationHooks {
 	return FederationHooks{
-		OnTaskDispatch:           h.HandleTaskDispatch,
-		OnReviewRequest:          h.HandleReviewRequest,
-		OnTaskCancel:             h.HandleTaskCancel,
-		OnTaskProgress:           h.HandleTaskProgress,
-		OnMidTaskTaper:           h.HandleMidTaskTaper,
-		OnWorkReportCodeSync:     h.HandleWorkReportCodeSync,
-		OnChildSwarmDispatch:     h.HandleChildSwarmDispatch,
-		OnChildSwarmPrune:        h.HandleChildSwarmPrune,
-		OnChildRollupReturn:      h.HandleChildRollupReturn,
-		OnBlackboardPromote:      h.HandleBlackboardPromote,
-		OnAccordVoteRequest:      h.HandleAccordVoteRequest,
-		OnAccordVoteSubmit:       h.HandleAccordVoteSubmit,
-		OnBoardDelta:             h.HandleBoardDelta,
-		OnHostCapacity:           h.HandleHostCapacity,
-		OnRemoteTokenUsage:       h.HandleRemoteTokenUsage,
-		OnRemoteTokenUsageDetail: h.HandleRemoteTokenUsageDetail,
-		OnRepoSyncProbe:          h.HandleRepoSyncProbe,
-		OnRepoSyncProbeWithURIs:  h.HandleRepoSyncProbeWithURIs,
-		OnTransferComplete:       h.opts.OnRemoteArtifactReceived,
-		OnWorkspaceAnnounce:      h.HandleWorkspaceAnnounce,
-		OnWorkspaceLeaseDelta:    h.HandleWorkspaceLeaseDelta,
-		OnWorkspaceMessage:       h.HandleWorkspaceMessage,
-		OnWorkspaceBlackboard:    h.HandleWorkspaceBlackboard,
-		OnWorkspacePeerOnline:    h.HandleWorkspacePeerOnline,
-		OnWorkspacePeerOffline:   h.HandleWorkspacePeerOffline,
-		OnPeerProfile:            h.HandlePeerProfile,
+		OnTaskDispatch:             h.HandleTaskDispatch,
+		OnReviewRequest:            h.HandleReviewRequest,
+		OnTaskCancel:               h.HandleTaskCancel,
+		OnTaskProgress:             h.HandleTaskProgress,
+		OnMidTaskTaper:             h.HandleMidTaskTaper,
+		OnWorkReportCodeSync:       h.HandleWorkReportCodeSync,
+		OnChildSwarmDispatch:       h.HandleChildSwarmDispatch,
+		OnChildSwarmPrune:          h.HandleChildSwarmPrune,
+		OnChildRollupReturn:        h.HandleChildRollupReturn,
+		OnBlackboardPromote:        h.HandleBlackboardPromote,
+		OnAccordVoteRequest:        h.HandleAccordVoteRequest,
+		OnAccordVoteSubmit:         h.HandleAccordVoteSubmit,
+		OnBoardDelta:               h.HandleBoardDelta,
+		OnHostCapacity:             h.HandleHostCapacity,
+		OnRemoteTokenUsage:         h.HandleRemoteTokenUsage,
+		OnRemoteTokenUsageDetail:   h.HandleRemoteTokenUsageDetail,
+		OnRepoSyncProbe:            h.HandleRepoSyncProbe,
+		OnRepoSyncProbeWithURIs:    h.HandleRepoSyncProbeWithURIs,
+		OnRepoSyncBootstrapAllowed: h.HandleRepoSyncBootstrapAllowed,
+		OnTransferComplete:         h.opts.OnRemoteArtifactReceived,
+		OnWorkspaceAnnounce:        h.HandleWorkspaceAnnounce,
+		OnWorkspaceLeaseDelta:      h.HandleWorkspaceLeaseDelta,
+		OnWorkspaceMessage:         h.HandleWorkspaceMessage,
+		OnWorkspaceBlackboard:      h.HandleWorkspaceBlackboard,
+		OnWorkspacePeerOnline:      h.HandleWorkspacePeerOnline,
+		OnWorkspacePeerOffline:     h.HandleWorkspacePeerOffline,
+		OnPeerProfile:              h.HandlePeerProfile,
 	}
 }
 

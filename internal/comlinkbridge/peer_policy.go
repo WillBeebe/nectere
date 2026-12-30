@@ -491,6 +491,7 @@ func ApplyPeerPolicyToCapacity(
 	if pol.CrossOwner && !allowCrossOwner {
 		out.FreeSlots = 0
 		out.AcceptsSelf = false
+		out.SupportsColdRepoBootstrap = false
 		return out
 	}
 
@@ -619,6 +620,37 @@ func (h *InboundDaemonHandler) checkInboundPolicyPreflight(
 		if err := h.checkPeerAllowedRepos(ctx, peerNum, pol.AllowedRepos, swarmID, taskName, opRepoFP, codeSync, codeSyncs, workspaceURIs, explicitRepoDir); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// checkColdBootstrapAllowed validates peer policy before advertising repo_missing
+// or initializing a new managed repository cache entry for repoFP. Unlike local
+// checkouts, cold bootstrap never authorizes a new store from a sender-supplied
+// URI basename or mount name: when allowed_repos is populated (or the peer is
+// cross_owner), an exact canonical fingerprint match is required.
+func (h *InboundDaemonHandler) checkColdBootstrapAllowed(peerNum, repoFP string) error {
+	if err := ValidateRepoFingerprint(repoFP); err != nil {
+		return err
+	}
+	pol, ok := h.PeerPolicy(peerNum)
+	if !ok {
+		return nil
+	}
+	if pol.CrossOwner && !h.crossOwnerDispatchAllowed() {
+		return fmt.Errorf("%w: peer %.16s", ErrCrossOwnerDispatchDisabled, peerNum)
+	}
+	if pol.CrossOwner && len(pol.AllowedRepos) == 0 {
+		return fmt.Errorf("%w: cross-owner peer %.16s requires explicit allowed_repos fingerprint for cold bootstrap", ErrPeerRepoNotAllowed, peerNum)
+	}
+	if len(pol.AllowedRepos) > 0 {
+		prefixed := "nectere-repo-fp/v1:" + repoFP
+		for _, entry := range pol.AllowedRepos {
+			if entry == repoFP || entry == prefixed {
+				return nil
+			}
+		}
+		return fmt.Errorf("%w: peer %.16s repo fingerprint %s not in allowed_repos for cold bootstrap", ErrPeerRepoNotAllowed, peerNum, repoFP)
 	}
 	return nil
 }

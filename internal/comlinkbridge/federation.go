@@ -288,6 +288,7 @@ type HostCapacity struct {
 	InboundMax                int               `json:"inbound_max,omitempty"`
 	WarmRepoFingerprints      []string          `json:"warm_repo_fps,omitempty"`
 	WarmReposComplete         bool              `json:"warm_repos_complete,omitempty"`
+	SupportsColdRepoBootstrap bool              `json:"supports_cold_repo_bootstrap,omitempty"`
 	GoCacheWarm               bool              `json:"gocache_warm,omitempty"`
 	AvailableTools            []string          `json:"available_tools,omitempty"`
 	SpeculumOperatorID        string            `json:"speculum_operator_id,omitempty"`
@@ -549,6 +550,7 @@ type remoteOpMessage struct {
 	// On-demand repo sync probe / heads
 	RepoFingerprint string   `json:"repo_fingerprint,omitempty"`
 	RepoTips        []string `json:"repo_tips,omitempty"`
+	RepoMissing     bool     `json:"repo_missing,omitempty"`
 	ProbeID         string   `json:"probe_id,omitempty"`
 
 	// Remote Accords
@@ -637,34 +639,35 @@ type InboundMessageContext struct {
 // FederationHooks exposes clean raw-JSON callbacks on FederationBridge for
 // Wave-3 InboundDaemonHandler wiring (t7b_comlink_daemon_wiring).
 type FederationHooks struct {
-	OnTaskDispatch           func(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error
-	OnReviewRequest          func(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error
-	OnTaskCancel             func(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error
-	OnTaskProgress           func(ctx context.Context, meta InboundMessageContext, progress RemoteTaskProgress)
-	OnMidTaskTaper           func(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error
-	OnWorkReportCodeSync     func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, taskName string, gen int, codeSync *CodeSyncSpec) error
-	OnChildSwarmDispatch     func(ctx context.Context, meta InboundMessageContext, swarmID, parentTaskName, childSwarmID string, grantRaw, blackboardSeedRaw json.RawMessage, codeSync *CodeSyncSpec) error
-	OnChildSwarmPrune        func(ctx context.Context, meta InboundMessageContext, swarmID, childSwarmID, reason string) error
-	OnChildRollupReturn      func(ctx context.Context, meta InboundMessageContext, swarmID, parentTaskName, childSwarmID string, rollupRaw json.RawMessage, proofArchive []byte, codeSync *CodeSyncSpec) error
-	OnBlackboardPromote      func(ctx context.Context, meta InboundMessageContext, swarmID string, entryRaw json.RawMessage) error
-	OnAccordVoteRequest      func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, gateID string, payload json.RawMessage) error
-	OnAccordVoteSubmit       func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, gateID, optionID, rationale string, payload json.RawMessage) error
-	OnBoardDelta             func(ctx context.Context, meta InboundMessageContext, swarmID string, deltaRaw json.RawMessage) error
-	OnHostCapacity           func(ctx context.Context, peerNumber string, cap HostCapacity)
-	OnRemoteTokenUsage       func(ctx context.Context, meta InboundMessageContext, swarmID, memberName string, tokenUsage map[string]uint64)
-	OnRemoteTokenUsageDetail func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, taskName string, generation uint64, usage lsclient.TokenUsage)
-	OnRepoSyncProbe          func(ctx context.Context, peerNumber, repoFingerprint string) ([]string, error)
-	OnRepoSyncProbeWithURIs  func(ctx context.Context, peerNumber, repoFingerprint string, workspaceURIs []string) ([]string, error)
-	OnTransferComplete       func(ctx context.Context, peerNumber, transferID, kind, sha256Hex string, data []byte)
-	OnBackpressure           func(ctx context.Context, peerNumber string, queueDepth int, dropped uint64)
-	OnLeaseExpired           func(rec RemoteDispatchRecord)
-	OnWorkspaceAnnounce      func(ctx context.Context, meta InboundMessageContext, announce swarm.RemoteWorkspaceAnnounce) (needFullSync bool)
-	OnWorkspaceLeaseDelta    func(ctx context.Context, meta InboundMessageContext, delta swarm.RemoteWorkspaceLeaseDelta) (needFullSync bool)
-	OnWorkspaceMessage       func(ctx context.Context, meta InboundMessageContext, ev swarm.WorkspaceEvent) error
-	OnWorkspaceBlackboard    func(ctx context.Context, meta InboundMessageContext, ev swarm.WorkspaceEvent) error
-	OnWorkspacePeerOnline    func(ctx context.Context, peerNumber, peerPubID string)
-	OnWorkspacePeerOffline   func(peerNumber string)
-	OnPeerProfile            func(ctx context.Context, peerNumber string, profile IntroductionProfile, verified bool)
+	OnTaskDispatch             func(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error
+	OnReviewRequest            func(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error
+	OnTaskCancel               func(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error
+	OnTaskProgress             func(ctx context.Context, meta InboundMessageContext, progress RemoteTaskProgress)
+	OnMidTaskTaper             func(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) error
+	OnWorkReportCodeSync       func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, taskName string, gen int, codeSync *CodeSyncSpec) error
+	OnChildSwarmDispatch       func(ctx context.Context, meta InboundMessageContext, swarmID, parentTaskName, childSwarmID string, grantRaw, blackboardSeedRaw json.RawMessage, codeSync *CodeSyncSpec) error
+	OnChildSwarmPrune          func(ctx context.Context, meta InboundMessageContext, swarmID, childSwarmID, reason string) error
+	OnChildRollupReturn        func(ctx context.Context, meta InboundMessageContext, swarmID, parentTaskName, childSwarmID string, rollupRaw json.RawMessage, proofArchive []byte, codeSync *CodeSyncSpec) error
+	OnBlackboardPromote        func(ctx context.Context, meta InboundMessageContext, swarmID string, entryRaw json.RawMessage) error
+	OnAccordVoteRequest        func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, gateID string, payload json.RawMessage) error
+	OnAccordVoteSubmit         func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, gateID, optionID, rationale string, payload json.RawMessage) error
+	OnBoardDelta               func(ctx context.Context, meta InboundMessageContext, swarmID string, deltaRaw json.RawMessage) error
+	OnHostCapacity             func(ctx context.Context, peerNumber string, cap HostCapacity)
+	OnRemoteTokenUsage         func(ctx context.Context, meta InboundMessageContext, swarmID, memberName string, tokenUsage map[string]uint64)
+	OnRemoteTokenUsageDetail   func(ctx context.Context, meta InboundMessageContext, swarmID, memberName, taskName string, generation uint64, usage lsclient.TokenUsage)
+	OnRepoSyncProbe            func(ctx context.Context, peerNumber, repoFingerprint string) ([]string, error)
+	OnRepoSyncProbeWithURIs    func(ctx context.Context, peerNumber, repoFingerprint string, workspaceURIs []string) ([]string, error)
+	OnRepoSyncBootstrapAllowed func(ctx context.Context, meta InboundMessageContext, repoFingerprint string) bool
+	OnTransferComplete         func(ctx context.Context, peerNumber, transferID, kind, sha256Hex string, data []byte)
+	OnBackpressure             func(ctx context.Context, peerNumber string, queueDepth int, dropped uint64)
+	OnLeaseExpired             func(rec RemoteDispatchRecord)
+	OnWorkspaceAnnounce        func(ctx context.Context, meta InboundMessageContext, announce swarm.RemoteWorkspaceAnnounce) (needFullSync bool)
+	OnWorkspaceLeaseDelta      func(ctx context.Context, meta InboundMessageContext, delta swarm.RemoteWorkspaceLeaseDelta) (needFullSync bool)
+	OnWorkspaceMessage         func(ctx context.Context, meta InboundMessageContext, ev swarm.WorkspaceEvent) error
+	OnWorkspaceBlackboard      func(ctx context.Context, meta InboundMessageContext, ev swarm.WorkspaceEvent) error
+	OnWorkspacePeerOnline      func(ctx context.Context, peerNumber, peerPubID string)
+	OnWorkspacePeerOffline     func(peerNumber string)
+	OnPeerProfile              func(ctx context.Context, peerNumber string, profile IntroductionProfile, verified bool)
 }
 
 // FederationOptions configures optional FederationBridge v2 behavior.
@@ -686,14 +689,17 @@ type FederationOptions struct {
 	RedialMaxDelay            time.Duration // default 45s
 	MaxTransferBytes          int64         // default NECTERE_COMLINK_MAX_TRANSFER_MB (32 MiB)
 	ChunkTempDir              string
-	StoreBackend              string        // "sqlite" (default) or "json" (defaults to NECTERE_FEDERATION_STORE)
-	DualLane                  bool          // opt-in secondary bulk callID per peer (or NECTERE_COMLINK_DUAL_LANE=true)
-	DataLaneCount             int           // optional striped secondary data callIDs per peer (0 disables in unit tests; Start wires DataLanesFromEnv())
-	TaskBatchWindow           time.Duration // optional micro-batch coalescing window for OpTaskDispatchBatch (0 disables in unit tests; Start wires TaskBatchWindowFromEnv())
-	AutoCheckpointWorkspace   bool          // opt-in workspace dirty snapshot (ScopedPaths=["."], never mutates HEAD)
-	MaxCalls                  int           // negotiated handset max_calls (1..128, defaults to DefaultMaxCalls)
-	LocalCapacityFn           func() HostCapacity
-	Hooks                     FederationHooks
+	StoreBackend              string // "sqlite" (default) or "json" (defaults to NECTERE_FEDERATION_STORE)
+	DualLane                  bool   // opt-in secondary bulk callID per peer (or NECTERE_COMLINK_DUAL_LANE=true)
+	// AllowColdBootstrapSend explicitly overrides NECTERE_COMLINK_COLD_BOOTSTRAP_SEND=1
+	// when non-nil; when nil, NECTERE_COMLINK_COLD_BOOTSTRAP_SEND is checked dynamically.
+	AllowColdBootstrapSend  *bool
+	DataLaneCount           int           // optional striped secondary data callIDs per peer (0 disables in unit tests; Start wires DataLanesFromEnv())
+	TaskBatchWindow         time.Duration // optional micro-batch coalescing window for OpTaskDispatchBatch (0 disables in unit tests; Start wires TaskBatchWindowFromEnv())
+	AutoCheckpointWorkspace bool          // opt-in workspace dirty snapshot (ScopedPaths=["."], never mutates HEAD)
+	MaxCalls                int           // negotiated handset max_calls (1..128, defaults to DefaultMaxCalls)
+	LocalCapacityFn         func() HostCapacity
+	Hooks                   FederationHooks
 }
 
 // ParseAllowedParents parses NECTERE_COMLINK_ALLOWED_PARENTS:
@@ -1106,10 +1112,16 @@ func NewFederationBridgeWithOptions(client Carrier, swarms SwarmFederationAPI, o
 	if startupErr != nil {
 		persistence.failInitialization(startupErr)
 	}
+	var allowColdSend *bool
+	if opts.AllowColdBootstrapSend != nil {
+		v := *opts.AllowColdBootstrapSend
+		allowColdSend = &v
+	}
 	f := &PeerSessions{
 		daemonID:                  id,
 		daemonPub:                 pub,
 		dualLane:                  dualLane,
+		allowColdBootstrapSend:    allowColdSend,
 		dataLaneCount:             opts.DataLaneCount,
 		taskBatchWindow:           opts.TaskBatchWindow,
 		taskBatches:               make(map[string]*peerTaskBatch),
@@ -1140,7 +1152,7 @@ func NewFederationBridgeWithOptions(client Carrier, swarms SwarmFederationAPI, o
 		authorizedStreams:         make(map[string]map[streamKey]struct{}),
 		completedXfers:            make(map[string]*completedTransferEntry),
 		pendingXferOps:            make(map[string][]pendingTransferOp),
-		repoProbes:                make(map[string]chan []string),
+		repoProbes:                make(map[string]repoProbeWaiter),
 		repoProbeCache:            make(map[string]repoProbeCacheEntry),
 		repoProbeFlight:           make(map[string]*repoProbeFlightEntry),
 		repoProbeCacheTTL:         defaultRepoProbeCacheTTL,

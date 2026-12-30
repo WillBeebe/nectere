@@ -350,21 +350,26 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 
 	// Default mode: "git_bundle" (or explicit "packet_mesh" bundle transport)
 	isPacketMesh := mode == CodeSyncModePacketMesh
-	canFallbackGitRef := !isPacketMesh && canUseGitRef && ValidateGitRefPushRemote(ctx, req.RepoDir, localRemote) == nil
-	commonBase, baseErr := findCommonBaseForRev(ctx, req.RepoDir, headSHA, req.PeerTips)
-	if baseErr != nil {
-		if !isPacketMesh && errors.Is(baseErr, ErrNoCommonGitBase) && !req.DisableGitRefFallback && canFallbackGitRef {
-			specBaseSHA := resolveSpecBaseSHA("")
-			releaseLock()
-			return pushDisjointGitRef(ctx, req.RepoDir, localRemote, req.SwarmID, req.TaskName, req.Generation, req.Direction, fp, specBaseSHA, headSHA)
+	fullSeed := req.AllowFullSeed && req.Direction == CodeSyncDirectionIn && len(req.PeerTips) == 0 && (mode == CodeSyncModeGitBundle || isPacketMesh)
+	canFallbackGitRef := !isPacketMesh && !fullSeed && canUseGitRef && ValidateGitRefPushRemote(ctx, req.RepoDir, localRemote) == nil
+	var commonBase string
+	if !fullSeed {
+		var baseErr error
+		commonBase, baseErr = findCommonBaseForRev(ctx, req.RepoDir, headSHA, req.PeerTips)
+		if baseErr != nil {
+			if !isPacketMesh && errors.Is(baseErr, ErrNoCommonGitBase) && !req.DisableGitRefFallback && canFallbackGitRef {
+				specBaseSHA := resolveSpecBaseSHA("")
+				releaseLock()
+				return pushDisjointGitRef(ctx, req.RepoDir, localRemote, req.SwarmID, req.TaskName, req.Generation, req.Direction, fp, specBaseSHA, headSHA)
+			}
+			return nil, baseErr
 		}
-		return nil, baseErr
 	}
 	specBaseSHA := resolveSpecBaseSHA(commonBase)
 
 	// Zero-commit fast-path: skip git bundle create (which exits 128 on empty ranges)
 	// and return TransferID="" so receiver branches directly at verified CommitSHA.
-	if commonBase == headSHA {
+	if !fullSeed && commonBase == headSHA {
 		return &PreparedCodeSync{
 			Spec: CodeSyncSpec{
 				Mode:            mode,
@@ -394,6 +399,10 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 	bundlePath := filepath.Join(tmpDir, "delta.bundle")
 
 	revRange := fmt.Sprintf("%s..%s", commonBase, tmpRef)
+	if fullSeed {
+		// Bundle history reachable from the selected commit only (never --all).
+		revRange = tmpRef
+	}
 	_, bundleErr := runHardenedGit(ctx, req.RepoDir, "bundle", "create", bundlePath, revRange, "--")
 	deleteTmpRef()
 	if bundleErr != nil {
@@ -428,6 +437,9 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 		}
 	}
 	if info.Size() > maxBytes {
+		if fullSeed {
+			return nil, fmt.Errorf("%w: cold-bootstrap seed %d > %d (raise NECTERE_COMLINK_MAX_TRANSFER_MB or pre-clone repo on worker)", ErrBundleTooLarge, info.Size(), maxBytes)
+		}
 		return nil, fmt.Errorf("%w: %d > %d", ErrBundleTooLarge, info.Size(), maxBytes)
 	}
 	bundleBytes, err := os.ReadFile(bundlePath)

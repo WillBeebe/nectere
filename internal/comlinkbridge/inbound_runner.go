@@ -158,7 +158,7 @@ func (h *InboundDaemonHandler) dispatchInboundTaskAsync(meta InboundMessageConte
 	// Consume all incoming git_bundle transfers (primary + sibling CodeSyncs) synchronously
 	// so they cannot be evicted while queued on execSem before executeInboundTask runs.
 	bundles := preloadInboundTaskBundles(h.fed, meta.PeerNumber, op, false)
-	h.kickoffPreloadedBundleImports(op, bundles)
+	h.kickoffPreloadedBundleImports(meta, op, bundles)
 	go func() {
 		recordDone := false
 		defer func() {
@@ -200,7 +200,7 @@ func (h *InboundDaemonHandler) dispatchInboundReviewAsync(meta InboundMessageCon
 	// Consume all incoming git_bundle transfers synchronously so they cannot be
 	// evicted while queued on execSem before executeInboundReview runs.
 	bundles := preloadInboundTaskBundles(h.fed, meta.PeerNumber, op, false)
-	h.kickoffPreloadedBundleImports(op, bundles)
+	h.kickoffPreloadedBundleImports(meta, op, bundles)
 	go func() {
 		recordDone := false
 		defer func() {
@@ -301,7 +301,7 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 	var taskWT *remoteTaskWorktree
 	hasIncomingCS := len(bundles) > 0 || (op.CodeSync != nil && op.CodeSync.Mode != "" && op.CodeSync.Mode != CodeSyncModeNone)
 	if !op.ReadOnly || hasIncomingCS {
-		wt, wtErr := h.unpackRemoteTaskWorktrees(runCtx, op, bundles)
+		wt, wtErr := h.unpackRemoteTaskWorktreesForPeer(runCtx, meta, op, bundles)
 		if wtErr != nil {
 			if h.isClosing() || h.isRunCanceled(handle) {
 				return false
@@ -626,7 +626,7 @@ func (h *InboundDaemonHandler) executeInboundReview(meta InboundMessageContext, 
 	var reviewWT *remoteTaskWorktree
 	hasIncomingCS := len(bundles) > 0 || (op.CodeSync != nil && op.CodeSync.Mode != "" && op.CodeSync.Mode != CodeSyncModeNone)
 	if hasIncomingCS {
-		wt, wtErr := h.unpackRemoteTaskWorktrees(runCtx, op, bundles)
+		wt, wtErr := h.unpackRemoteTaskWorktreesForPeer(runCtx, meta, op, bundles)
 		if wtErr != nil {
 			if h.isClosing() || h.isRunCanceled(handle) {
 				return false

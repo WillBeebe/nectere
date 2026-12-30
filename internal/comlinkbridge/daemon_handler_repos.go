@@ -174,6 +174,34 @@ func (h *InboundDaemonHandler) HandleRepoSyncProbe(ctx context.Context, peerNumb
 	return h.HandleRepoSyncProbeWithURIs(ctx, peerNumber, repoFingerprint, nil)
 }
 
+// HandleRepoSyncBootstrapAllowed reports whether meta is authorized to send a
+// cold-bootstrap full seed for repoFingerprint after a probe returned no tips.
+func (h *InboundDaemonHandler) HandleRepoSyncBootstrapAllowed(_ context.Context, meta InboundMessageContext, repoFingerprint string) bool {
+	wantFP := strings.TrimSpace(repoFingerprint)
+	if h == nil || !h.coldBootstrapEnabled() || ValidateRepoFingerprint(wantFP) != nil {
+		return false
+	}
+	if err := h.requireAllowedParent(meta); err != nil {
+		return false
+	}
+	return h.checkColdBootstrapAllowed(meta.PeerNumber, wantFP) == nil
+}
+
+// HandleRepoSyncProbeStatus responds to on-demand repo_sync_probe requests with
+// validated tips when the repo exists (local checkout or verified managed cache),
+// or RepoMissing=true strictly when the repo is absent and the authenticated peer
+// is authorized to trigger cold bootstrap for the canonical 64-hex fingerprint.
+func (h *InboundDaemonHandler) HandleRepoSyncProbeStatus(ctx context.Context, meta InboundMessageContext, repoFingerprint string, workspaceURIs []string) (RepoSyncProbeResult, error) {
+	tips, err := h.HandleRepoSyncProbeWithURIs(ctx, meta.PeerNumber, repoFingerprint, workspaceURIs)
+	if err != nil {
+		return RepoSyncProbeResult{}, err
+	}
+	if len(tips) == 0 {
+		return RepoSyncProbeResult{RepoMissing: h.HandleRepoSyncBootstrapAllowed(ctx, meta, repoFingerprint)}, nil
+	}
+	return RepoSyncProbeResult{Tips: tips}, nil
+}
+
 // HandleRepoSyncProbeWithURIs responds to on-demand repo_sync_probe requests with
 // <= 16 tips for the local git repository strictly matching repoFingerprint.
 // Optional workspaceURIs are treated strictly as untrusted path/basename hints and
@@ -358,6 +386,9 @@ func (h *InboundDaemonHandler) resolveRepoDirForProbe(ctx context.Context, wantF
 		}
 	}
 	if dir := resolveRepoByFingerprintInSearchRoots(ctx, wantFP, workspaceURIs, RepoSearchRootsFromEnv()); dir != "" {
+		return h.rememberRepoDir(wantFP, dir)
+	}
+	if dir := h.lookupManagedBootstrapRepo(ctx, wantFP); dir != "" {
 		return h.rememberRepoDir(wantFP, dir)
 	}
 	return ""

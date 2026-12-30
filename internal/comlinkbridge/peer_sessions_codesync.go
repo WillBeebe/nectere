@@ -2,7 +2,9 @@ package comlinkbridge
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"sort"
 	"strings"
@@ -36,6 +38,7 @@ type bundleCreateKey struct {
 	tipsKey   string
 	commitSHA string
 	allowRef  bool
+	fullSeed  bool
 }
 
 type bundleCacheEntry struct {
@@ -87,6 +90,19 @@ func (f *PeerSessions) invalidateGitRefSyncedCommitsForPeer(peerNum string) {
 	f.syncCommitMu.Unlock()
 }
 
+func (f *PeerSessions) invalidateSyncedCommitsForPeerRepo(peerNum, repoFP string) {
+	if f == nil || peerNum == "" || repoFP == "" {
+		return
+	}
+	f.syncCommitMu.Lock()
+	for k := range f.syncedCommits {
+		if k.peerNum == peerNum && k.repoFP == repoFP {
+			delete(f.syncedCommits, k)
+		}
+	}
+	f.syncCommitMu.Unlock()
+}
+
 func (f *PeerSessions) hasPendingInboundCommitSync(repoFP, commitSHA string) bool {
 	if f == nil {
 		return false
@@ -116,6 +132,7 @@ func (f *PeerSessions) prepareCommittedBundleSingleFlight(
 	commitSHA string,
 	peerTips []string,
 	peerSupportsGitRef bool,
+	allowFullSeed bool,
 ) (*PreparedCodeSync, error) {
 	sortedTips := append([]string(nil), peerTips...)
 	sort.Strings(sortedTips)
@@ -123,7 +140,8 @@ func (f *PeerSessions) prepareCommittedBundleSingleFlight(
 		repoFP:    repoFP,
 		tipsKey:   strings.Join(sortedTips, ","),
 		commitSHA: commitSHA,
-		allowRef:  peerSupportsGitRef,
+		allowRef:  peerSupportsGitRef && !allowFullSeed,
+		fullSeed:  allowFullSeed,
 	}
 
 	for attempt := range 2 {
@@ -171,7 +189,9 @@ func (f *PeerSessions) prepareCommittedBundleSingleFlight(
 			TargetRev:                commitSHA,
 			AutoCheckpoint:           false,
 			MaxBundleBytes:           f.maxTransferBytes,
-			PeerSupportsGitRefRemote: peerSupportsGitRef,
+			PeerSupportsGitRefRemote: peerSupportsGitRef && !allowFullSeed,
+			DisableGitRefFallback:    allowFullSeed,
+			AllowFullSeed:            allowFullSeed,
 		})
 
 		f.bundleCreateMu.Lock()
@@ -385,20 +405,23 @@ func (f *PeerSessions) syncCommittedRepoToPeerSingleFlight(
 		}
 
 		probeCtx, probeCancel := context.WithTimeout(ctx, defaultRepoSyncProbeTimeout)
-		peerTips, probeErr := f.ProbeRepoHeadsWithURIs(probeCtx, peerNum, repoFP, wsURIs)
+		probeRes, probeErr := f.ProbeRepoHeadsStatusWithURIs(probeCtx, peerNum, repoFP, wsURIs)
 		probeCancel()
 		if probeErr != nil {
 			finishLeader("", "", "", false, probeErr)
 			return CodeSyncSpec{}, "", noop, fmt.Errorf("comlinkbridge: repo_sync_probe failed for %s (%s): %w", repoDir, repoFP, probeErr)
 		}
-		if peerSupportsROSync {
+		peerTips := probeRes.Tips
+		explicitMiss := probeRes.RepoMissing && len(peerTips) == 0
+		allowSeed := explicitMiss && f.coldBootstrapSendEnabled()
+		if peerSupportsROSync && !explicitMiss {
 			peerTips = f.augmentPeerTipsForCommit(ctx, peerNum, repoDir, repoFP, commitSHA, peerTips)
 		}
 
 		trueBaseSHA := resolveTrueBaseSHA(ctx, repoDir, commitSHA)
 
 		// Zero-commit fast-path when peer already advertises commitSHA in its probed tips.
-		if slices.Contains(peerTips, commitSHA) {
+		if !explicitMiss && slices.Contains(peerTips, commitSHA) {
 			fastBase := trueBaseSHA
 			if fastBase == "" {
 				fastBase = commitSHA
@@ -413,8 +436,11 @@ func (f *PeerSessions) syncCommittedRepoToPeerSingleFlight(
 			}, "", noop, nil
 		}
 
-		prepared, prepErr := f.prepareCommittedBundleSingleFlight(ctx, repoDir, repoFP, swarmID, taskName, gen, commitSHA, peerTips, peerSupportsGitRef)
+		prepared, prepErr := f.prepareCommittedBundleSingleFlight(ctx, repoDir, repoFP, swarmID, taskName, gen, commitSHA, peerTips, peerSupportsGitRef && !allowSeed, allowSeed)
 		if prepErr != nil {
+			if explicitMiss && !allowSeed && errors.Is(prepErr, ErrNoCommonGitBase) {
+				prepErr = fmt.Errorf("%w (peer authorized cold bootstrap; set %s=1 on sender to export a full seed)", prepErr, EnvComlinkColdBootstrapSend)
+			}
 			finishLeader("", "", "", false, prepErr)
 			return CodeSyncSpec{}, "", noop, fmt.Errorf("comlinkbridge: PrepareCodeSync failed for %s (%s): %w", repoDir, repoFP, prepErr)
 		}
@@ -436,6 +462,10 @@ func (f *PeerSessions) syncCommittedRepoToPeerSingleFlight(
 			return specCopy, "", noop, nil
 		}
 
+		if allowSeed && len(prepared.BundleBytes) > 0 {
+			log.Printf("[comlinkbridge/codesync] prepared cold-bootstrap seed peer=%.16s fp=%.12s commit=%.12s bytes=%d",
+				peerNum, repoFP, shortSeedSHA(commitSHA), len(prepared.BundleBytes))
+		}
 		xferID, totalSHA, sErr := f.sendTransfer(ctx, peerNum, swarmID, normMem, taskName, ChunkKindGitBundle, prepared.BundleBytes, false)
 		if sErr != nil {
 			finishLeader("", "", "", false, sErr)

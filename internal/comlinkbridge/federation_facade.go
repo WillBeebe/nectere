@@ -224,6 +224,10 @@ func (f *FederationBridge) ProbeRepoHeadsWithURIs(ctx context.Context, peerNumbe
 	return f.sessionOwner().ProbeRepoHeadsWithURIs(ctx, peerNumber, repoFingerprint, workspaceURIs)
 }
 
+func (f *FederationBridge) ProbeRepoHeadsStatusWithURIs(ctx context.Context, peerNumber, repoFingerprint string, workspaceURIs []string) (RepoSyncProbeResult, error) {
+	return f.sessionOwner().ProbeRepoHeadsStatusWithURIs(ctx, peerNumber, repoFingerprint, workspaceURIs)
+}
+
 func (f *FederationBridge) SendHeartbeats(ctx context.Context) {
 	f.sessionOwner().SendHeartbeats(ctx)
 }
