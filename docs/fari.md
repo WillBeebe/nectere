@@ -12,7 +12,7 @@ Go applications can use the [signed media routes](../fari/README.md#send-signed-
 
 ## Run a four-track Fari 5 call
 
-Nectere 2.9.0 uses the [Fari 5](https://github.com/WillBeebe/fari/releases/tag/v5.5.0) timing policy in `dag-runner` with [Comlink 1.8.2](https://github.com/WillBeebe/comlink/releases/tag/v1.8.2). The server accepts four tracks for one two-second window on a local, answered call. The CLI needs a swarm ID, an operator token in `NECTERE_TOKEN` and an explicit target task. Choose an unclaimed or waiting task in a local swarm with TurnLoop enabled.
+Nectere 2.9.0 uses the [Fari 5](https://github.com/WillBeebe/fari/releases/tag/v5.5.0) timing policy in `dag-runner` with [Comlink 1.9.0](https://github.com/WillBeebe/comlink/releases/tag/v1.9.0). The server accepts four tracks for one two-second window on a local, answered call. The CLI needs a swarm ID, an operator token in `NECTERE_TOKEN` and an explicit target task. Choose an unclaimed or waiting task in a local swarm with TurnLoop enabled.
 
 ```sh
 bin/nectere-voice -nectere "$NECTERE_URL" -swarm "$SWARM_ID" \
@@ -42,7 +42,7 @@ The [call adapter](../internal/conversation/timing/pair.go) uses a signed dial a
 
 The [manager grant](../internal/swarm/hold_grant.go) binds the operator and task version before media arrives. The [host](../internal/conversation/timing/hold.go) checks the answer channel, producer, epoch, policy and grant before `VoiceSession.Deliver` signs the edit. The manager rechecks under the task lock. A successful hold generates one opaque TurnLoop evidence reference and one verified checkpoint. The report reads back the board entry, task status and committed observation. A failed checkpoint after a committed edit is reported separately. The host never retries the command to recover a missing observation.
 
-`make check-fari` includes both answered-call tests. The [integration checks](../internal/conversation/timing/hold_test.go) exercise stale grants, cancellation, changed streams, concurrent final delivery, manager restart and observation replay. They require Go race support and cached dependencies. Ordinary builds use the generated Go policies and the public `github.com/WillBeebe/fari/wire` module (`v0.4.0`) pinned in [go.mod](../go.mod).
+`make check-fari` includes both answered-call tests. The [integration checks](../internal/conversation/timing/hold_test.go) exercise stale grants, cancellation, changed streams, concurrent final delivery, manager restart and observation replay. They require Go race support and cached dependencies. Ordinary builds use the generated Go policies and the public `github.com/WillBeebe/fari/wire` module (`v0.5.0`) pinned in [go.mod](../go.mod).
 
 The [build driver](../internal/faribuild/conversation.go) runs the compiler from a trusted sibling `../fari/wire` checkout. Set `FARI_WIRE` to select another checkout. The driver compares runtime sources and generated code with the reviewed [caption](../internal/conversation/caption/pins.sha256) and [timing](../internal/conversation/timing/pins.sha256) manifests. The source parity check runs under `make check-fari5-source`. To build the standalone demo from the production packages, run `go build -o /tmp/faritiming ./internal/conversation/timing/cmd/demo`.
 

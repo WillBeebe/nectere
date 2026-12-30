@@ -264,10 +264,10 @@ func hostChoice(host string, isMCPB bool) (cipolicy.BundleHost, error) {
 // versions go.mod selects. Update it in the same change as go.mod:
 // TestReviewedDepsMatchGoMod fails otherwise.
 var reviewedDeps = []struct{ name, version string }{
-	{"comlink", "v1.8.2"},
+	{"comlink", "v1.9.0"},
 	{"eventum", "v0.6.3"},
-	{"fari/wire", "v0.4.0"},
-	{"nexum/v3", "v3.12.2"},
+	{"fari/wire", "v0.5.0"},
+	{"nexum/v3", "v3.13.0"},
 }
 
 func verifyBinaryInfo(repoRoot, command string, info BuildInfoJSON, expectedSettings map[string]string, manifests []ExtManifest) error {
