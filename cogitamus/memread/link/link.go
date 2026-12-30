@@ -10,7 +10,7 @@ import (
 	"os"
 	"sync"
 
-	"github.com/WillBeebe/comlink/handset"
+	"github.com/WillBeebe/comlink/endpoint"
 	"github.com/WillBeebe/fari/wire/comlink"
 	"github.com/WillBeebe/fari/wire/stream"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -35,10 +35,10 @@ const (
 // two participants must then alternate. Retire the call after any error.
 type Conn struct {
 	dir       string // Owned only by the dialer.
-	phone     *handset.Phone
+	phone     *endpoint.Phone
 	author    nex.Identity
 	ep        *comlink.Endpoint
-	events    chan handset.Event
+	events    chan endpoint.Event
 	inbox     chan stream.Frame
 	done      context.Context
 	stop      context.CancelCauseFunc
@@ -51,7 +51,7 @@ type Conn struct {
 	last    string
 }
 
-func (c *Conn) notify(ev handset.Event) {
+func (c *Conn) notify(ev endpoint.Event) {
 	switch ev.Type {
 	case "ring", "answer":
 		select {

@@ -9,7 +9,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/WillBeebe/comlink/handset"
+	"github.com/WillBeebe/comlink/endpoint"
 	"github.com/WillBeebe/nexum/v3/circuit"
 )
 
@@ -75,7 +75,7 @@ func TestMeshLimitsAndClose(t *testing.T) {
 	if err := m.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := m.Send(t.Context(), 0, 1, data[:1]); !errors.Is(err, handset.ErrDataChannelClosed) {
+	if _, err := m.Send(t.Context(), 0, 1, data[:1]); !errors.Is(err, endpoint.ErrDataChannelClosed) {
 		t.Fatalf("send after close: %v", err)
 	}
 }

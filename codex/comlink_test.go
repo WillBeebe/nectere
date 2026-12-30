@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/comlink/handset"
+	"github.com/WillBeebe/comlink/endpoint"
 	"github.com/WillBeebe/nexum/v3/circuit"
 )
 
@@ -37,7 +37,7 @@ func localRPCs(t *testing.T, handler func(int, string, []byte) ([]byte, error)) 
 	}
 	number := func(i int) string { return fmt.Sprintf("codex000%0120d", i) }
 	var services [rpcNodes]*RPC
-	var events [rpcNodes]chan handset.Event
+	var events [rpcNodes]chan endpoint.Event
 	var ids [rpcNodes]string
 	for i := range rpcNodes {
 		key, err := circuit.NewIdentity()
@@ -59,14 +59,14 @@ func localRPCs(t *testing.T, handler func(int, string, []byte) ([]byte, error)) 
 				peers = append(peers, number(j))
 			}
 		}
-		cfg := handset.Config{
+		cfg := endpoint.Config{
 			Identity: key, Credential: credential,
 			Roots: map[string]string{"codex000": base64.StdEncoding.EncodeToString(credential.Mother)},
-			Local: &handset.LocalConfig{Dir: dir, Peers: peers, Only: true},
+			Local: &endpoint.LocalConfig{Dir: dir, Peers: peers, Only: true},
 		}
-		events[i] = make(chan handset.Event, 16)
-		phone, err := handset.ConnectWithOptions(ctx, cfg, "", "", "",
-			func(e handset.Event) { events[i] <- e }, handset.ConnectOptions{MaxCalls: rpcNodes - 1})
+		events[i] = make(chan endpoint.Event, 16)
+		phone, err := endpoint.ConnectWithOptions(ctx, cfg, "", "", "",
+			func(e endpoint.Event) { events[i] <- e }, endpoint.ConnectOptions{MaxCalls: rpcNodes - 1})
 		if errors.Is(err, syscall.EPERM) {
 			t.Skipf("private Unix sockets unavailable: %v", err)
 		}
@@ -129,12 +129,12 @@ func TestRPCRequiresBoundChannel(t *testing.T) {
 		t.Fatal("repeated bind", err)
 	}
 	a.phone.EnableBinaryDataChannel(call, false)
-	if err := a.Bind(call, peer); !errors.Is(err, handset.ErrDataChannelClosed) {
+	if err := a.Bind(call, peer); !errors.Is(err, endpoint.ErrDataChannelClosed) {
 		t.Fatal("retired binding revived", err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
-	if _, err := a.Call(ctx, ids[1], []byte("v2 only")); !errors.Is(err, handset.ErrDataChannelClosed) {
+	if _, err := a.Call(ctx, ids[1], []byte("v2 only")); !errors.Is(err, endpoint.ErrDataChannelClosed) {
 		t.Fatal("disabled channel", err)
 	}
 }
@@ -199,7 +199,7 @@ func TestRPCReplyScopeAndShutdown(t *testing.T) {
 	if _, err := a.Call(ctx, "unknown", nil); !errors.Is(err, circuit.ErrInvalid) {
 		t.Fatalf("unbound call: %v", err)
 	}
-	if _, err := a.Call(ctx, ids[1], make([]byte, maxRPCPayload+1)); !errors.Is(err, handset.ErrDataMessageTooLarge) {
+	if _, err := a.Call(ctx, ids[1], make([]byte, maxRPCPayload+1)); !errors.Is(err, endpoint.ErrDataMessageTooLarge) {
 		t.Fatalf("oversized call: %v", err)
 	}
 	if _, err := a.Call(ctx, ids[1], []byte("refused")); err == nil || !strings.Contains(err.Error(), "generation mismatch") {
@@ -255,10 +255,10 @@ func TestRPCReplyScopeAndShutdown(t *testing.T) {
 	if err := a.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-second; !errors.Is(err, handset.ErrDataChannelClosed) {
+	if err := <-second; !errors.Is(err, endpoint.ErrDataChannelClosed) {
 		t.Fatalf("request during close: %v", err)
 	}
-	if _, err := a.Call(ctx, ids[1], nil); !errors.Is(err, handset.ErrDataChannelClosed) {
+	if _, err := a.Call(ctx, ids[1], nil); !errors.Is(err, endpoint.ErrDataChannelClosed) {
 		t.Fatalf("call after close: %v", err)
 	}
 }

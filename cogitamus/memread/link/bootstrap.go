@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/comlink/handset"
+	"github.com/WillBeebe/comlink/endpoint"
 	"github.com/WillBeebe/fari/wire/stream"
 	"github.com/WillBeebe/nexum/v3/circuit"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -132,7 +132,7 @@ func open(ctx context.Context, r io.Reader, w io.Writer, child bool) (*Conn, err
 		}
 	})
 	defer release()
-	c := &Conn{sending: child, events: make(chan handset.Event, 1), inbox: make(chan stream.Frame, 1)}
+	c := &Conn{sending: child, events: make(chan endpoint.Event, 1), inbox: make(chan stream.Frame, 1)}
 	c.done, c.stop = context.WithCancelCause(context.Background())
 	if err := c.bootstrap(ctx, r, w, child); err != nil {
 		c.Close()
@@ -167,15 +167,15 @@ func (c *Conn) bootstrap(ctx context.Context, r io.Reader, w io.Writer, child bo
 	if child {
 		dir = peer.Dir
 	}
-	cfg := handset.Config{
+	cfg := endpoint.Config{
 		Identity: key, Credential: self.Phone,
 		Roots: map[string]string{
 			self.Phone.Number[:8]: base64.StdEncoding.EncodeToString(self.Phone.Mother),
 			peer.Phone.Number[:8]: base64.StdEncoding.EncodeToString(peer.Phone.Mother),
 		},
-		Local: &handset.LocalConfig{Dir: dir, Peers: []string{peer.Phone.Number}, Only: true},
+		Local: &endpoint.LocalConfig{Dir: dir, Peers: []string{peer.Phone.Number}, Only: true},
 	}
-	c.phone, err = handset.Connect(ctx, cfg, "", "", "", c.notify)
+	c.phone, err = endpoint.Connect(ctx, cfg, "", "", "", c.notify)
 	if err != nil {
 		return err
 	}

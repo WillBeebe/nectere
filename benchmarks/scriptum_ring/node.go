@@ -13,7 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"github.com/WillBeebe/comlink/handset"
+	"github.com/WillBeebe/comlink/endpoint"
 	"github.com/WillBeebe/nectere/v2/codex"
 	"github.com/WillBeebe/nectere/v2/internal/scriptum"
 	"github.com/WillBeebe/nectere/v2/internal/scriptum/ringtest"
@@ -29,8 +29,8 @@ type worker struct {
 	draft    *scriptum.RingDraft
 	node     *codex.Node
 	rpc      *codex.RPC
-	phone    *handset.Phone
-	events   chan handset.Event
+	phone    *endpoint.Phone
+	events   chan endpoint.Event
 	entries  []codex.Entry
 	view     scriptum.Snapshot
 	seals    atomic.Pointer[map[string][]byte]
@@ -159,20 +159,20 @@ func (w *worker) listen(ctx context.Context) error {
 		return err
 	}
 	mine := w.Pins[w.Index]
-	local := &handset.LocalConfig{Dir: w.SocketDir, Only: true}
+	local := &endpoint.LocalConfig{Dir: w.SocketDir, Only: true}
 	for i, p := range w.Pins {
 		if i != w.Index {
 			local.Peers = append(local.Peers, p.Number)
 		}
 	}
-	cfg := handset.Config{Identity: w.identity, Credential: mine, Local: local,
+	cfg := endpoint.Config{Identity: w.identity, Credential: mine, Local: local,
 		Roots: map[string]string{"scriptum": base64.StdEncoding.EncodeToString(mine.Mother)}}
-	w.events = make(chan handset.Event, 4*w.Nodes)
-	w.phone, err = handset.ConnectWithOptions(ctx, cfg, "", "", "", func(ev handset.Event) {
+	w.events = make(chan endpoint.Event, 4*w.Nodes)
+	w.phone, err = endpoint.ConnectWithOptions(ctx, cfg, "", "", "", func(ev endpoint.Event) {
 		if ev.Type == "ring" || ev.Type == "answer" {
 			w.events <- ev
 		}
-	}, handset.ConnectOptions{MaxCalls: w.Nodes - 1})
+	}, endpoint.ConnectOptions{MaxCalls: w.Nodes - 1})
 	if err != nil {
 		return err
 	}

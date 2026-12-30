@@ -10,7 +10,7 @@ import (
 	"testing"
 
 	"github.com/WillBeebe/comlink/delivery"
-	"github.com/WillBeebe/comlink/handset"
+	"github.com/WillBeebe/comlink/endpoint"
 	"github.com/WillBeebe/fari/wire/million"
 	"github.com/WillBeebe/fari/wire/picture"
 	"github.com/WillBeebe/fari/wire/spectral"
@@ -26,9 +26,9 @@ type mediaPhone struct {
 	packets [][]byte
 }
 
-func (p *mediaPhone) BindBinaryCall(call string, peer nex.Public, enable bool) (handset.BinaryCall, error) {
+func (p *mediaPhone) BindBinaryCall(call string, peer nex.Public, enable bool) (endpoint.BinaryCall, error) {
 	if call != "answered" || peer.ID() != p.peer.ID() || enable || p.closed {
-		return nil, handset.ErrDataChannelClosed
+		return nil, endpoint.ErrDataChannelClosed
 	}
 	return p, nil
 }
@@ -82,7 +82,7 @@ func TestMediaRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, handler := range []handset.DataHandler{hear, watch} {
+	for i, handler := range []endpoint.DataHandler{hear, watch} {
 		if _, err := handler(b.Call, b.PeerPhone, left.packets[i]); err != nil {
 			t.Fatal(err)
 		}

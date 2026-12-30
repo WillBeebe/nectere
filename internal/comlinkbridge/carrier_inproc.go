@@ -17,7 +17,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/comlink/delivery"
-	"github.com/WillBeebe/comlink/handset"
+	"github.com/WillBeebe/comlink/endpoint"
 	"github.com/WillBeebe/nectere/v2/internal/telemetry"
 	"github.com/WillBeebe/nexum/v3/adapter"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -27,11 +27,11 @@ import (
 const inprocAgreementWirePrefix = "comlink-agreement-v"
 
 // InProcCarrier implements Carrier and DirectAgreementCarrier directly atop
-// github.com/WillBeebe/comlink/handset and github.com/WillBeebe/nexum/v3/session
+// github.com/WillBeebe/comlink/endpoint and github.com/WillBeebe/nexum/v3/session
 // without spawning an MCP stdio handset subprocess.
 //
 // Isolated behind //go:build !google3 so google3 builds never pull in
-// comlink/handset or github.com/modelcontextprotocol/go-sdk.
+// comlink/endpoint or github.com/modelcontextprotocol/go-sdk.
 type InProcCarrier struct {
 	ctx            context.Context
 	cancel         context.CancelFunc
@@ -41,8 +41,8 @@ type InProcCarrier struct {
 	endpoint       string
 	caCert         string
 	defaultMaxCall int
-	auth           handset.TransportAuth
-	local          *handset.LocalConfig
+	auth           endpoint.TransportAuth
+	local          *endpoint.LocalConfig
 
 	ring           *EventRing
 	onTerminal     func(Event)
@@ -53,8 +53,8 @@ type InProcCarrier struct {
 
 	regMu        sync.Mutex
 	mu           sync.Mutex
-	phone        *handset.Phone
-	hcfg         handset.Config
+	phone        *endpoint.Phone
+	hcfg         endpoint.Config
 	sess         *session.Session
 	releaseLease func()
 	dataHandlers map[string]*inprocHandlerSlot
@@ -114,18 +114,18 @@ func ConnectInProcess(parent context.Context, cfg Config, opts ClientOptions) (C
 	if opts.Events != nil && cap(opts.Events) < 1 {
 		return nil, errors.New("comlinkbridge: Events channel must be buffered when supplied")
 	}
-	auth := handset.TransportAuth{
+	auth := endpoint.TransportAuth{
 		ClientCert:     clientCert,
 		ClientKey:      clientKey,
 		AuthHeaderCmd:  strings.TrimSpace(cfg.AuthHeaderCmd),
 		AuthHeaderFile: strings.TrimSpace(cfg.AuthHeaderFile),
 	}
 	if err := auth.Validate(); err != nil {
-		return nil, mapHandsetError(handset.NewError(handset.CodeInvalidConfig, false, 0, "config", "", err))
+		return nil, mapHandsetError(endpoint.NewError(endpoint.CodeInvalidConfig, false, 0, "config", "", err))
 	}
-	local, err := handset.LoadLocalConfig(localPath)
+	local, err := endpoint.LoadLocalConfig(localPath)
 	if err != nil {
-		return nil, mapHandsetError(handset.NewError(handset.CodeInvalidConfig, false, 0, "config", "", err))
+		return nil, mapHandsetError(endpoint.NewError(endpoint.CodeInvalidConfig, false, 0, "config", "", err))
 	}
 	maxCalls := cfg.MaxCalls
 	if maxCalls <= 0 {
@@ -134,9 +134,9 @@ func ConnectInProcess(parent context.Context, cfg Config, opts ClientOptions) (C
 	if maxCalls > MaxAllowedCalls {
 		maxCalls = MaxAllowedCalls
 	}
-	endpoint := strings.TrimSpace(cfg.Endpoint)
-	if endpoint == "" {
-		endpoint = DefaultEndpoint
+	addr := strings.TrimSpace(cfg.Endpoint)
+	if addr == "" {
+		addr = DefaultEndpoint
 	}
 	ringCap := opts.RingCap
 	if ringCap <= 0 {
@@ -156,7 +156,7 @@ func ConnectInProcess(parent context.Context, cfg Config, opts ClientOptions) (C
 		cfg:            cfg,
 		profilePath:    filepath.Join(stateDir, "handset.json"),
 		rootsPath:      filepath.Join(stateDir, "roots.json"),
-		endpoint:       endpoint,
+		endpoint:       addr,
 		caCert:         strings.TrimSpace(cfg.CACert),
 		defaultMaxCall: maxCalls,
 		auth:           auth,
@@ -191,7 +191,7 @@ func mapHandsetError(err error) error {
 	if errors.As(err, &existing) && existing != nil {
 		return existing
 	}
-	var he *handset.HandsetError
+	var he *endpoint.HandsetError
 	if !errors.As(err, &he) || he == nil {
 		return err
 	}
@@ -243,7 +243,7 @@ func wrapInProcOutcome(env delivery.Envelope, err error, expectCall string) (del
 }
 
 // Register acquires the profile lease (once), loads or enrolls the handset
-// profile, connects handset.Phone, opens the local nexum/v3/session.Session,
+// profile, connects endpoint.Phone, opens the local nexum/v3/session.Session,
 // and wires HandleData("comlink-agreement-v", ...) for inbound agreements.
 func (c *InProcCarrier) Register(ctx context.Context, maxCalls int) (string, int, error) {
 	if c == nil || c.closed.Load() {
@@ -286,9 +286,9 @@ func (c *InProcCarrier) Register(ctx context.Context, maxCalls int) (string, int
 
 	var newRelease func()
 	if !haveLease {
-		rel, err := handset.LeaseProfile(c.profilePath)
+		rel, err := endpoint.LeaseProfile(c.profilePath)
 		if err != nil {
-			return "", 0, mapHandsetError(handset.AsError(err))
+			return "", 0, mapHandsetError(endpoint.AsError(err))
 		}
 		newRelease = rel
 	}
@@ -300,7 +300,7 @@ func (c *InProcCarrier) Register(ctx context.Context, maxCalls int) (string, int
 	}
 
 	var (
-		hcfg      handset.Config
+		hcfg      endpoint.Config
 		token     string
 		expiresAt time.Time
 		err       error
@@ -308,15 +308,15 @@ func (c *InProcCarrier) Register(ctx context.Context, maxCalls int) (string, int
 	if c.local != nil && c.local.Only {
 		if _, err = os.Lstat(c.profilePath); err != nil {
 			cleanupNewLease()
-			return "", 0, mapHandsetError(handset.NewError(handset.CodeInvalidConfig, false, 0, "register", "", err))
+			return "", 0, mapHandsetError(endpoint.NewError(endpoint.CodeInvalidConfig, false, 0, "register", "", err))
 		}
-		hcfg, err = handset.PublicProfile(c.profilePath, c.rootsPath, c.endpoint)
+		hcfg, err = endpoint.PublicProfile(c.profilePath, c.rootsPath, c.endpoint)
 	} else {
-		hcfg, token, expiresAt, err = handset.EnrollWithExpiry(ctx, c.profilePath, c.rootsPath, c.endpoint, c.caCert, c.auth)
+		hcfg, token, expiresAt, err = endpoint.EnrollWithExpiry(ctx, c.profilePath, c.rootsPath, c.endpoint, c.caCert, c.auth)
 	}
 	if err != nil {
 		cleanupNewLease()
-		return "", 0, mapHandsetError(handset.AsError(err))
+		return "", 0, mapHandsetError(endpoint.AsError(err))
 	}
 	if !numberBase36Regex.MatchString(hcfg.Credential.Number) {
 		cleanupNewLease()
@@ -329,7 +329,7 @@ func (c *InProcCarrier) Register(ctx context.Context, maxCalls int) (string, int
 		sess, err = session.Open(c.profilePath, hcfg.Identity, hcfg.Credential.Number)
 		if err != nil {
 			cleanupNewLease()
-			return "", 0, mapHandsetError(handset.NewError(handset.CodeInvalidConfig, false, 0, "register", "", err))
+			return "", 0, mapHandsetError(endpoint.NewError(endpoint.CodeInvalidConfig, false, 0, "register", "", err))
 		}
 		if c.cfg.AgreementUnixHeight {
 			sess.SetHeight(func() uint64 { return uint64(time.Now().Unix()) })
@@ -340,22 +340,22 @@ func (c *InProcCarrier) Register(ctx context.Context, maxCalls int) (string, int
 	if c.cfg.MaxTransferMB > 0 {
 		maxMsgBytes = int64(c.cfg.MaxTransferMB) << 20
 	}
-	if maxMsgBytes < int64(handset.DefaultDataChannelMaxMessageBytes) {
-		maxMsgBytes = int64(handset.DefaultDataChannelMaxMessageBytes)
+	if maxMsgBytes < int64(endpoint.DefaultDataChannelMaxMessageBytes) {
+		maxMsgBytes = int64(endpoint.DefaultDataChannelMaxMessageBytes)
 	}
 	// Reserve headroom for the "nectere-xfer-v2\n<json>\n" frame header on max-size transfers.
 	maxMsgInt := int(min(maxMsgBytes+8192, 256<<20))
-	maxInFlightInt := max(maxMsgInt*4, handset.DefaultDataChannelMaxInFlightBytes)
+	maxInFlightInt := max(maxMsgInt*4, endpoint.DefaultDataChannelMaxInFlightBytes)
 	if maxInFlightInt > 512<<20 {
 		maxInFlightInt = 512 << 20
 	}
 
 	remoteEnded := false
-	connectOpts := handset.ConnectOptions{
+	connectOpts := endpoint.ConnectOptions{
 		MaxCalls:       reqMaxCalls,
 		TokenExpiresAt: expiresAt,
 		TransportAuth:  c.auth,
-		DataChannel: handset.DataChannelOptions{
+		DataChannel: endpoint.DataChannelOptions{
 			MaxMessageBytes:  maxMsgInt,
 			MaxInFlightBytes: maxInFlightInt,
 		},
@@ -363,15 +363,15 @@ func (c *InProcCarrier) Register(ctx context.Context, maxCalls int) (string, int
 	if c.local == nil || !c.local.Only {
 		snapCfg := hcfg
 		connectOpts.TokenRefresh = func(rctx context.Context) (string, time.Time, error) {
-			return handset.RefreshWithAuth(rctx, snapCfg, c.endpoint, c.caCert, c.auth)
+			return endpoint.RefreshWithAuth(rctx, snapCfg, c.endpoint, c.caCert, c.auth)
 		}
 	}
-	newPhone, err := handset.ConnectWithOptions(ctx, hcfg, c.endpoint, token, c.caCert, func(he handset.Event) {
+	newPhone, err := endpoint.ConnectWithOptions(ctx, hcfg, c.endpoint, token, c.caCert, func(he endpoint.Event) {
 		c.handlePhoneEvent(he, &remoteEnded)
 	}, connectOpts)
 	if err != nil {
 		cleanupNewLease()
-		return "", 0, mapHandsetError(handset.AsError(err))
+		return "", 0, mapHandsetError(endpoint.AsError(err))
 	}
 	newPhone.HandleData(inprocAgreementWirePrefix, func(_ string, sender nex.Public, payload []byte) (string, error) {
 		if _, _, err := sess.IncomingWithAck(payload, sender); err != nil {
@@ -414,7 +414,7 @@ func (c *InProcCarrier) Register(ctx context.Context, maxCalls int) (string, int
 	return hcfg.Credential.Number, newPhone.MaxCalls(), nil
 }
 
-func (c *InProcCarrier) handlePhoneEvent(he handset.Event, remoteEnded *bool) {
+func (c *InProcCarrier) handlePhoneEvent(he endpoint.Event, remoteEnded *bool) {
 	c.eventMu.Lock()
 	if *remoteEnded || c.closed.Load() {
 		c.eventMu.Unlock()
@@ -480,7 +480,7 @@ func (c *InProcCarrier) handlePhoneEvent(he handset.Event, remoteEnded *bool) {
 	}
 }
 
-func (c *InProcCarrier) activePhone() (*handset.Phone, error) {
+func (c *InProcCarrier) activePhone() (*endpoint.Phone, error) {
 	if c == nil || c.closed.Load() {
 		return nil, errors.New("comlinkbridge: session closed")
 	}
@@ -493,7 +493,7 @@ func (c *InProcCarrier) activePhone() (*handset.Phone, error) {
 	return p, nil
 }
 
-func (c *InProcCarrier) activeSession() (*handset.Phone, *session.Session, error) {
+func (c *InProcCarrier) activeSession() (*endpoint.Phone, *session.Session, error) {
 	if c == nil || c.closed.Load() {
 		return nil, nil, errors.New("comlinkbridge: session closed")
 	}
@@ -650,7 +650,7 @@ func (c *InProcCarrier) ResolvePeerNumber(_ context.Context, peer string) (strin
 	if numberBase36Regex.MatchString(peer) {
 		return peer, nil
 	}
-	book := handset.AddressBook{Path: c.profilePath + ".contacts.json"}
+	book := endpoint.AddressBook{Path: c.profilePath + ".contacts.json"}
 	rawContacts, err := book.Access(nil)
 	if err != nil {
 		return "", fmt.Errorf("resolve contact %q: %w", peer, err)
@@ -716,7 +716,7 @@ func (c *InProcCarrier) UpdateProfile(ctx context.Context, profile IntroductionP
 		c.hcfg.Introduction = &next
 		snapCfg := c.hcfg
 		c.mu.Unlock()
-		if err := handset.SaveProfile(c.profilePath, snapCfg); err != nil {
+		if err := endpoint.SaveProfile(c.profilePath, snapCfg); err != nil {
 			return IntroductionProfile{}, errors.New("public introduction updated, but local save failed")
 		}
 		return next, nil
@@ -848,7 +848,7 @@ func (c *InProcCarrier) HandsetPublic(_ context.Context) (nex.Public, error) {
 }
 
 // OpenAgreementTerms implements DirectAgreementCarrier using session.OpenTerms
-// and handset.Phone.SendData without MCP JSON round-tripping.
+// and endpoint.Phone.SendData without MCP JSON round-tripping.
 func (c *InProcCarrier) OpenAgreementTerms(ctx context.Context, call, purpose, nonce string, terms *session.Terms) (string, error) {
 	p, sess, err := c.activeSession()
 	if err != nil {
@@ -883,7 +883,7 @@ func specHasParticipants(spec nex.ProtocolSpecV3, selfID, peerID string) bool {
 }
 
 // OpenSpecV3 implements DirectAgreementCarrier using session.OpenSpecV3 and
-// handset.Phone.SendData without MCP JSON round-tripping.
+// endpoint.Phone.SendData without MCP JSON round-tripping.
 func (c *InProcCarrier) OpenSpecV3(ctx context.Context, call string, spec nex.ProtocolSpecV3) (string, error) {
 	p, sess, err := c.activeSession()
 	if err != nil {
@@ -909,7 +909,7 @@ func (c *InProcCarrier) OpenSpecV3(ctx context.Context, call string, spec nex.Pr
 }
 
 // ViewAgreementOnCall implements DirectAgreementCarrier using session.View,
-// handset.Phone.AcceptedPeer, and session.ExportBundle (or verified cached open
+// endpoint.Phone.AcceptedPeer, and session.ExportBundle (or verified cached open
 // spec pre-finalization), checking call binding before returning spec and participant IDs.
 func (c *InProcCarrier) ViewAgreementOnCall(_ context.Context, protocolID, call string) (nex.ProtocolSpecV3, string, string, error) {
 	p, sess, err := c.activeSession()
@@ -919,7 +919,7 @@ func (c *InProcCarrier) ViewAgreementOnCall(_ context.Context, protocolID, call 
 	return c.viewBoundBundle(p, sess, protocolID, call)
 }
 
-func (c *InProcCarrier) viewBoundBundle(p *handset.Phone, sess *session.Session, protocolID, call string) (nex.ProtocolSpecV3, string, string, error) {
+func (c *InProcCarrier) viewBoundBundle(p *endpoint.Phone, sess *session.Session, protocolID, call string) (nex.ProtocolSpecV3, string, string, error) {
 	peer, _, err := p.AcceptedPeer(call)
 	if err != nil {
 		return nex.ProtocolSpecV3{}, "", "", err

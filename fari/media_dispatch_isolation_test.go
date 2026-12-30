@@ -11,7 +11,7 @@ import (
 	"testing"
 
 	"github.com/WillBeebe/comlink/delivery"
-	"github.com/WillBeebe/comlink/handset"
+	"github.com/WillBeebe/comlink/endpoint"
 	"github.com/WillBeebe/fari/wire/million"
 	"github.com/WillBeebe/fari/wire/picture"
 	"github.com/WillBeebe/fari/wire/spectral"
@@ -36,7 +36,7 @@ func (c *callChannel) SendData(_ context.Context, data []byte) (delivery.Envelop
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
-		return delivery.Envelope{}, handset.ErrDataChannelClosed
+		return delivery.Envelope{}, endpoint.ErrDataChannelClosed
 	}
 	c.packets = append(c.packets, slices.Clone(data))
 	return delivery.Envelope{}, nil
@@ -67,12 +67,12 @@ func (p *multiCallPhone) registerCall(call string, peer nex.Public) *callChannel
 	return ch
 }
 
-func (p *multiCallPhone) BindBinaryCall(call string, peer nex.Public, enable bool) (handset.BinaryCall, error) {
+func (p *multiCallPhone) BindBinaryCall(call string, peer nex.Public, enable bool) (endpoint.BinaryCall, error) {
 	p.mu.Lock()
 	ch := p.calls[call]
 	p.mu.Unlock()
 	if ch == nil || enable || ch.peer.ID() != peer.ID() || !ch.Ready() {
-		return nil, handset.ErrDataChannelClosed
+		return nil, endpoint.ErrDataChannelClosed
 	}
 	return ch, nil
 }
@@ -83,18 +83,18 @@ func (p *multiCallPhone) BindBinaryCall(call string, peer nex.Public, enable boo
 // an unrelated call's segment.
 type callMediaRouter struct {
 	mu       sync.RWMutex
-	handlers map[string]map[string]handset.DataHandler // callID -> prefix -> handler
+	handlers map[string]map[string]endpoint.DataHandler // callID -> prefix -> handler
 }
 
 func newCallMediaRouter() *callMediaRouter {
-	return &callMediaRouter{handlers: make(map[string]map[string]handset.DataHandler)}
+	return &callMediaRouter{handlers: make(map[string]map[string]endpoint.DataHandler)}
 }
 
-func (r *callMediaRouter) register(call, prefix string, h handset.DataHandler) {
+func (r *callMediaRouter) register(call, prefix string, h endpoint.DataHandler) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.handlers[call] == nil {
-		r.handlers[call] = make(map[string]handset.DataHandler)
+		r.handlers[call] = make(map[string]endpoint.DataHandler)
 	}
 	r.handlers[call][prefix] = h
 }
@@ -112,7 +112,7 @@ func (r *callMediaRouter) dispatch(call string, from nex.Public, data []byte) (s
 		return "", errUnknownCallRoute
 	}
 	r.mu.RLock()
-	var h handset.DataHandler
+	var h endpoint.DataHandler
 	if byPrefix := r.handlers[call]; byPrefix != nil {
 		h = byPrefix[prefix]
 	}
@@ -130,8 +130,8 @@ type mediaCallEndpoint struct {
 	txCh       *callChannel
 	audioSend  fari.SendObservation[million.Word]
 	videoSend  fari.SendObservation[picture.Words]
-	audioRecv  handset.DataHandler
-	videoRecv  handset.DataHandler
+	audioRecv  endpoint.DataHandler
+	videoRecv  endpoint.DataHandler
 	mu         sync.Mutex
 	audioWords []million.Word
 	videoTiles []picture.Words

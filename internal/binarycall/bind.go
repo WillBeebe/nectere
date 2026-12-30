@@ -8,12 +8,12 @@ import (
 	"context"
 
 	"github.com/WillBeebe/comlink/delivery"
-	"github.com/WillBeebe/comlink/handset"
+	"github.com/WillBeebe/comlink/endpoint"
 	"github.com/WillBeebe/nexum/v3/circuit"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
-// Call matches handset.BinaryCall without requiring a newer module pin.
+// Call matches endpoint.BinaryCall without requiring a newer module pin.
 type Call = interface {
 	Ready() bool
 	SendData(context.Context, []byte) (delivery.Envelope, error)
@@ -25,7 +25,7 @@ type binder interface {
 
 // Bind uses the handset's live call and channel binding when available.
 // Only a caller that negotiated v2 should pass enable=true.
-func Bind(phone *handset.Phone, call string, peer nex.Public, enable bool) (Call, error) {
+func Bind(phone *endpoint.Phone, call string, peer nex.Public, enable bool) (Call, error) {
 	if phone == nil || call == "" {
 		return nil, circuit.ErrInvalid
 	}
@@ -43,7 +43,7 @@ func Bind(phone *handset.Phone, call string, peer nex.Public, enable bool) (Call
 		phone.EnableBinaryDataChannel(call, true)
 	}
 	if !b.Ready() {
-		return nil, handset.ErrDataChannelClosed
+		return nil, endpoint.ErrDataChannelClosed
 	}
 	return b, nil
 }
@@ -51,7 +51,7 @@ func Bind(phone *handset.Phone, call string, peer nex.Public, enable bool) (Call
 // The previous API exposes call IDs and keys only. Recheck both on each
 // operation. Only the native implementation can pin a channel across frames.
 type legacyCall struct {
-	phone *handset.Phone
+	phone *endpoint.Phone
 	call  string
 	peer  string
 }
@@ -67,8 +67,8 @@ func (b *legacyCall) Ready() bool {
 
 func (b *legacyCall) SendData(ctx context.Context, payload []byte) (delivery.Envelope, error) {
 	if !b.Ready() {
-		env := delivery.Local(delivery.CallClosed, b.call, 0, handset.ErrDataChannelClosed)
-		return env, delivery.Wrap(env, handset.ErrDataChannelClosed)
+		env := delivery.Local(delivery.CallClosed, b.call, 0, endpoint.ErrDataChannelClosed)
+		return env, delivery.Wrap(env, endpoint.ErrDataChannelClosed)
 	}
 	return b.phone.SendData(ctx, b.call, payload)
 }

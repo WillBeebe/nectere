@@ -11,7 +11,7 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"github.com/WillBeebe/comlink/handset"
+	"github.com/WillBeebe/comlink/endpoint"
 	"github.com/WillBeebe/fari/wire/million"
 	"github.com/WillBeebe/fari/wire/picture"
 	"github.com/WillBeebe/fari/wire/spectral"
@@ -35,12 +35,12 @@ type MediaRoute struct {
 	PeerPhone, Sender, Receiver nex.Public
 }
 
-// MediaPhone is the accepted-call binding supplied by *handset.Phone.
+// MediaPhone is the accepted-call binding supplied by *endpoint.Phone.
 type MediaPhone interface {
-	BindBinaryCall(string, nex.Public, bool) (handset.BinaryCall, error)
+	BindBinaryCall(string, nex.Public, bool) (endpoint.BinaryCall, error)
 }
 
-func (r MediaRoute) bind(phone MediaPhone) (handset.BinaryCall, string, error) {
+func (r MediaRoute) bind(phone MediaPhone) (endpoint.BinaryCall, string, error) {
 	if phone == nil || !utf8.ValidString(r.Call) || strings.TrimSpace(r.Call) == "" ||
 		!utf8.ValidString(r.Segment) || strings.TrimSpace(r.Segment) == "" ||
 		r.PeerPhone.Validate() != nil || r.Sender.Validate() != nil || r.Receiver.Validate() != nil ||
@@ -52,7 +52,7 @@ func (r MediaRoute) bind(phone MediaPhone) (handset.BinaryCall, string, error) {
 		return nil, "", err
 	}
 	if channel == nil || !channel.Ready() {
-		return nil, "", handset.ErrDataChannelClosed
+		return nil, "", endpoint.ErrDataChannelClosed
 	}
 	return channel, nex.Hash([]string{"nectere/media/v1", r.Call, r.Segment}), nil
 }
@@ -61,7 +61,7 @@ func (r MediaRoute) bind(phone MediaPhone) (handset.BinaryCall, string, error) {
 // sender. Successful submission does not establish that the peer acted.
 type SendObservation[T any] func(context.Context, nex.Identity, T) error
 
-func mediaSender[T any](channel handset.BinaryCall, prefix string, closeSegment func(), sign func(nex.Identity, T) ([]byte, error)) SendObservation[T] {
+func mediaSender[T any](channel endpoint.BinaryCall, prefix string, closeSegment func(), sign func(nex.Identity, T) ([]byte, error)) SendObservation[T] {
 	var mu sync.Mutex
 	return func(ctx context.Context, key nex.Identity, value T) error {
 		mu.Lock()
@@ -72,7 +72,7 @@ func mediaSender[T any](channel handset.BinaryCall, prefix string, closeSegment 
 		}
 		if !channel.Ready() {
 			closeSegment()
-			return handset.ErrDataChannelClosed
+			return endpoint.ErrDataChannelClosed
 		}
 		body, err := sign(key, value)
 		if err != nil {
@@ -89,7 +89,7 @@ func mediaSender[T any](channel handset.BinaryCall, prefix string, closeSegment 
 	}
 }
 
-func mediaHandler[T any](r MediaRoute, channel handset.BinaryCall, prefix string, closeSegment func(), open func([]byte) (T, error), receive func(T)) (handset.DataHandler, error) {
+func mediaHandler[T any](r MediaRoute, channel endpoint.BinaryCall, prefix string, closeSegment func(), open func([]byte) (T, error), receive func(T)) (endpoint.DataHandler, error) {
 	if receive == nil {
 		return nil, errors.New("fari: missing media receiver")
 	}
@@ -127,7 +127,7 @@ func (r MediaRoute) BindAudioSender(phone MediaPhone) (SendObservation[million.W
 }
 
 // BindAudioReceiver returns the AudioPrefix handler. The callback runs inline.
-func (r MediaRoute) BindAudioReceiver(phone MediaPhone, receive func(million.Word)) (handset.DataHandler, error) {
+func (r MediaRoute) BindAudioReceiver(phone MediaPhone, receive func(million.Word)) (endpoint.DataHandler, error) {
 	ch, id, err := r.bind(phone)
 	if err != nil {
 		return nil, err
@@ -165,7 +165,7 @@ func (r MediaRoute) BindVideoSender(phone MediaPhone) (SendObservation[picture.W
 }
 
 // BindVideoReceiver calls receive inline only after verifying all 144 tiles.
-func (r MediaRoute) BindVideoReceiver(phone MediaPhone, receive func(picture.Words)) (handset.DataHandler, error) {
+func (r MediaRoute) BindVideoReceiver(phone MediaPhone, receive func(picture.Words)) (endpoint.DataHandler, error) {
 	ch, id, err := r.bind(phone)
 	if err != nil {
 		return nil, err

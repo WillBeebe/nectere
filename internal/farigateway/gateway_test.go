@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/comlink/handset"
+	"github.com/WillBeebe/comlink/endpoint"
 	"github.com/WillBeebe/nectere/v2/fari"
 	"github.com/WillBeebe/nexum/v3/circuit"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -58,14 +58,14 @@ func runPair(t *testing.T, receive Receiver, edit func(*Config, *Config)) string
 		check(t, err)
 		pubs[i], err = author.Public()
 		check(t, err)
-		stations[i] = Config{Phone: handset.Config{Identity: id, Credential: cred, Roots: map[string]string{"fari0000": base64.StdEncoding.EncodeToString(cred.Mother)}}, Author: author}
+		stations[i] = Config{Phone: endpoint.Config{Identity: id, Credential: cred, Roots: map[string]string{"fari0000": base64.StdEncoding.EncodeToString(cred.Mother)}}, Author: author}
 	}
 	for i := range stations {
 		other := stations[1-i].Phone.Credential
 		stations[i].PeerNumber = other.Number
 		stations[i].PeerPhone = other.Owner
 		stations[i].PeerAuthor = pubs[1-i]
-		stations[i].Local = &handset.LocalConfig{Dir: root, Only: true, Peers: []string{other.Number}}
+		stations[i].Local = &endpoint.LocalConfig{Dir: root, Only: true, Peers: []string{other.Number}}
 	}
 	if edit != nil {
 		edit(&stations[0], &stations[1])

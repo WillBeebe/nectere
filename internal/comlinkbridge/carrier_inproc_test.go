@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/comlink/delivery"
-	"github.com/WillBeebe/comlink/handset"
+	"github.com/WillBeebe/comlink/endpoint"
 	"github.com/WillBeebe/nexum/v3/circuit"
 	"github.com/WillBeebe/nexum/v3/nex"
 	"github.com/WillBeebe/nexum/v3/session"
@@ -77,14 +77,14 @@ func TestNormalizeCarrierTypedNilInProc(t *testing.T) {
 }
 
 func TestMapHandsetErrorAndDeliveryError(t *testing.T) {
-	conflict := handset.NewError(handset.CodeLiveHandsetConflict, true, 409, "register", "already live", nil)
+	conflict := endpoint.NewError(endpoint.CodeLiveHandsetConflict, true, 409, "register", "already live", nil)
 	mapped := mapHandsetError(conflict)
 	var he *HandsetError
 	if !errors.As(mapped, &he) || !he.IsLiveHandsetConflict() || he.IsPermanent() || he.HTTPStatus != 409 || he.Phase != "register" {
 		t.Fatalf("unexpected mapped conflict: %+v", mapped)
 	}
 
-	revoked := handset.NewError(handset.CodeRevoked, false, 403, "register", "revoked", nil)
+	revoked := endpoint.NewError(endpoint.CodeRevoked, false, 403, "register", "revoked", nil)
 	mapped = mapHandsetError(revoked)
 	if !errors.As(mapped, &he) || !he.IsPermanent() || he.IsTransient() {
 		t.Fatalf("unexpected mapped revoked: %+v", mapped)
@@ -148,7 +148,7 @@ func newInProcTestFixture(t *testing.T) (circuit.Identity, func(label, selfNum, 
 	roots := map[string]string{"mother00": base64.StdEncoding.EncodeToString(rootPub.Signing)}
 	numA := "mother00" + strings.Repeat("a", 120)
 	numB := "mother00" + strings.Repeat("b", 120)
-	endpoint := "invalid://no-network"
+	addr := "invalid://no-network"
 
 	base := t.TempDir()
 	prep := func(label, selfNum, peerNum string) (Config, string) {
@@ -179,20 +179,20 @@ func newInProcTestFixture(t *testing.T) (circuit.Identity, func(label, selfNum, 
 		}
 		writeJSON(filepath.Join(dir, "roots.json"), roots)
 		profPath := filepath.Join(dir, "handset.json")
-		writeJSON(profPath, handset.Config{
-			Audience:   endpoint,
+		writeJSON(profPath, endpoint.Config{
+			Audience:   addr,
 			Identity:   id,
 			Credential: cred,
 			Roots:      roots,
 		})
 		localPath := filepath.Join(dir, "local.json")
-		writeJSON(localPath, handset.LocalConfig{Dir: sockDir, Peers: []string{peerNum}, Only: true})
+		writeJSON(localPath, endpoint.LocalConfig{Dir: sockDir, Peers: []string{peerNum}, Only: true})
 		return Config{
 			InProcess:           true,
 			AgreementUnixHeight: true,
 			StateDir:            dir,
 			LocalConfig:         localPath,
-			Endpoint:            endpoint,
+			Endpoint:            addr,
 			MaxCalls:            4,
 		}, profPath
 	}
@@ -219,12 +219,12 @@ func TestInProcCarrierLocalLifecycleContactsProfileAndAgreement(t *testing.T) {
 	cfgB, _ := prep("b", numB, numA)
 
 	// Populate address book for ResolvePeerNumber.
-	book := handset.AddressBook{Path: profA + ".contacts.json"}
-	if err := book.Save(handset.Contact{Name: "peer-b", Number: numB, CommunicationApproved: true}); err != nil {
+	book := endpoint.AddressBook{Path: profA + ".contacts.json"}
+	if err := book.Save(endpoint.Contact{Name: "peer-b", Number: numB, CommunicationApproved: true}); err != nil {
 		t.Fatal(err)
 	}
 	numC := "mother00" + strings.Repeat("c", 120)
-	if err := book.Save(handset.Contact{Name: "unapproved", Number: numC, CommunicationApproved: false}); err != nil {
+	if err := book.Save(endpoint.Contact{Name: "unapproved", Number: numC, CommunicationApproved: false}); err != nil {
 		t.Fatal(err)
 	}
 

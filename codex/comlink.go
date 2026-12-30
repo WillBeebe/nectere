@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/WillBeebe/comlink/handset"
+	"github.com/WillBeebe/comlink/endpoint"
 	"github.com/WillBeebe/nectere/v2/internal/binarycall"
 	"github.com/WillBeebe/nexum/v3/circuit"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -52,7 +52,7 @@ type rpcResult struct {
 // verifies transport identities only. The handler must authorize each operation
 // and verify any application-level signatures before using its contents.
 type RPC struct {
-	phone     *handset.Phone
+	phone     *endpoint.Phone
 	handle    func(peerID string, payload []byte) ([]byte, error)
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -68,7 +68,7 @@ type RPC struct {
 // A handler can run concurrently with other requests and must return errors
 // safe for its peer. The peer ID is the authenticated remote handset owner.
 // A nil handler permits outgoing calls and rejects incoming requests.
-func NewRPC(phone *handset.Phone, handler func(peerID string, payload []byte) ([]byte, error)) *RPC {
+func NewRPC(phone *endpoint.Phone, handler func(peerID string, payload []byte) ([]byte, error)) *RPC {
 	ctx, cancel := context.WithCancel(context.Background())
 	r := &RPC{phone: phone, handle: handler, ctx: ctx, cancel: cancel,
 		peers: make(map[string]*rpcPeer), waiting: make(map[rpcKey]chan rpcResult)}
@@ -87,7 +87,7 @@ func (r *RPC) Bind(call string, peer nex.Public) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.ctx.Err() != nil {
-		return handset.ErrDataChannelClosed
+		return endpoint.ErrDataChannelClosed
 	}
 	if peer.Validate() != nil {
 		return circuit.ErrInvalid
@@ -98,7 +98,7 @@ func (r *RPC) Bind(call string, peer nex.Public) error {
 			return errors.New("codex rpc: peer already bound")
 		}
 		if !old.bound.Ready() {
-			return handset.ErrDataChannelClosed
+			return endpoint.ErrDataChannelClosed
 		}
 		return nil
 	}
@@ -117,13 +117,13 @@ func (r *RPC) Bind(call string, peer nex.Public) error {
 // that was already delivered. No retry is implicit.
 func (r *RPC) Call(ctx context.Context, peerID string, payload []byte) ([]byte, error) {
 	if len(payload) > maxRPCPayload {
-		return nil, handset.ErrDataMessageTooLarge
+		return nil, endpoint.ErrDataMessageTooLarge
 	}
 	r.mu.Lock()
 	p := r.peers[peerID]
 	r.mu.Unlock()
 	if r.ctx.Err() != nil {
-		return nil, handset.ErrDataChannelClosed
+		return nil, endpoint.ErrDataChannelClosed
 	}
 	if p == nil {
 		return nil, circuit.ErrInvalid
@@ -132,7 +132,7 @@ func (r *RPC) Call(ctx context.Context, peerID string, payload []byte) ([]byte, 
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-r.ctx.Done():
-		return nil, handset.ErrDataChannelClosed
+		return nil, endpoint.ErrDataChannelClosed
 	case p.pending <- struct{}{}:
 		defer func() { <-p.pending }()
 	}
@@ -159,7 +159,7 @@ func (r *RPC) Call(ctx context.Context, peerID string, payload []byte) ([]byte, 
 		// request but before the transport ACK. Report the same closure
 		// as a request already waiting on its reply.
 		if r.ctx.Err() != nil && ctx.Err() == nil {
-			return nil, handset.ErrDataChannelClosed
+			return nil, endpoint.ErrDataChannelClosed
 		}
 		return nil, err
 	}
@@ -169,7 +169,7 @@ func (r *RPC) Call(ctx context.Context, peerID string, payload []byte) ([]byte, 
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-r.ctx.Done():
-		return nil, handset.ErrDataChannelClosed
+		return nil, endpoint.ErrDataChannelClosed
 	}
 }
 
@@ -181,7 +181,7 @@ func (r *RPC) send(ctx context.Context, key rpcKey, kind byte, payload []byte) e
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-r.ctx.Done():
-		return handset.ErrDataChannelClosed
+		return endpoint.ErrDataChannelClosed
 	case p.tx <- struct{}{}:
 		defer func() { <-p.tx }()
 	}
@@ -200,7 +200,7 @@ func (r *RPC) send(ctx context.Context, key rpcKey, kind byte, payload []byte) e
 
 func (r *RPC) receive(call string, sender nex.Public, wire []byte) (string, error) {
 	if len(wire) < rpcHeader || len(wire) > rpcHeader+maxRPCPayload || !bytes.HasPrefix(wire, []byte(rpcPrefix)) {
-		return "", handset.ErrInvalidDataFrame
+		return "", endpoint.ErrInvalidDataFrame
 	}
 	r.mu.Lock()
 	peer := r.peers[sender.ID()]
@@ -218,11 +218,11 @@ func (r *RPC) receive(call string, sender nex.Public, wire []byte) (string, erro
 		case peer.serving <- struct{}{}:
 			go r.serve(key, bytes.Clone(body))
 		default:
-			return "", handset.ErrDataTooManyTransfers
+			return "", endpoint.ErrDataTooManyTransfers
 		}
 	case rpcSuccess, rpcFailure:
 		if kind == rpcFailure && len(body) > maxRPCError {
-			return "", handset.ErrInvalidDataFrame
+			return "", endpoint.ErrInvalidDataFrame
 		}
 		r.mu.Lock()
 		ch := r.waiting[key]
@@ -237,7 +237,7 @@ func (r *RPC) receive(call string, sender nex.Public, wire []byte) (string, erro
 			ch <- rpcResult{body: bytes.Clone(body)}
 		}
 	default:
-		return "", handset.ErrInvalidDataFrame
+		return "", endpoint.ErrInvalidDataFrame
 	}
 	return "", nil
 }
@@ -256,7 +256,7 @@ func (r *RPC) serve(key rpcKey, body []byte) {
 	}
 	kind := rpcSuccess
 	if len(result) > maxRPCPayload {
-		err = handset.ErrDataMessageTooLarge
+		err = endpoint.ErrDataMessageTooLarge
 	}
 	if err != nil {
 		kind = rpcFailure

@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/comlink/handset"
+	"github.com/WillBeebe/comlink/endpoint"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
 	"github.com/WillBeebe/nexum/v3/circuit"
 )
@@ -91,7 +91,7 @@ func setupLocalInProcBridgePair(
 	roots := map[string]string{"mother00": base64.StdEncoding.EncodeToString(rootPub.Signing)}
 	numA = "mother00" + strings.Repeat("a", 120)
 	numB = "mother00" + strings.Repeat("b", 120)
-	endpoint := "invalid://no-network"
+	addr := "invalid://no-network"
 
 	base := t.TempDir()
 	prepCfg := func(label, selfNum, peerNum string) Config {
@@ -121,20 +121,20 @@ func setupLocalInProcBridgePair(
 			}
 		}
 		writeJSON(filepath.Join(dir, "roots.json"), roots)
-		writeJSON(filepath.Join(dir, "handset.json"), handset.Config{
-			Audience:   endpoint,
+		writeJSON(filepath.Join(dir, "handset.json"), endpoint.Config{
+			Audience:   addr,
 			Identity:   id,
 			Credential: cred,
 			Roots:      roots,
 		})
 		localPath := filepath.Join(dir, "local.json")
-		writeJSON(localPath, handset.LocalConfig{Dir: sockDir, Peers: []string{peerNum}, Only: true})
+		writeJSON(localPath, endpoint.LocalConfig{Dir: sockDir, Peers: []string{peerNum}, Only: true})
 		return Config{
 			InProcess:           true,
 			AgreementUnixHeight: true,
 			StateDir:            dir,
 			LocalConfig:         localPath,
-			Endpoint:            endpoint,
+			Endpoint:            addr,
 			MaxCalls:            8,
 			MaxTransferMB:       8,
 		}
@@ -253,8 +253,8 @@ func makeTestPayload(n int, seed byte) ([]byte, string) {
 }
 
 func TestDataChannelV2_CapabilityConstantMatchesHandset(t *testing.T) {
-	if ComlinkCapDataChannelV2 != handset.CapabilityDataChannelV2 {
-		t.Fatalf("ComlinkCapDataChannelV2 = %q, want %q", ComlinkCapDataChannelV2, handset.CapabilityDataChannelV2)
+	if ComlinkCapDataChannelV2 != endpoint.CapabilityDataChannelV2 {
+		t.Fatalf("ComlinkCapDataChannelV2 = %q, want %q", ComlinkCapDataChannelV2, endpoint.CapabilityDataChannelV2)
 	}
 	if slices.Contains(DefaultFederationCapabilities(), ComlinkCapDataChannelV2) {
 		t.Fatalf("DefaultFederationCapabilities must omit %q so subprocess carriers stay opted out", ComlinkCapDataChannelV2)

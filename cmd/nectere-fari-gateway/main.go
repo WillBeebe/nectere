@@ -19,7 +19,7 @@ import (
 	"path/filepath"
 	"syscall"
 
-	"github.com/WillBeebe/comlink/handset"
+	"github.com/WillBeebe/comlink/endpoint"
 	"github.com/WillBeebe/nectere/v2/fari"
 	"github.com/WillBeebe/nectere/v2/internal/agentlisten"
 	"github.com/WillBeebe/nectere/v2/internal/farigateway"
@@ -289,7 +289,7 @@ func initLocal(dir string, swarm farigateway.SwarmConfig) error {
 			return err
 		}
 		self.Phone.Roots = map[string]string{prefix: base64.StdEncoding.EncodeToString(self.Phone.Credential.Mother)}
-		other.Local = &handset.LocalConfig{Dir: dir, Peers: []string{other.PeerNumber}, Only: true}
+		other.Local = &endpoint.LocalConfig{Dir: dir, Peers: []string{other.PeerNumber}, Only: true}
 	}
 	if err := os.Mkdir(dir, 0700); err != nil {
 		return fmt.Errorf("create new pairing directory: %w", err)

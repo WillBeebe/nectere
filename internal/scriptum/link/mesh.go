@@ -10,7 +10,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/WillBeebe/comlink/handset"
+	"github.com/WillBeebe/comlink/endpoint"
 	"github.com/WillBeebe/nexum/v3/circuit"
 )
 
@@ -27,10 +27,10 @@ type Mesh struct {
 	count  int
 	phones [nodes]circuit.Identity
 	pins   [nodes]circuit.Credential
-	ends   [nodes][nodes]endpoint
+	ends   [nodes][nodes]linkEndpoint
 }
 
-type endpoint struct {
+type linkEndpoint struct {
 	state  circuit.State
 	key    []byte
 	prefix string
@@ -154,7 +154,7 @@ func (m *Mesh) Send(ctx context.Context, from, to int, payload []byte) ([]byte, 
 	}
 	tx, rx := m.ends[from][to], m.ends[to][from]
 	if tx.key == nil {
-		return nil, handset.ErrDataChannelClosed
+		return nil, endpoint.ErrDataChannelClosed
 	}
 	packets, err := tx.seal(ctx, m.phones[from], m.pins[from].Number, m.pins[to].Number, payload)
 	if err != nil {
@@ -177,22 +177,22 @@ func (m *Mesh) Close() error {
 		m.phones[i] = circuit.Identity{}
 		for j := range nodes {
 			clear(m.ends[i][j].key)
-			m.ends[i][j] = endpoint{}
+			m.ends[i][j] = linkEndpoint{}
 		}
 	}
 	return nil
 }
 
-var limits = handset.DataChannelOptions{
+var limits = endpoint.DataChannelOptions{
 	MaxMessageBytes: maxBatch + 128, MaxInFlightBytes: maxBatch + 128, MaxConcurrentTransfers: 1,
 }
 
-func (e *endpoint) seal(ctx context.Context, id circuit.Identity, from, to string, payload []byte) ([]circuit.Packet, error) {
+func (e *linkEndpoint) seal(ctx context.Context, id circuit.Identity, from, to string, payload []byte) ([]circuit.Packet, error) {
 	if len(payload) == 0 || len(payload) > maxBatch {
-		return nil, handset.ErrInvalidDataFrame
+		return nil, endpoint.ErrInvalidDataFrame
 	}
 	data := append([]byte(e.prefix), payload...)
-	frames, err := handset.SplitDataChannelV2(handset.NewDataChannelTransferID(), data, limits)
+	frames, err := endpoint.SplitDataChannelV2(endpoint.NewDataChannelTransferID(), data, limits)
 	clear(data)
 	if err != nil {
 		return nil, err
@@ -219,8 +219,8 @@ func (e *endpoint) seal(ctx context.Context, id circuit.Identity, from, to strin
 	return out, nil
 }
 
-func (e *endpoint) open(ctx context.Context, peer circuit.Credential, packets []circuit.Packet) ([]byte, error) {
-	buf := handset.NewDataChannelReassembler(limits)
+func (e *linkEndpoint) open(ctx context.Context, peer circuit.Credential, packets []circuit.Packet) ([]byte, error) {
+	buf := endpoint.NewDataChannelReassembler(limits)
 	defer buf.Clear()
 	state := e.state
 	for i, p := range packets {
@@ -238,9 +238,9 @@ func (e *endpoint) open(ctx context.Context, peer circuit.Credential, packets []
 		if err != nil {
 			return nil, err
 		}
-		frame, err := handset.DecodeDataFrame(plain)
+		frame, err := endpoint.DecodeDataFrame(plain)
 		if err != nil || int(frame.Seq) != i || int(frame.Total) != len(packets) {
-			return nil, handset.ErrInvalidDataFrame
+			return nil, endpoint.ErrInvalidDataFrame
 		}
 		part, err := buf.Feed(frame)
 		clear(plain)
@@ -251,11 +251,11 @@ func (e *endpoint) open(ctx context.Context, peer circuit.Credential, packets []
 		if part.Complete {
 			payload, ok := bytes.CutPrefix(part.Message, []byte(e.prefix))
 			if !ok || len(payload) == 0 || len(payload) > maxBatch {
-				return nil, handset.ErrInvalidDataFrame
+				return nil, endpoint.ErrInvalidDataFrame
 			}
 			e.state = state
 			return payload, nil
 		}
 	}
-	return nil, handset.ErrInvalidDataFrame
+	return nil, endpoint.ErrInvalidDataFrame
 }

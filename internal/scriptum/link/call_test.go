@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/comlink/handset"
+	"github.com/WillBeebe/comlink/endpoint"
 )
 
 func TestAcceptedHandset(t *testing.T) {
@@ -25,15 +25,15 @@ func TestAcceptedHandset(t *testing.T) {
 	m := testMesh(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	events := make(chan handset.Event, 8)
-	connect := func(i, j int) *handset.Phone {
+	events := make(chan endpoint.Event, 8)
+	connect := func(i, j int) *endpoint.Phone {
 		t.Helper()
-		cfg := handset.Config{
+		cfg := endpoint.Config{
 			Identity: m.phones[i], Credential: m.pins[i],
 			Roots: map[string]string{"scriptum": base64.StdEncoding.EncodeToString(m.pins[i].Mother)},
-			Local: &handset.LocalConfig{Dir: dir, Peers: []string{m.pins[j].Number}, Only: true},
+			Local: &endpoint.LocalConfig{Dir: dir, Peers: []string{m.pins[j].Number}, Only: true},
 		}
-		p, err := handset.Connect(ctx, cfg, "", "", "", func(ev handset.Event) { events <- ev })
+		p, err := endpoint.Connect(ctx, cfg, "", "", "", func(ev endpoint.Event) { events <- ev })
 		if errors.Is(err, syscall.EPERM) {
 			t.Skipf("private Unix socket unavailable: %v", err)
 		}

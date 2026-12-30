@@ -9,22 +9,22 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/WillBeebe/comlink/handset"
+	"github.com/WillBeebe/comlink/endpoint"
 	"github.com/WillBeebe/nectere/v2/fari"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 // Config belongs to one operator-controlled route, never an API caller.
 type Config struct {
-	Phone      handset.Config       `json:"phone"`
-	Local      *handset.LocalConfig `json:"local,omitempty"`
-	Endpoint   string               `json:"endpoint,omitempty"`
-	Token      string               `json:"token,omitempty"`
-	CA         string               `json:"ca,omitempty"`
-	PeerNumber string               `json:"peer_number"`
-	PeerPhone  nex.Public           `json:"peer_phone"`
-	PeerAuthor nex.Public           `json:"peer_author"`
-	Author     nex.Identity         `json:"author"`
+	Phone      endpoint.Config       `json:"phone"`
+	Local      *endpoint.LocalConfig `json:"local,omitempty"`
+	Endpoint   string                `json:"endpoint,omitempty"`
+	Token      string                `json:"token,omitempty"`
+	CA         string                `json:"ca,omitempty"`
+	PeerNumber string                `json:"peer_number"`
+	PeerPhone  nex.Public            `json:"peer_phone"`
+	PeerAuthor nex.Public            `json:"peer_author"`
+	Author     nex.Identity          `json:"author"`
 }
 
 const (
@@ -38,12 +38,12 @@ var vocabulary = nex.Hash("nectere/ada-fari/v1:teach-json,echo,part-utf8-fd00-or
 // use independent credentials, sockets and Comlink numbers.
 type station struct {
 	cfg      Config
-	phone    *handset.Phone
+	phone    *endpoint.Phone
 	author   nex.Public
 	inbound  bool
 	active   atomic.Pointer[call]
-	events   chan handset.Event
-	rings    chan handset.Event
+	events   chan endpoint.Event
+	rings    chan endpoint.Event
 	shutdown context.CancelFunc
 }
 
@@ -76,16 +76,16 @@ func connect(ctx context.Context, cfg Config, inbound bool, shutdown context.Can
 		}
 		ids[k.ID()] = true
 	}
-	s := &station{cfg: cfg, author: pub, inbound: inbound, events: make(chan handset.Event, 8), rings: make(chan handset.Event, 4), shutdown: shutdown}
+	s := &station{cfg: cfg, author: pub, inbound: inbound, events: make(chan endpoint.Event, 8), rings: make(chan endpoint.Event, 4), shutdown: shutdown}
 	cfg.Phone.Local = cfg.Local
-	s.phone, err = handset.Connect(ctx, cfg.Phone, cfg.Endpoint, cfg.Token, cfg.CA, s.notify)
+	s.phone, err = endpoint.Connect(ctx, cfg.Phone, cfg.Endpoint, cfg.Token, cfg.CA, s.notify)
 	if err != nil {
 		return nil, err
 	}
 	return s, nil
 }
 
-func (s *station) notify(ev handset.Event) {
+func (s *station) notify(ev endpoint.Event) {
 	switch ev.Type {
 	case "disconnected":
 		s.shutdown()
