@@ -2,7 +2,6 @@ package server
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/WillBeebe/nectere/v2/internal/sidecarapi"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 	"github.com/WillBeebe/nectere/v2/internal/voicegraph"
@@ -167,7 +167,7 @@ func TestFari5TimingRequiresOperatorGrantAndTurnLoop(t *testing.T) {
 	}
 	req, err := h.buildReq(http.MethodPost, h.path, start)
 	srvMust(t, err)
-	req = req.WithContext(context.WithValue(req.Context(), execAuthCtxKey{}, verifiedExecContext{}))
+	req = sidecarapi.WithExecContext(req, verifiedExecContext{})
 	rec := httptest.NewRecorder()
 	h.Srv.handleVoiceTiming(rec, req)
 	if rec.Code != http.StatusForbidden || h.Swarms.TurnLoopService() != nil {

@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/v2/internal/activeconv"
-	"github.com/WillBeebe/nectere/v2/internal/server"
+	"github.com/WillBeebe/nectere/v2/internal/sidecarapi"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
@@ -127,15 +127,14 @@ func (f *fixture) loopback() (func(), error) {
 		listener.Close()
 		return nil, err
 	}
-	s := server.New(server.Config{DataDir: f.mcp.DataDir, Token: f.mcp.Token, HMACKey: f.mcp.HMACKey,
-		MCP: f.mcp, Swarms: f.manager})
-	mux := http.NewServeMux()
-	mux.Handle("POST /api/mcp/call", s.Handler())
-	mux.Handle("GET /api/swarms/"+f.initial.SwarmID, s.Handler())
-	httpd := &http.Server{Handler: mux, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second}
+	handler := sidecarapi.NewLoopbackHandler(sidecarapi.Config{
+		Token:  f.mcp.Token,
+		MCP:    f.mcp,
+		Swarms: f.manager,
+	}, f.initial.SwarmID)
+	httpd := &http.Server{Handler: handler, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second}
 	go httpd.Serve(listener)
 	return func() {
 		httpd.Close()
-		s.Close()
 	}, nil
 }

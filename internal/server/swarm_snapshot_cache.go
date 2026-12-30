@@ -20,6 +20,7 @@ import (
 
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus"
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/sidecarapi"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -1636,19 +1637,7 @@ func cacheUIBaselineFromResponse(cache *swarmSnapshotCache, response map[string]
 }
 
 func computeSwarmReadinessAndOrphans(m *swarm.Manager, snap *swarm.SwarmSnapshot) ([]string, swarm.EffectiveTaskStats, []swarm.OrphanTaskHint) {
-	var ready []string
-	switch {
-	case snap.Paused:
-		ready = []string{}
-	case hasNonTerminalOrUnheldTask(snap):
-		ready, _ = m.ReadyTasks(snap.SwarmID)
-	}
-	stats := swarm.ComputeEffectiveTaskStats(snap)
-	orphans := []swarm.OrphanTaskHint{}
-	if mayHaveOrphanTaskHints(snap) {
-		orphans = nonNilSlice(swarm.DetectOrphanTaskHints(snap))
-	}
-	return ready, stats, orphans
+	return sidecarapi.ComputeSwarmReadinessAndOrphans(m, snap)
 }
 
 func buildSwarmUIDeltaEnvelope(m *swarm.Manager, snap *swarm.SwarmSnapshot, prev *swarmDeltaBaselineEntry, r *http.Request, operator bool, bbCount int) (*uiSwarmDelta, *uiSwarmSnapshot, swarmDeltaBaselineMeta, bool) {
@@ -1719,49 +1708,19 @@ func buildSwarmUIDeltaEnvelopeWithAnnotate(m *swarm.Manager, snap *swarm.SwarmSn
 }
 
 func hasNonTerminalOrUnheldTask(snap *swarm.SwarmSnapshot) bool {
-	if snap == nil || len(snap.Tasks) == 0 {
-		return false
-	}
-	for _, t := range snap.Tasks {
-		if t != nil && t.Status != swarm.TaskStatusWaitingHold && !swarm.IsTaskTerminalStatus(t.Status) {
-			return true
-		}
-	}
-	return false
+	return sidecarapi.HasNonTerminalOrUnheldTask(snap)
 }
 
 func mayHaveOrphanTaskHints(snap *swarm.SwarmSnapshot) bool {
-	if snap == nil || len(snap.Tasks) == 0 {
-		return false
-	}
-	var hasAccepted, hasCandidate bool
-	for _, t := range snap.Tasks {
-		if t == nil || len(t.OwnedPaths) == 0 {
-			continue
-		}
-		switch strings.ToLower(strings.TrimSpace(t.Status)) {
-		case swarm.TaskStatusAccepted:
-			hasAccepted = true
-		case swarm.TaskStatusUnclaimed, swarm.TaskStatusWaitingDeps, swarm.TaskStatusWaitingGate, swarm.TaskStatusWaitingPaths, swarm.TaskStatusWaitingHold:
-			hasCandidate = true
-		}
-		if hasAccepted && hasCandidate {
-			return true
-		}
-	}
-	return false
+	return sidecarapi.MayHaveOrphanTaskHints(snap)
 }
 
 func buildSwarmDetailResponse(m *swarm.Manager, snap *swarm.SwarmSnapshot, r *http.Request, view string, bbCount int) map[string]any {
-	ready, stats, orphans := computeSwarmReadinessAndOrphans(m, snap)
-	response := swarmOutcomeResponseWithStats(m, snap, stats, r)
+	response := sidecarapi.BuildSwarmDetailResponse(m, snap, r, bbCount)
 	if view == swarmViewUI {
 		response["swarm"] = projectSwarmForUI(snap)
 		response["view"] = swarmViewUI
 	}
-	response["ready_tasks"] = ready
-	response["orphan_hints"] = orphans
-	response["blackboard_count"] = bbCount
 	return response
 }
 

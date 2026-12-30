@@ -2,11 +2,8 @@ package server
 
 import (
 	"bytes"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"net/url"
@@ -15,8 +12,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/WillBeebe/nectere/v2/internal/activeconv"
 	"github.com/WillBeebe/nectere/v2/internal/mcp"
+	"github.com/WillBeebe/nectere/v2/internal/sidecarapi"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
@@ -171,10 +168,7 @@ type swarmListSummary struct {
 }
 
 func (s *Server) swarmBlackboardCount(m *swarm.Manager, swarmID string) int {
-	if m == nil || strings.TrimSpace(swarmID) == "" {
-		return 0
-	}
-	return m.CountBlackboard(swarmID, true)
+	return sidecarapi.SwarmBlackboardCount(m, swarmID)
 }
 
 func extractBlackboardEntry(sc any) (*swarm.BlackboardEntry, bool) {
@@ -224,23 +218,7 @@ func swarmOutcomeResponse(m *swarm.Manager, snap *swarm.SwarmSnapshot, r *http.R
 }
 
 func swarmOutcomeResponseWithStats(m *swarm.Manager, snap *swarm.SwarmSnapshot, stats swarm.EffectiveTaskStats, r *http.Request) map[string]any {
-	operator := ""
-	if _, scoped := execContextFromRequest(r); !scoped && r != nil && snap != nil {
-		if conv := r.PathValue("convId"); conv == "" || conv == snap.CoordinatorConvID {
-			operator = snap.CoordinatorConvID
-		}
-	}
-	response := map[string]any{
-		"swarm":           snap,
-		"effective_stats": stats,
-		"outcome":         m.OutcomeForCaller(snap, stats, operator),
-	}
-	if operator != "" {
-		if routing := swarm.RoutingSummary(m, snap); routing != nil {
-			response["routing"] = routing
-		}
-	}
-	return response
+	return sidecarapi.SwarmOutcomeResponseWithStats(m, snap, stats, r)
 }
 
 func (s *Server) finishTaskSurgeryResponse(m *swarm.Manager, swarmID string, task *swarm.TaskRecord, action string, r *http.Request) map[string]any {
@@ -420,25 +398,12 @@ func (s *Server) serveSwarmUIDelta(w http.ResponseWriter, r *http.Request, m *sw
 }
 
 func (s *Server) handleGetSwarm(w http.ResponseWriter, r *http.Request) {
-	m, ok := s.requireSwarms(w)
-	if !ok {
-		return
-	}
-	id := r.PathValue("id")
-	snap, found := m.GetSwarmReadOnly(id)
-	if !found || snap == nil {
-		if s.tryServeRemoteSwarm(w, r, id) {
-			return
-		}
-		writeErr(w, http.StatusNotFound, "swarm not found")
-		return
-	}
+	s.sidecarAPIConfig().HandleGetSwarm(w, r)
+}
+
+func (s *Server) serveSwarmDetail(w http.ResponseWriter, r *http.Request, m *swarm.Manager, snap *swarm.SwarmSnapshot, operator bool, bbCount int) {
 	q := r.URL.Query()
 	view := parseSwarmView(q.Get("view"))
-	_, scoped := execContextFromRequest(r)
-	operator := !scoped
-	bbCount := s.swarmBlackboardCount(m, snap.SwarmID)
-
 	cache := s.snapshotCache
 	var invEpoch uint64
 	if cache != nil {
@@ -1256,168 +1221,6 @@ func (s *Server) onMCPToolSuccess(name string, boundArgs map[string]any, res mcp
 	}
 }
 
-func parseRawMCPArgsObject(raw json.RawMessage) (map[string]json.RawMessage, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return nil, nil
-	}
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	tok, err := dec.Token()
-	if err != nil {
-		return nil, err
-	}
-	delim, ok := tok.(json.Delim)
-	if !ok || delim != '{' {
-		return nil, errors.New("mcp arguments must be a JSON object")
-	}
-	out := make(map[string]json.RawMessage)
-	for dec.More() {
-		keyTok, err := dec.Token()
-		if err != nil {
-			return nil, err
-		}
-		key, ok := keyTok.(string)
-		if !ok {
-			return nil, errors.New("mcp argument key must be a string")
-		}
-		if _, dup := out[key]; dup {
-			return nil, fmt.Errorf("duplicate mcp argument key %q", key)
-		}
-		var val json.RawMessage
-		if err := dec.Decode(&val); err != nil {
-			return nil, err
-		}
-		out[key] = val
-	}
-	endTok, err := dec.Token()
-	if err != nil {
-		return nil, err
-	}
-	if endTok != json.Delim('}') {
-		return nil, errors.New("expected closing brace for mcp arguments")
-	}
-	if _, err := dec.Token(); err != io.EOF {
-		return nil, errors.New("unexpected trailing data in mcp arguments")
-	}
-	return out, nil
-}
-
-func bindExecTokenToMCPRawArgs(r *http.Request, args map[string]json.RawMessage) (map[string]json.RawMessage, string) {
-	ec, ok := execContextFromRequest(r)
-	if !ok {
-		return args, ""
-	}
-	if args == nil {
-		args = make(map[string]json.RawMessage, 1)
-	}
-	for k := range args {
-		if k != activeconv.CallerExecTokenField && strings.EqualFold(k, activeconv.CallerExecTokenField) {
-			return nil, "exec token mismatch between HTTP header and MCP arguments"
-		}
-	}
-	if rawTok, exists := args[activeconv.CallerExecTokenField]; exists {
-		var bodyTok string
-		trimmed := bytes.TrimSpace(rawTok)
-		if len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null")) {
-			if err := json.Unmarshal(trimmed, &bodyTok); err != nil {
-				return nil, "exec token mismatch between HTTP header and MCP arguments"
-			}
-		}
-		bodyTok = strings.TrimSpace(bodyTok)
-		if subtle.ConstantTimeCompare([]byte(bodyTok), []byte(ec.Token)) != 1 {
-			return nil, "exec token mismatch between HTTP header and MCP arguments"
-		}
-		return args, ""
-	}
-	encoded, err := json.Marshal(ec.Token)
-	if err != nil {
-		return nil, "exec token encoding failed"
-	}
-	args[activeconv.CallerExecTokenField] = json.RawMessage(encoded)
-	return args, ""
-}
-
-func rawArgsToMetaMap(raw map[string]json.RawMessage) map[string]any {
-	if len(raw) == 0 {
-		return nil
-	}
-	out := make(map[string]any, len(raw))
-	for k, v := range raw {
-		trimmed := bytes.TrimSpace(v)
-		if len(trimmed) == 0 {
-			continue
-		}
-		var val any
-		dec := json.NewDecoder(bytes.NewReader(trimmed))
-		dec.UseNumber()
-		if err := dec.Decode(&val); err == nil {
-			out[k] = val
-		}
-	}
-	return out
-}
-
 func (s *Server) handleMCPCall(w http.ResponseWriter, r *http.Request) {
-	if s.cfg.MCP == nil {
-		writeErr(w, http.StatusServiceUnavailable, "MCP executor unavailable")
-		return
-	}
-	var rawBody json.RawMessage
-	if !s.decodeBody(w, r, &rawBody, "") {
-		return
-	}
-	topFields, err := parseRawMCPArgsObject(rawBody)
-	if err != nil {
-		writeDecodeErr(w, err, "")
-		return
-	}
-	var reqName string
-	if rawName, ok := topFields["name"]; ok && len(bytes.TrimSpace(rawName)) > 0 && !bytes.Equal(bytes.TrimSpace(rawName), []byte("null")) {
-		if err := json.Unmarshal(rawName, &reqName); err != nil {
-			writeDecodeErr(w, err, "")
-			return
-		}
-	}
-	rawArgs, err := parseRawMCPArgsObject(topFields["arguments"])
-	if err != nil {
-		writeDecodeErr(w, err, "")
-		return
-	}
-	if ec, ok := execContextFromRequest(r); ok && ec.Claims.Role == swarm.FariTaskRole && mcp.NormalizeToolName(reqName) != "nex_fari" {
-		writeErr(w, http.StatusForbidden, "remote task permits only nex_fari")
-		return
-	}
-	if reqName == mcp.DashboardLinkTool {
-		writeJSON(w, http.StatusOK, s.dashboardLink(r, rawArgsToMetaMap(rawArgs)))
-		return
-	}
-	boundRawArgs, bindErr := bindExecTokenToMCPRawArgs(r, rawArgs)
-	if bindErr != "" {
-		writeErr(w, http.StatusForbidden, bindErr)
-		return
-	}
-	start := time.Now()
-	execCtx := r.Context()
-	if s.isSidecarHeaderAuth(r) {
-		execCtx = mcp.WithSidecarTokenAuth(execCtx)
-		execCtx = mcp.WithBridgeSession(execCtx, r.Header.Get(mcp.HeaderBridgeSession))
-	}
-	res := s.cfg.MCP.ExecuteRaw(execCtx, reqName, boundRawArgs)
-	dur := time.Since(start)
-	if res.IsError {
-		errMsg, kind := firstMCPText(res), "mcp_error"
-		if isHMACRejectionText(errMsg) {
-			kind = "hmac_rejected"
-		} else if isDiskErrorText(errMsg) {
-			kind = "disk_error"
-		}
-		log.Printf("[nectere/error] %s tool=%s duration_ms=%d error=%q", kind, reqName, dur.Milliseconds(), errMsg)
-	}
-	if dur > slowRPCLatencyThreshold {
-		log.Printf("[nectere/rpc] slow_mcp tool=%s is_error=%v duration_ms=%d", reqName, res.IsError, dur.Milliseconds())
-	}
-	if !res.IsError {
-		s.onMCPToolSuccess(reqName, rawArgsToMetaMap(boundRawArgs), res)
-	}
-	writeJSON(w, http.StatusOK, res)
+	s.sidecarAPIConfig().HandleMCPCall(w, r)
 }

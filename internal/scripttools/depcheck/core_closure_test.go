@@ -31,7 +31,7 @@ func coreBudgets(goos string) map[string][]string {
 		"nectere-liveness-detector": nil, "nectere-mesh-broker": nil, "nectere-proof-verifier": nil,
 		"nectere-obligations": nil, "nectere-voice": nil,
 		"dag-ctl": client, "nectere-compute": client, "nectere-fari-gateway": client, "nectere-mcp": client,
-		"nectere-exec": slices.Concat([]string{sys}, sqlite), "dag-runner": host, "nectere-ext": host,
+		"nectere-exec": slices.Concat([]string{sys}, sqlite), "dag-runner": host, "nectere-ext": client,
 	}
 }
 

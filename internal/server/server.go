@@ -1,13 +1,10 @@
 package server
 
 import (
-	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log"
 	"net/http"
@@ -34,6 +31,7 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/reviewhttp"
 	"github.com/WillBeebe/nectere/v2/internal/schema"
 	"github.com/WillBeebe/nectere/v2/internal/server/surfaces/tasksteps"
+	"github.com/WillBeebe/nectere/v2/internal/sidecarapi"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
 	"github.com/WillBeebe/nectere/v2/internal/voicegraph"
 	"github.com/WillBeebe/nectere/v2/internal/worktree"
@@ -186,10 +184,6 @@ type (
 	}
 	archiveSwarmReq struct {
 		Archived *bool `json:"archived"`
-	}
-	statusRecorder struct {
-		http.ResponseWriter
-		status int
 	}
 	// Server serves the Nectere UI and authenticated JSON API.
 	Server struct {
@@ -458,16 +452,28 @@ func (s *Server) Close() {
 	}
 }
 
+func (s *Server) sidecarAPIConfig() sidecarapi.Config {
+	if s == nil {
+		return sidecarapi.Config{}
+	}
+	return sidecarapi.Config{
+		Token:                     s.cfg.Token,
+		PreviousToken:             s.cfg.PreviousToken,
+		PreviousTokenExpiresAt:    s.cfg.PreviousTokenExpiresAt,
+		Swarms:                    s.cfg.Swarms,
+		MCP:                       s.cfg.MCP,
+		SlowRPCLatencyThresholdFn: func() time.Duration { return slowRPCLatencyThreshold },
+		OnMCPToolSuccess:          s.onMCPToolSuccess,
+		DashboardLink:             s.dashboardLink,
+		ServeSwarmDetail:          s.serveSwarmDetail,
+		TryServeRemoteSwarm:       s.tryServeRemoteSwarm,
+		OuterGate:                 s.supervisorOuterGate,
+	}
+}
+
 // Handler returns the HTTP handler wrapped with defensive baseline response headers.
 func (s *Server) Handler() http.Handler {
-	return reviewhttp.WithSecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if req, handled := s.supervisorOuterGate(w, r); handled {
-			return
-		} else if req != nil {
-			r = req
-		}
-		s.mux.ServeHTTP(w, r)
-	}))
+	return sidecarapi.WrapHandler(s.sidecarAPIConfig(), s.mux)
 }
 
 func (s *Server) swarmTarget(w http.ResponseWriter, r *http.Request, needSnap bool) (*swarm.Manager, *swarm.SwarmSnapshot, bool) {
@@ -678,7 +684,6 @@ func (s *Server) routes() {
 		{"GET /api/swarms", s.handleListSwarms},
 		{"GET /api/swarms/{id}/outcome/patch", s.handleOutcomePatch},
 		{"GET /api/conversations/{convId}/swarm", s.handleSwarmByConversation},
-		{"GET /api/swarms/{id}", s.handleGetSwarm},
 		{"GET /api/swarms/{id}/details", s.handleGetSwarmDetails},
 		{"GET /api/swarms/{id}/accords/{gate}", s.handleGetSwarmAccord},
 		{"GET /api/swarms/{id}/tasks/{task}", s.handleGetSwarmTask},
@@ -839,7 +844,6 @@ func (s *Server) routes() {
 		{"GET /api/context/plan-draft/{id}", s.handleContextPlanDraftByID},
 		{"GET /api/context/packages", s.handleContextPackagesList},
 		{"GET /api/context/packages/{swarm_id}/{tier}", s.handleContextPackageDetail},
-		{"POST /api/mcp/call", s.handleMCPCall},
 		{"POST /api/hooks/session-start", s.handleHookSessionStart},
 		{"POST /api/hooks/pre-invocation", s.handleHookPreInvocation},
 		{"POST /api/hooks/post-tool-use", s.handleHookPostToolUse},
@@ -852,6 +856,7 @@ func (s *Server) routes() {
 	} {
 		s.mux.HandleFunc(rt.pat, s.auth(rt.fn))
 	}
+	sidecarapi.RegisterLoopbackRoutesWithConfig(s.mux, s.sidecarAPIConfig)
 	s.RegisterDriverAndMCPRoutes(s.mux)
 	s.registerWatchRoutes()
 	s.registerPostaRoutes()
@@ -867,10 +872,7 @@ func injectStepsMap(steps []hookInjectedStep) map[string]any {
 }
 
 func nonNilSlice[T any](s []T) []T {
-	if s == nil {
-		return []T{}
-	}
-	return s
+	return sidecarapi.NonNilSlice(s)
 }
 
 func firstNonEmpty(vals ...string) string {
@@ -888,16 +890,11 @@ func parseOptPosInt(raw string) (int, bool) {
 }
 
 func writeErr(w http.ResponseWriter, status int, msg string) {
-	writeJSON(w, status, map[string]any{"error": msg})
+	sidecarapi.WriteErr(w, status, msg)
 }
 
 func writeDecodeErr(w http.ResponseWriter, err error, badMsg string) {
-	var maxErr *http.MaxBytesError
-	if errors.As(err, &maxErr) {
-		writeErr(w, http.StatusRequestEntityTooLarge, "request body too large")
-		return
-	}
-	writeErr(w, http.StatusBadRequest, firstNonEmpty(badMsg, err.Error()))
+	sidecarapi.WriteDecodeErr(w, err, badMsg)
 }
 
 func (s *Server) decodeBody(w http.ResponseWriter, r *http.Request, dst any, badMsg string) bool {
@@ -1020,44 +1017,12 @@ func (s *Server) handleSidecarConvMetadata(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, resp)
 }
 
-func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter }
-func (r *statusRecorder) WriteHeader(code int)        { r.status = code; r.ResponseWriter.WriteHeader(code) }
-
 func (s *Server) isTokenValid(got string) bool {
-	return reviewhttp.ValidateToken(got, s.cfg.Token, s.cfg.PreviousToken, s.cfg.PreviousTokenExpiresAt)
+	return s.sidecarAPIConfig().IsTokenValid(got)
 }
 
 func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		got := r.Header.Get("X-Sidecar-Token")
-		if got == "" {
-			if authz := strings.TrimSpace(r.Header.Get("Authorization")); len(authz) > 7 && strings.EqualFold(authz[:7], "Bearer ") {
-				got = strings.TrimSpace(authz[7:])
-			}
-		}
-		if got == "" {
-			got = r.URL.Query().Get("token")
-		}
-		if !s.isTokenValid(got) {
-			execReq, handled, status, msg := s.authenticateExecRequest(r)
-			if !handled {
-				log.Printf("[nectere/error] auth_rejected method=%s path=%s", r.Method, r.URL.Path)
-				writeErr(w, http.StatusUnauthorized, "unauthorized")
-				return
-			}
-			if status != 0 {
-				log.Printf("[nectere/error] exec_auth_rejected method=%s path=%s status=%d", r.Method, r.URL.Path, status)
-				writeErr(w, status, msg)
-				return
-			}
-			r = execReq
-		}
-		start, rec := time.Now(), &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-		next(rec, r)
-		if dur := time.Since(start); dur > slowRPCLatencyThreshold && r.URL.Path != "/api/events" && !strings.HasSuffix(r.URL.Path, "/wakes") {
-			log.Printf("[nectere/rpc] slow_http method=%s path=%s status=%d duration_ms=%d", r.Method, r.URL.Path, rec.status, dur.Milliseconds())
-		}
-	}
+	return s.sidecarAPIConfig().AuthMiddleware(next)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
@@ -1502,15 +1467,7 @@ func decodeJSON(r *http.Request, dst any) error {
 }
 
 func decodeJSONWithWriter(w http.ResponseWriter, r *http.Request, dst any) error {
-	if r == nil || r.Body == nil {
-		return nil
-	}
-	reader := http.MaxBytesReader(w, r.Body, maxJSONBodyBytes)
-	raw, err := io.ReadAll(reader)
-	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
-		return err
-	}
-	return json.Unmarshal(raw, dst)
+	return sidecarapi.DecodeJSONWithWriter(w, r, dst)
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
@@ -1518,29 +1475,19 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func firstMCPText(res mcp.CallResult) string {
-	for _, b := range res.Content {
-		if t := strings.TrimSpace(b.Text); t != "" {
-			if len(t) > 240 {
-				return t[:240] + "..."
-			}
-			return t
-		}
-	}
-	return ""
+	return sidecarapi.FirstMCPText(res)
 }
 
 func containsAnyFold(msg string, substrs ...string) bool {
-	lo := strings.ToLower(msg)
-	return slices.ContainsFunc(substrs, func(s string) bool { return strings.Contains(lo, s) })
+	return sidecarapi.ContainsAnyFold(msg, substrs...)
 }
 
 func isHMACRejectionText(msg string) bool {
-	return containsAnyFold(msg, "caller identity verification failed", "invalid caller identity signature",
-		"unverified caller identity", "exec token verification failed", "exec token binding failed", "exec token scope mismatch")
+	return sidecarapi.IsHMACRejectionText(msg)
 }
 
 func isDiskErrorText(msg string) bool {
-	return containsAnyFold(msg, "no space left on device", "enospc", "disk quota exceeded", "read-only file system", "input/output error")
+	return sidecarapi.IsDiskErrorText(msg)
 }
 
 func logIfDiskError(op string, err error) {

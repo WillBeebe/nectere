@@ -17,6 +17,7 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/execauth"
 	"github.com/WillBeebe/nectere/v2/internal/mcp"
 	"github.com/WillBeebe/nectere/v2/internal/modeltaper"
+	"github.com/WillBeebe/nectere/v2/internal/sidecarapi"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/evidence"
@@ -740,9 +741,9 @@ func TestDecisionCardsHandlers_HTTPMethodsETagAuthAndLiveTurnLoop(t *testing.T) 
 	// Restricted exec context must be rejected fail-closed with 403.
 	execReq, _ := http.NewRequest(http.MethodGet, listPath, nil)
 	execReq.SetPathValue("id", snap.SwarmID)
-	execReq = execReq.WithContext(context.WithValue(execReq.Context(), execAuthCtxKey{}, verifiedExecContext{
+	execReq = sidecarapi.WithExecContext(execReq, verifiedExecContext{
 		Claims: execauth.Claims{SwarmID: snap.SwarmID, MemberName: "w1"},
-	}))
+	})
 	execRec := httptest.NewRecorder()
 	h.Srv.handleSwarmDecisionCards(execRec, execReq)
 	if execRec.Code != http.StatusForbidden {

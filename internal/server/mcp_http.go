@@ -27,6 +27,7 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/comlinkbridge"
 	"github.com/WillBeebe/nectere/v2/internal/execauth"
 	"github.com/WillBeebe/nectere/v2/internal/mcp"
+	"github.com/WillBeebe/nectere/v2/internal/sidecarapi"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
@@ -292,10 +293,10 @@ func (s *Server) authMCP(next http.HandlerFunc) http.HandlerFunc {
 		}
 
 		applyMCPCORSHeaders(w, origin)
-		start, rec := time.Now(), &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		start, rec := time.Now(), sidecarapi.NewStatusRecorder(w)
 		next(rec, authedReq)
 		if dur := time.Since(start); dur > slowRPCLatencyThreshold && r.Method != http.MethodGet {
-			log.Printf("[nectere/rpc] slow_http method=%s path=%s status=%d duration_ms=%d", r.Method, r.URL.Path, rec.status, dur.Milliseconds())
+			log.Printf("[nectere/rpc] slow_http method=%s path=%s status=%d duration_ms=%d", r.Method, r.URL.Path, rec.Status(), dur.Milliseconds())
 		}
 	}
 }
@@ -341,11 +342,10 @@ func (s *Server) authenticateMCPRequest(r *http.Request) (*http.Request, int, st
 		} else if _, err := s.cfg.Swarms.VerifyExecMemberBinding(claims); err != nil {
 			return r, http.StatusUnauthorized, "unauthorized"
 		}
-		ctx := context.WithValue(r.Context(), execAuthCtxKey{}, verifiedExecContext{
+		return sidecarapi.WithExecContext(r, sidecarapi.ExecContext{
 			Token:  rawExec,
 			Claims: claims,
-		})
-		return r.WithContext(ctx), 0, ""
+		}), 0, ""
 	}
 
 	got := strings.TrimSpace(r.Header.Get("X-Sidecar-Token"))
@@ -395,9 +395,9 @@ func (s *Server) authenticateMCPRequest(r *http.Request) (*http.Request, int, st
 
 const (
 	// HeaderConvID identifies the caller conversation on sidecar-header-authenticated requests.
-	HeaderConvID = "X-Nectere-Conv-ID"
+	HeaderConvID = sidecarapi.HeaderConvID
 	// HeaderConvSig authenticates HeaderConvID via activeconv.SignCaller(..., "mcp_conv_header").
-	HeaderConvSig = "X-Nectere-Conv-Sig"
+	HeaderConvSig = sidecarapi.HeaderConvSig
 	// HeaderConvWorkspace optionally carries the caller's absolute workspace
 	// directory on conv-header requests. Hook-less clients such as nectere-tui
 	// send it so nex_swarm_init and nex_workspace get workspace_uris, which the
@@ -462,23 +462,10 @@ func convWorkspaceHeader(r *http.Request) string {
 // X-Sidecar-Token header (and not a member-scoped exec bearer token, query
 // token, or Authorization Bearer fallback).
 func (s *Server) isSidecarHeaderAuth(r *http.Request) bool {
-	if s == nil || r == nil {
+	if s == nil {
 		return false
 	}
-	if _, isExec := execContextFromRequest(r); isExec {
-		return false
-	}
-	if strings.TrimSpace(r.Header.Get(execauth.HeaderExecToken)) != "" {
-		return false
-	}
-	if strings.TrimSpace(r.Header.Get("Authorization")) != "" {
-		return false
-	}
-	if r.URL != nil && (strings.TrimSpace(r.URL.Query().Get("token")) != "" || r.URL.Query().Has("token")) {
-		return false
-	}
-	got := strings.TrimSpace(r.Header.Get("X-Sidecar-Token"))
-	return got != "" && s.isTokenValid(got)
+	return s.sidecarAPIConfig().IsSidecarHeaderAuth(r)
 }
 
 type mcpConvCtxKey struct{}
