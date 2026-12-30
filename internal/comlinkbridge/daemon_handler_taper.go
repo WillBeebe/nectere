@@ -2,7 +2,9 @@ package comlinkbridge
 
 import (
 	"context"
+	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
@@ -37,6 +39,16 @@ func NewRemoteMidTaskTaperFunc(fed *FederationBridge) swarm.RemoteMidTaskTaperFu
 		return nil
 	}
 	return func(ctx context.Context, req swarm.RemoteMidTaskTaperRequest) (swarm.RemoteMidTaskTaperResult, error) {
+		reqPolicySHA := req.PolicySHA
+		if isBlankSupplied(reqPolicySHA) {
+			return swarm.RemoteMidTaskTaperResult{
+				Reason:           "policy_sha_invalid",
+				IneligibleReason: "policy_sha_invalid",
+				MixedChain:       req.MixedChain,
+				EligibilityStale: true,
+				Applied:          false,
+			}, errors.New("comlinkbridge: mid_task_taper policy_sha must not be blank when supplied")
+		}
 		ack, err := fed.SendMidTaskTaper(ctx, req.Peer, MidTaskTaperRequest{
 			SwarmID:          req.SwarmID,
 			MemberName:       req.MemberName,
@@ -50,22 +62,70 @@ func NewRemoteMidTaskTaperFunc(fed *FederationBridge) swarm.RemoteMidTaskTaperFu
 			ClientMessageID:  req.ClientMessageID,
 			DecisionID:       req.DecisionID,
 			Reason:           req.Reason,
+			PolicySHA:        reqPolicySHA,
+			ModelAttestation: strings.TrimSpace(req.ModelAttestation),
+			IneligibleReason: strings.TrimSpace(req.IneligibleReason),
+			ActualEffort:     strings.TrimSpace(req.ActualEffort),
 			Generation:       req.Generation,
 			Compact:          req.Compact,
+			MixedChain:       req.MixedChain,
+			EligibilityStale: req.EligibilityStale,
 		})
 		var stepCount uint32
 		if ack.StepCount > 0 {
 			stepCount = uint32(ack.StepCount)
 		}
+		applied := ack.Switched && err == nil
+		reason := nonEmptyString(ack.Reason, ack.Error)
+		ineligibleReason := strings.TrimSpace(ack.IneligibleReason)
+		eligibilityStale := ack.EligibilityStale
+		ackPolicySHA := ack.PolicySHA
+		if isBlankSupplied(ackPolicySHA) {
+			if applied || reqPolicySHA != "" {
+				applied = false
+				eligibilityStale = true
+				if ack.Switched {
+					ineligibleReason = "policy_sha_invalid"
+					reason = "policy_sha_invalid"
+				} else {
+					ineligibleReason = nonEmptyString(ineligibleReason, "policy_sha_invalid")
+					reason = nonEmptyString(reason, "policy_sha_invalid")
+				}
+			}
+		} else if reqPolicySHA != "" {
+			switch {
+			case ackPolicySHA == "" && applied:
+				applied = false
+				eligibilityStale = true
+				ineligibleReason = "policy_sha_missing"
+				reason = "policy_sha_missing"
+			case ackPolicySHA != "" && ackPolicySHA != reqPolicySHA:
+				applied = false
+				eligibilityStale = true
+				if ack.Switched {
+					ineligibleReason = "policy_sha_mismatch"
+					reason = "policy_sha_mismatch"
+				} else {
+					ineligibleReason = nonEmptyString(ineligibleReason, "policy_sha_mismatch")
+					reason = nonEmptyString(reason, "policy_sha_mismatch")
+				}
+			}
+		}
 		return swarm.RemoteMidTaskTaperResult{
-			Reason:              nonEmptyString(ack.Reason, ack.Error),
+			Reason:              reason,
 			ActualModelEnum:     ack.AppliedModelEnum,
 			ActualModelLabel:    ack.AppliedModelLabel,
+			ActualEffort:        strings.TrimSpace(ack.ActualEffort),
+			PolicySHA:           ackPolicySHA,
+			ModelAttestation:    strings.TrimSpace(ack.ModelAttestation),
+			IneligibleReason:    ineligibleReason,
 			Usage:               cloneTokenUsage(ack.Usage),
 			InterruptOverheadMs: ack.InterruptOverheadMs,
 			StepCount:           stepCount,
-			Applied:             ack.Switched && err == nil,
+			Applied:             applied,
 			CompactSkipped:      ack.CompactSkipped,
+			MixedChain:          ack.MixedChain,
+			EligibilityStale:    eligibilityStale,
 		}, err
 	}
 }
@@ -81,6 +141,9 @@ func remoteTaskProgressToSwarmSnapshot(peer string, progress RemoteTaskProgress)
 		CurrentModelEnum:      progress.CurrentModel,
 		LastReplyExcerpt:      progress.LastReplyExcerpt,
 		LastError:             progress.LastError,
+		PolicySHA:             progress.PolicySHA,
+		ModelAttestation:      progress.ModelAttestation,
+		IneligibleReason:      progress.IneligibleReason,
 		RecentSteps:           slices.Clone(progress.RecentSteps),
 		Usage:                 cloneTokenUsage(progress.Usage),
 		Generation:            progress.Generation,
@@ -99,6 +162,8 @@ func remoteTaskProgressToSwarmSnapshot(peer string, progress RemoteTaskProgress)
 		ActivePlannerResponse: progress.ActivePlannerResponse,
 		ReportingWork:         progress.ReportingWork,
 		ContractToolCalled:    progress.ContractToolCalled,
+		MixedChain:            progress.MixedChain,
+		EligibilityStale:      progress.EligibilityStale,
 	}
 	if progress.ObservedAtUnixMs > 0 {
 		snap.ObservedAt = time.UnixMilli(progress.ObservedAtUnixMs).UTC()

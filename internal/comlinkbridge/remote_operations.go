@@ -108,8 +108,14 @@ func (f *RemoteOperations) UpsertRemoteChild(rec RemoteChildRecord) {
 		if rec.CodeSyncBaseSHA == "" {
 			rec.CodeSyncBaseSHA = prev.CodeSyncBaseSHA
 		}
+		if rec.ProtectedScope == nil && prev.ProtectedScope != nil {
+			rec.ProtectedScope = cloneProtectedScopePtr(prev.ProtectedScope)
+		}
+		if rec.PolicySHA == "" && prev.PolicySHA != "" {
+			rec.PolicySHA = prev.PolicySHA
+		}
 	}
-	cp := rec
+	cp := cloneRemoteChildRecord(rec)
 	f.remoteChildren[rec.ChildSwarmID] = &cp
 	if f.persistence.hasSQL() {
 		seq := f.persistence.nextRevision()
@@ -154,11 +160,13 @@ func (f *RemoteOperations) recordOutboundChildForDispatch(peerNum, swarmID, pare
 		Status:          "active",
 	}
 	if len(grantRaw) > 0 {
-		if _, grant, pErr := parseChildDispatchPayload(grantRaw); pErr == nil && grant.ChildSwarmID != "" {
+		if payload, grant, pErr := parseChildDispatchPayload(grantRaw); pErr == nil && grant.ChildSwarmID != "" {
 			rec.ParentTaskID = grant.ParentTaskID
 			rec.DelegatePubID = grant.DelegatePubID
 			rec.DelegationGrantHash = swarm.DelegationGrantHash(grant)
 			rec.RemoteMemberQuota = grant.RemoteMemberQuota
+			rec.ProtectedScope = cloneProtectedScopePtr(payload.ProtectedScope)
+			rec.PolicySHA = payload.PolicySHA
 			if rec.ParentSwarmID == "" {
 				rec.ParentSwarmID = grant.ParentSwarmID
 			}
@@ -204,10 +212,16 @@ func (f *RemoteOperations) recordOutboundChildForDispatch(peerNum, swarmID, pare
 		if rec.CodeSyncBaseSHA == "" {
 			rec.CodeSyncBaseSHA = prev.CodeSyncBaseSHA
 		}
+		if rec.ProtectedScope == nil && prev.ProtectedScope != nil {
+			rec.ProtectedScope = cloneProtectedScopePtr(prev.ProtectedScope)
+		}
+		if rec.PolicySHA == "" && prev.PolicySHA != "" {
+			rec.PolicySHA = prev.PolicySHA
+		}
 	} else {
 		created = true
 	}
-	cp := rec
+	cp := cloneRemoteChildRecord(rec)
 	f.remoteChildren[rec.ChildSwarmID] = &cp
 	if f.persistence.hasSQL() {
 		seq := f.persistence.nextRevision()
@@ -231,7 +245,7 @@ func (f *RemoteOperations) GetRemoteChild(childSwarmID string) (RemoteChildRecor
 	if rec == nil {
 		return RemoteChildRecord{}, false
 	}
-	return *rec, true
+	return cloneRemoteChildRecord(*rec), true
 }
 
 // ListRemoteChildren returns a snapshot slice of all persisted RemoteChildRecords.
@@ -244,7 +258,7 @@ func (f *RemoteOperations) ListRemoteChildren() []RemoteChildRecord {
 	out := make([]RemoteChildRecord, 0, len(f.remoteChildren))
 	for _, rec := range f.remoteChildren {
 		if rec != nil {
-			out = append(out, *rec)
+			out = append(out, cloneRemoteChildRecord(*rec))
 		}
 	}
 	return out

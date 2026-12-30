@@ -7,9 +7,28 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/v2/internal/codexmodel"
 	"github.com/WillBeebe/nectere/v2/internal/decisions"
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 )
+
+func inboundModelAttestationString(enum, label string) string {
+	att := buildInboundAttestation(remoteOpMessage{}, lsclient.ResolvedModel{Enum: enum, Label: label})
+	if att == nil {
+		return ""
+	}
+	return att.ProviderFamily + "/" + att.ModelID
+}
+
+func inboundActualEffort(enum, label, alias string) string {
+	for _, candidate := range []string{enum, label, alias} {
+		if _, effort := codexmodel.SplitEffort(candidate); effort != "" {
+			return effort
+		}
+	}
+	return ""
+}
 
 func compactSessionRecentSteps(steps []lsclient.SessionStepSummary) []lsclient.SessionStepSummary {
 	if len(steps) == 0 {
@@ -43,6 +62,29 @@ func (h *InboundDaemonHandler) buildRemoteTaskProgress(
 	now time.Time,
 ) RemoteTaskProgress {
 	curEnum, curLabel := handle.currentModel()
+	var (
+		ineligibleReason string
+		mixedChain       bool
+		eligibilityStale bool
+	)
+	if handle != nil {
+		handle.switchMu.Lock()
+		if handle.eligibilityDenied {
+			ineligibleReason = nonEmptyString(handle.eligibilityDenyCode, handle.eligibilityDenyMsg)
+			if handle.eligibilityDenyCode == modelguide.OutcomeHoldUnattested ||
+				handle.eligibilityDenyCode == modelguide.OutcomeHoldMissingParent ||
+				handle.eligibilityDenyCode == modelguide.OutcomeHoldUnresolvedFacts {
+				eligibilityStale = true
+			}
+		}
+		if handle.eligibilityFacts != nil {
+			mixedChain = handle.eligibilityFacts.Provenance.MixedChain
+			if handle.eligibilityFacts.Policy.PolicyStale || handle.eligibilityFacts.Provenance.EvidenceChanged {
+				eligibilityStale = true
+			}
+		}
+		handle.switchMu.Unlock()
+	}
 	prog := RemoteTaskProgress{
 		SwarmID:           handle.key.swarmID,
 		MemberName:        handle.key.memberName,
@@ -50,8 +92,13 @@ func (h *InboundDaemonHandler) buildRemoteTaskProgress(
 		CascadeID:         cascadeID,
 		CurrentModel:      nonEmptyString(curEnum, curLabel),
 		CurrentModelLabel: curLabel,
+		PolicySHA:         strings.TrimSpace(modelguide.EligibilityPolicySHA()),
+		ModelAttestation:  inboundModelAttestationString(curEnum, curLabel),
+		IneligibleReason:  ineligibleReason,
 		Generation:        handle.key.generation,
 		ObservedAtUnixMs:  now.UnixMilli(),
+		MixedChain:        mixedChain,
+		EligibilityStale:  eligibilityStale,
 	}
 
 	pCtx, pCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
@@ -258,10 +305,10 @@ func (h *InboundDaemonHandler) HandleMidTaskTaper(ctx context.Context, meta Inbo
 	if meta.ProtoVersion == ComlinkProtoV1 {
 		return ErrRemoteParentUnsupported
 	}
-	if h.opts.OnInboundMidTaskTaper != nil {
-		return h.opts.OnInboundMidTaskTaper(ctx, meta, op)
-	}
 	if op.MidTaskTaper == nil {
+		if h.opts.OnInboundMidTaskTaper != nil {
+			return h.opts.OnInboundMidTaskTaper(ctx, meta, op)
+		}
 		return errors.New("comlinkbridge: missing mid_task_taper payload")
 	}
 
@@ -276,6 +323,11 @@ func (h *InboundDaemonHandler) HandleMidTaskTaper(ctx context.Context, meta Inbo
 	}
 	targetEnum := strings.TrimSpace(req.TargetModelEnum)
 	targetLabel := strings.TrimSpace(req.TargetModelLabel)
+	localPolicySHA := strings.TrimSpace(modelguide.EligibilityPolicySHA())
+	reqPolicySHA := req.PolicySHA
+	reqIneligibleReason := strings.TrimSpace(req.IneligibleReason)
+	policyUnavailable := localPolicySHA == "" || modelguide.Err() != nil || modelguide.Active() == nil
+	var prevEnum, prevLabel string
 
 	sendAck := func(ack MidTaskTaperAck) {
 		if h.fed == nil || reqID == "" || h.isClosing() {
@@ -286,6 +338,23 @@ func (h *InboundDaemonHandler) HandleMidTaskTaper(ctx context.Context, meta Inbo
 		ack.MemberName = memberName
 		ack.TaskName = taskName
 		ack.Generation = gen
+		if ack.PolicySHA == "" {
+			ack.PolicySHA = localPolicySHA
+		}
+		if ack.ModelAttestation == "" {
+			if ack.Switched {
+				ack.ModelAttestation = inboundModelAttestationString(ack.AppliedModelEnum, ack.AppliedModelLabel)
+			} else {
+				ack.ModelAttestation = inboundModelAttestationString(nonEmptyString(ack.PreviousModelEnum, prevEnum), prevLabel)
+			}
+		}
+		if ack.ActualEffort == "" {
+			if ack.Switched {
+				ack.ActualEffort = inboundActualEffort(ack.AppliedModelEnum, ack.AppliedModelLabel, req.TargetModelAlias)
+			} else {
+				ack.ActualEffort = inboundActualEffort(nonEmptyString(ack.PreviousModelEnum, prevEnum), prevLabel, "")
+			}
+		}
 		base := h.execCtx
 		if base == nil {
 			base = context.Background()
@@ -293,6 +362,43 @@ func (h *InboundDaemonHandler) HandleMidTaskTaper(ctx context.Context, meta Inbo
 		ackCtx, ackCancel := context.WithTimeout(base, 5*time.Second)
 		_ = h.fed.SendMidTaskTaperAck(ackCtx, meta.PeerNumber, ack)
 		ackCancel()
+	}
+
+	if isBlankSupplied(reqPolicySHA) {
+		errMsg := fmt.Sprintf("%s: mid_task_taper policy_sha must not be blank when supplied", modelguide.OutcomeHoldUnresolvedFacts)
+		sendAck(MidTaskTaperAck{
+			Switched:         false,
+			Skipped:          true,
+			Reason:           "policy_sha_invalid",
+			Error:            errMsg,
+			PolicySHA:        localPolicySHA,
+			IneligibleReason: "policy_sha_invalid",
+			MixedChain:       req.MixedChain,
+			EligibilityStale: true,
+		})
+		return errors.New("comlinkbridge: " + errMsg)
+	}
+	if h.opts.OnInboundMidTaskTaper != nil {
+		if reqPolicySHA != "" && (policyUnavailable || reqPolicySHA != localPolicySHA) {
+			reason := "policy_sha_mismatch"
+			errMsg := fmt.Sprintf("%s: policy_sha mismatch (request=%s local=%s)", modelguide.OutcomeHoldUnattested, reqPolicySHA, localPolicySHA)
+			if policyUnavailable {
+				reason = "policy_unavailable"
+				errMsg = fmt.Sprintf("%s: eligibility policy unavailable", modelguide.OutcomeHoldUnresolvedFacts)
+			}
+			sendAck(MidTaskTaperAck{
+				Switched:         false,
+				Skipped:          true,
+				Reason:           reason,
+				Error:            errMsg,
+				PolicySHA:        localPolicySHA,
+				IneligibleReason: reason,
+				MixedChain:       req.MixedChain,
+				EligibilityStale: true,
+			})
+			return errors.New("comlinkbridge: " + errMsg)
+		}
+		return h.opts.OnInboundMidTaskTaper(ctx, meta, op)
 	}
 
 	if swarmID == "" || memberName == "" || taskName == "" || gen == 0 || targetEnum == "" {
@@ -349,9 +455,65 @@ func (h *InboundDaemonHandler) HandleMidTaskTaper(ctx context.Context, meta Inbo
 		return nil
 	}
 	defer run.taperBusy.Store(false)
+	prevEnum, prevLabel = run.currentModel()
+	if prevEnum == "" {
+		prevEnum = strings.TrimSpace(req.FromModel)
+	}
+	var runMixedChain bool
+	run.switchMu.Lock()
+	if run.eligibilityFacts != nil {
+		runMixedChain = run.eligibilityFacts.Provenance.MixedChain
+	}
+	run.switchMu.Unlock()
+
+	if reqPolicySHA != "" && (policyUnavailable || reqPolicySHA != localPolicySHA) {
+		reason := "policy_sha_mismatch"
+		errMsg := fmt.Sprintf("%s: policy_sha mismatch (request=%s local=%s)", modelguide.OutcomeHoldUnattested, reqPolicySHA, localPolicySHA)
+		if policyUnavailable {
+			reason = "policy_unavailable"
+			errMsg = fmt.Sprintf("%s: eligibility policy unavailable", modelguide.OutcomeHoldUnresolvedFacts)
+		}
+		sendAck(MidTaskTaperAck{
+			Switched:          false,
+			Skipped:           true,
+			CascadeID:         cascadeID,
+			PreviousModelEnum: prevEnum,
+			Reason:            reason,
+			Error:             errMsg,
+			PolicySHA:         localPolicySHA,
+			ModelAttestation:  inboundModelAttestationString(prevEnum, prevLabel),
+			ActualEffort:      inboundActualEffort(prevEnum, prevLabel, ""),
+			IneligibleReason:  nonEmptyString(reason, reqIneligibleReason),
+			MixedChain:        req.MixedChain || runMixedChain,
+			EligibilityStale:  true,
+		})
+		return nil
+	}
+
 	elRes := revalidateTaperEligibility(meta, op, run, targetEnum, targetLabel, false)
-	if !elRes.allowed() {
-		sendAck(MidTaskTaperAck{Skipped: true, Reason: elRes.taperReason(), Error: elRes.failureReason()})
+	if !elRes.allowed() || reqIneligibleReason != "" {
+		reason := elRes.taperReason()
+		errMsg := elRes.failureReason()
+		ineligibleReason := nonEmptyString(reqIneligibleReason, reason)
+		stale := isEligibilityDecisionStale(elRes) || req.EligibilityStale || reqIneligibleReason != ""
+		if elRes.allowed() && reqIneligibleReason != "" {
+			reason = reqIneligibleReason
+			errMsg = "taper blocked: " + reqIneligibleReason
+		}
+		sendAck(MidTaskTaperAck{
+			Switched:          false,
+			Skipped:           true,
+			CascadeID:         cascadeID,
+			PreviousModelEnum: prevEnum,
+			Reason:            reason,
+			Error:             errMsg,
+			PolicySHA:         nonEmptyString(elRes.decision.PolicySHA, localPolicySHA),
+			ModelAttestation:  inboundModelAttestationString(prevEnum, prevLabel),
+			ActualEffort:      inboundActualEffort(prevEnum, prevLabel, ""),
+			IneligibleReason:  ineligibleReason,
+			MixedChain:        elRes.facts.Provenance.MixedChain || req.MixedChain || runMixedChain,
+			EligibilityStale:  stale,
+		})
 		return nil
 	}
 	advice := elRes.advice
@@ -364,11 +526,6 @@ func (h *InboundDaemonHandler) HandleMidTaskTaper(ctx context.Context, meta Inbo
 	if run.ctx != nil {
 		stopRunLink := context.AfterFunc(run.ctx, taperCancel)
 		defer stopRunLink()
-	}
-
-	prevEnum, prevLabel := run.currentModel()
-	if prevEnum == "" {
-		prevEnum = strings.TrimSpace(req.FromModel)
 	}
 
 	// The peer owns the conversation and can use a different host from its
@@ -580,11 +737,19 @@ func (h *InboundDaemonHandler) HandleMidTaskTaper(ctx context.Context, meta Inbo
 	if sendErr != nil {
 		// Best-effort fallback resume on previous model (without Compact/CheckpointModel)
 		// so the paused cascade is not left stranded.
-		var fallbackErr error
+		var (
+			fallbackErr        error
+			fbIneligibleReason string
+			fbMixedChain       bool
+			fbEligibilityStale bool
+		)
 		if prevEnum != "" && (!strings.EqualFold(prevEnum, targetEnum) || req.Compact || strings.TrimSpace(req.CheckpointModel) != "") && h.isRunActiveForTaper(key, run) {
 			fbRes := revalidateTaperEligibility(meta, op, run, prevEnum, prevLabel, !strings.EqualFold(prevEnum, targetEnum))
 			if !fbRes.allowed() {
 				fallbackErr = fmt.Errorf("%w: fallback resume denied (code=%s reason=%s)", ErrModelEligibilityRejected, fbRes.decision.Code, fbRes.failureReason())
+				fbIneligibleReason = fbRes.taperReason()
+				fbMixedChain = fbRes.facts.Provenance.MixedChain
+				fbEligibilityStale = isEligibilityDecisionStale(fbRes)
 				if fbRes.decision.Verdict == "deny" {
 					run.recordEligibilityDenial(fbRes.decision.Code, fbRes.failureReason())
 				}
@@ -627,9 +792,15 @@ func (h *InboundDaemonHandler) HandleMidTaskTaper(ctx context.Context, meta Inbo
 			Error:               sendErr.Error(),
 			CascadeID:           cascadeID,
 			PreviousModelEnum:   prevEnum,
+			ActualEffort:        inboundActualEffort(prevEnum, prevLabel, ""),
+			PolicySHA:           nonEmptyString(elRes.decision.PolicySHA, localPolicySHA),
+			ModelAttestation:    inboundModelAttestationString(prevEnum, prevLabel),
+			IneligibleReason:    fbIneligibleReason,
 			InterruptOverheadMs: time.Since(interruptStart).Milliseconds(),
 			StepCount:           ss.StepCount,
 			Usage:               cloneTokenUsage(ss.Usage),
+			MixedChain:          fbMixedChain || runMixedChain,
+			EligibilityStale:    fbEligibilityStale,
 		})
 		return nil
 	}
@@ -665,9 +836,14 @@ func (h *InboundDaemonHandler) HandleMidTaskTaper(ctx context.Context, meta Inbo
 		PreviousModelEnum:   prevEnum,
 		AppliedModelEnum:    targetEnum,
 		AppliedModelLabel:   appliedLabel,
+		ActualEffort:        inboundActualEffort(targetEnum, appliedLabel, req.TargetModelAlias),
+		PolicySHA:           nonEmptyString(elRes.decision.PolicySHA, localPolicySHA),
+		ModelAttestation:    inboundModelAttestationString(targetEnum, appliedLabel),
 		InterruptOverheadMs: time.Since(interruptStart).Milliseconds(),
 		StepCount:           ss.StepCount,
 		Usage:               usage,
+		MixedChain:          elRes.facts.Provenance.MixedChain,
+		EligibilityStale:    elRes.facts.Policy.PolicyStale,
 	})
 	return nil
 }

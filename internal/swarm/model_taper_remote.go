@@ -81,12 +81,18 @@ type RemoteMidTaskTaperRequest struct {
 	DecisionID       string `json:"decision_id,omitempty"`
 	Reason           string `json:"reason,omitempty"`
 	ClientMessageID  string `json:"client_message_id,omitempty"`
+	PolicySHA        string `json:"policy_sha,omitempty"`
+	ModelAttestation string `json:"model_attestation,omitempty"`
+	IneligibleReason string `json:"ineligible_reason,omitempty"`
+	ActualEffort     string `json:"actual_effort,omitempty"`
 
 	// Pointer-free scalar tail.
-	Generation   uint64  `json:"generation"`
-	Confidence   float64 `json:"confidence,omitempty"`
-	SafeStepGate bool    `json:"safe_step_gate,omitempty"`
-	Compact      bool    `json:"compact,omitempty"`
+	Generation       uint64  `json:"generation"`
+	Confidence       float64 `json:"confidence,omitempty"`
+	SafeStepGate     bool    `json:"safe_step_gate,omitempty"`
+	Compact          bool    `json:"compact,omitempty"`
+	MixedChain       bool    `json:"mixed_chain,omitempty"`
+	EligibilityStale bool    `json:"eligibility_stale,omitempty"`
 }
 
 // RemoteMidTaskTaperResult reports the outcome of a parent-driven remote
@@ -98,6 +104,9 @@ type RemoteMidTaskTaperResult struct {
 	ActualModelEnum  string               `json:"actual_model_enum,omitempty"`
 	ActualModelLabel string               `json:"actual_model_label,omitempty"`
 	ActualEffort     string               `json:"actual_effort,omitempty"`
+	PolicySHA        string               `json:"policy_sha,omitempty"`
+	ModelAttestation string               `json:"model_attestation,omitempty"`
+	IneligibleReason string               `json:"ineligible_reason,omitempty"`
 	Usage            *lsclient.TokenUsage `json:"usage,omitempty"`
 
 	// Pointer-free scalar tail.
@@ -105,6 +114,8 @@ type RemoteMidTaskTaperResult struct {
 	StepCount           uint32 `json:"step_count,omitempty"`
 	Applied             bool   `json:"applied"`
 	CompactSkipped      bool   `json:"compact_skipped,omitempty"`
+	MixedChain          bool   `json:"mixed_chain,omitempty"`
+	EligibilityStale    bool   `json:"eligibility_stale,omitempty"`
 }
 
 // RemoteMidTaskTaperFunc dispatches a parent-driven mid-task taper switch to a

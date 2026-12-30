@@ -16,6 +16,7 @@ import (
 
 	"github.com/WillBeebe/nectere/v2/internal/activeconv"
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
 	"github.com/WillBeebe/nectere/v2/internal/worktree"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -166,20 +167,24 @@ type RemoteControlHandler struct {
 // remoteOpMessage.DelegationGrantRaw. Raw swarm.DelegationGrant JSON is also
 // accepted directly for backward compatibility.
 type RemoteChildDispatchPayload struct {
-	Grant              *swarm.DelegationGrant  `json:"grant,omitempty"`
-	GrantChain         []swarm.DelegationGrant `json:"grant_chain,omitempty"`
-	RootAuthorityPub   *nex.Public             `json:"root_authority_pub,omitempty"`
-	Title              string                  `json:"title,omitempty"`
-	GoalPurpose        string                  `json:"goal_purpose,omitempty"`
-	Constraints        string                  `json:"constraints,omitempty"`
-	PermissionPolicy   string                  `json:"permission_policy,omitempty"`
-	AutoSettle         bool                    `json:"auto_settle,omitempty"`
-	AutoDispatch       *bool                   `json:"auto_dispatch,omitempty"`
-	WorkspaceURIs      []string                `json:"workspace_uris,omitempty"`
-	CoordinatorConvID  string                  `json:"coordinator_conversation_id,omitempty"`
-	AncestorWitnessIDs []string                `json:"ancestor_witness_ids,omitempty"`
-	RepoDir            string                  `json:"repo_dir,omitempty"`
-	PactumAgreement    *pactum.Agreement       `json:"pactum_agreement,omitempty"`
+	Grant              *swarm.DelegationGrant     `json:"grant,omitempty"`
+	GrantChain         []swarm.DelegationGrant    `json:"grant_chain,omitempty"`
+	RootAuthorityPub   *nex.Public                `json:"root_authority_pub,omitempty"`
+	ProtectedScope     *modelguide.ProtectedScope `json:"protected_scope,omitempty"`
+	PolicySHA          string                     `json:"policy_sha256,omitempty"`
+	Title              string                     `json:"title,omitempty"`
+	GoalPurpose        string                     `json:"goal_purpose,omitempty"`
+	Constraints        string                     `json:"constraints,omitempty"`
+	PermissionPolicy   string                     `json:"permission_policy,omitempty"`
+	AutoDispatch       *bool                      `json:"auto_dispatch,omitempty"`
+	WorkspaceURIs      []string                   `json:"workspace_uris,omitempty"`
+	CoordinatorConvID  string                     `json:"coordinator_conversation_id,omitempty"`
+	AncestorWitnessIDs []string                   `json:"ancestor_witness_ids,omitempty"`
+	RepoDir            string                     `json:"repo_dir,omitempty"`
+	PactumAgreement    *pactum.Agreement          `json:"pactum_agreement,omitempty"`
+
+	// Pointer-free scalar tail.
+	AutoSettle bool `json:"auto_settle,omitempty"`
 }
 
 // InboundDaemonHandler wires concrete *swarm.Manager nested child swarms,

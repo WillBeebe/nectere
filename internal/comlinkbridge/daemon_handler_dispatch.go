@@ -13,6 +13,7 @@ import (
 
 	"github.com/WillBeebe/nectere/v2/internal/execauth"
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
 	"github.com/WillBeebe/nexum/v3/nex"
 	"github.com/WillBeebe/nexum/v3/pactum"
@@ -46,7 +47,15 @@ func (h *InboundDaemonHandler) upsertChildRecord(rec RemoteChildRecord) {
 		}
 		rec.UpdatedAt = now
 		h.mu.Lock()
-		cp := rec
+		if prev := h.localChildren[rec.ChildSwarmID]; prev != nil {
+			if rec.ProtectedScope == nil && prev.ProtectedScope != nil {
+				rec.ProtectedScope = cloneProtectedScopePtr(prev.ProtectedScope)
+			}
+			if rec.PolicySHA == "" && prev.PolicySHA != "" {
+				rec.PolicySHA = prev.PolicySHA
+			}
+		}
+		cp := cloneRemoteChildRecord(rec)
 		h.localChildren[rec.ChildSwarmID] = &cp
 		h.mu.Unlock()
 	}
@@ -65,7 +74,7 @@ func (h *InboundDaemonHandler) getChildRecord(childSwarmID string) (RemoteChildR
 	if rec == nil {
 		return RemoteChildRecord{}, false
 	}
-	return *rec, true
+	return cloneRemoteChildRecord(*rec), true
 }
 
 func (h *InboundDaemonHandler) listChildRecords() []RemoteChildRecord {
@@ -77,7 +86,7 @@ func (h *InboundDaemonHandler) listChildRecords() []RemoteChildRecord {
 	out := make([]RemoteChildRecord, 0, len(h.localChildren))
 	for _, rec := range h.localChildren {
 		if rec != nil {
-			out = append(out, *rec)
+			out = append(out, cloneRemoteChildRecord(*rec))
 		}
 	}
 	return out
@@ -102,6 +111,18 @@ func (h *InboundDaemonHandler) DispatchRemoteChildSwarm(
 	}
 	if payload.Grant == nil {
 		return errors.New("comlinkbridge: delegation grant is required")
+	}
+	if payload.ProtectedScope != nil || payload.PolicySHA != "" {
+		var scopeVal modelguide.ProtectedScope
+		if payload.ProtectedScope != nil {
+			scopeVal = *payload.ProtectedScope
+		}
+		normScope, normSHA, vErr := validateChildGrantEligibility(payload.ProtectedScope != nil, scopeVal, payload.PolicySHA != "", payload.PolicySHA)
+		if vErr != nil {
+			return vErr
+		}
+		payload.ProtectedScope = &normScope
+		payload.PolicySHA = normSHA
 	}
 	if err := h.swarms.ValidateRemoteChildReview(parentSwarmID); err != nil {
 		return err
@@ -184,6 +205,8 @@ func (h *InboundDaemonHandler) DispatchRemoteChildSwarm(
 		CodeSyncMode:        csMode,
 		CodeSyncRepoDir:     h.resolveRepoDir(parentSwarmID, parentTaskName, childSwarmID, "", nil),
 		CodeSyncBaseSHA:     csBase,
+		PolicySHA:           payload.PolicySHA,
+		ProtectedScope:      cloneProtectedScopePtr(payload.ProtectedScope),
 	})
 	if parentTaskName != "" {
 		if err := h.swarms.RegisterRemoteDelegatedChild(parentSwarmID, parentTaskName, childSwarmID); err != nil {
@@ -620,7 +643,7 @@ func (h *InboundDaemonHandler) HandleChildSwarmDispatch(
 		return errors.New("comlinkbridge: missing delegation_grant_raw in child_swarm_dispatch")
 	}
 
-	payload, grant, err := parseChildDispatchPayload(grantRaw)
+	payload, grant, protectedScope, policySHA, err := decodeAndValidateChildGrantEnvelope(grantRaw, parentTaskName)
 	if err != nil {
 		return err
 	}
@@ -879,6 +902,8 @@ func (h *InboundDaemonHandler) HandleChildSwarmDispatch(
 		CodeSyncMode:        csMode,
 		CodeSyncRepoDir:     repoDir,
 		CodeSyncBaseSHA:     csBaseSHA,
+		PolicySHA:           policySHA,
+		ProtectedScope:      cloneProtectedScopePtr(protectedScope),
 		CreatedAt:           now,
 	})
 	if attempt != nil {

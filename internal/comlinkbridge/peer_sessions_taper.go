@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	"github.com/WillBeebe/nectere/v2/internal/telemetry"
 )
 
@@ -250,6 +251,23 @@ func (f *PeerSessions) SendMidTaskTaper(ctx context.Context, peerNum string, req
 			Error:      valErr.Error(),
 		}, valErr
 	}
+	if isBlankSupplied(req.PolicySHA) {
+		valErr := errors.New("comlinkbridge: mid_task_taper policy_sha must not be blank when supplied")
+		return MidTaskTaperAck{
+			RequestID:        req.RequestID,
+			SwarmID:          req.SwarmID,
+			MemberName:       req.MemberName,
+			TaskName:         req.TaskName,
+			Generation:       req.Generation,
+			Switched:         false,
+			Skipped:          true,
+			Reason:           "policy_sha_invalid",
+			IneligibleReason: "policy_sha_invalid",
+			MixedChain:       req.MixedChain,
+			EligibilityStale: true,
+			Error:            valErr.Error(),
+		}, valErr
+	}
 	if f == nil {
 		return failOpen("transport_unavailable", "comlink federation bridge unavailable")
 	}
@@ -447,6 +465,33 @@ func (f *PeerSessions) handleMidTaskTaper(ctx context.Context, peerNum, callID s
 	hook := f.hooks.OnMidTaskTaper
 	f.mu.Unlock()
 
+	if op.MidTaskTaper != nil && isBlankSupplied(op.MidTaskTaper.PolicySHA) {
+		if strings.TrimSpace(op.MidTaskTaper.RequestID) != "" {
+			gen := op.MidTaskTaper.Generation
+			if gen == 0 {
+				gen = op.Generation
+			}
+			ack := MidTaskTaperAck{
+				RequestID:        strings.TrimSpace(op.MidTaskTaper.RequestID),
+				SwarmID:          nonEmptyString(strings.TrimSpace(op.MidTaskTaper.SwarmID), strings.TrimSpace(op.SwarmID)),
+				MemberName:       normalizeMember(nonEmptyString(op.MidTaskTaper.MemberName, op.MemberName)),
+				TaskName:         nonEmptyString(strings.TrimSpace(op.MidTaskTaper.TaskName), strings.TrimSpace(op.TaskName)),
+				Generation:       gen,
+				Switched:         false,
+				Skipped:          true,
+				Reason:           "policy_sha_invalid",
+				PolicySHA:        strings.TrimSpace(modelguide.EligibilityPolicySHA()),
+				IneligibleReason: "policy_sha_invalid",
+				MixedChain:       op.MidTaskTaper.MixedChain,
+				EligibilityStale: true,
+				Error:            "comlinkbridge: mid_task_taper policy_sha must not be blank when supplied",
+			}
+			f.dispatchInboundControlAsync(ctx, OpMidTaskTaperAck, 5*time.Second, func(runCtx context.Context) {
+				_ = f.SendMidTaskTaperAck(runCtx, peerNum, ack)
+			})
+		}
+		return
+	}
 	if hook != nil {
 		f.dispatchInboundControlAsync(ctx, op.NectereOp, defaultMidTaskTaperRPCTimeout+3*time.Second, func(runCtx context.Context) {
 			if err := hook(runCtx, meta, op); err != nil {

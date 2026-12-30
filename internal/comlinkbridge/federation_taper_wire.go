@@ -18,6 +18,9 @@ type RemoteTaskProgress struct {
 	CurrentModelLabel string                        `json:"current_model_label,omitempty"`
 	LastReplyExcerpt  string                        `json:"last_reply_excerpt,omitempty"`
 	LastError         string                        `json:"last_error,omitempty"`
+	PolicySHA         string                        `json:"policy_sha,omitempty"`
+	ModelAttestation  string                        `json:"model_attestation,omitempty"`
+	IneligibleReason  string                        `json:"ineligible_reason,omitempty"`
 	RecentSteps       []lsclient.SessionStepSummary `json:"recent_steps,omitempty"`
 	Usage             *lsclient.TokenUsage          `json:"usage,omitempty"`
 
@@ -41,6 +44,8 @@ type RemoteTaskProgress struct {
 	ActivePlannerResponse bool   `json:"active_planner_response,omitempty"`
 	ReportingWork         bool   `json:"reporting_work,omitempty"`
 	ContractToolCalled    bool   `json:"contract_tool_called,omitempty"`
+	MixedChain            bool   `json:"mixed_chain,omitempty"`
+	EligibilityStale      bool   `json:"eligibility_stale,omitempty"`
 }
 
 // MidTaskTaperRequest commands a remote worker daemon to perform a safe-step
@@ -63,6 +68,10 @@ type MidTaskTaperRequest struct {
 	Reason             string `json:"reason,omitempty"`
 	TaperID            string `json:"taper_id,omitempty"`
 	TaperDigest        string `json:"taper_sha256,omitempty"`
+	PolicySHA          string `json:"policy_sha,omitempty"`
+	ModelAttestation   string `json:"model_attestation,omitempty"`
+	IneligibleReason   string `json:"ineligible_reason,omitempty"`
+	ActualEffort       string `json:"actual_effort,omitempty"`
 
 	// Pointer-free scalar tail.
 	Generation        uint64 `json:"generation"`
@@ -70,6 +79,8 @@ type MidTaskTaperRequest struct {
 	WaitIdleTimeoutMs int64  `json:"wait_idle_timeout_ms,omitempty"`
 	SwitchIndex       int    `json:"switch_index,omitempty"`
 	Compact           bool   `json:"compact,omitempty"`
+	MixedChain        bool   `json:"mixed_chain,omitempty"`
+	EligibilityStale  bool   `json:"eligibility_stale,omitempty"`
 }
 
 // MidTaskTaperAck returns the correlated outcome of an OpMidTaskTaper command
@@ -84,6 +95,10 @@ type MidTaskTaperAck struct {
 	PreviousModelEnum string               `json:"previous_model_enum,omitempty"`
 	AppliedModelEnum  string               `json:"applied_model_enum,omitempty"`
 	AppliedModelLabel string               `json:"applied_model_label,omitempty"`
+	ActualEffort      string               `json:"actual_effort,omitempty"`
+	PolicySHA         string               `json:"policy_sha,omitempty"`
+	ModelAttestation  string               `json:"model_attestation,omitempty"`
+	IneligibleReason  string               `json:"ineligible_reason,omitempty"`
 	Reason            string               `json:"reason,omitempty"`
 	Error             string               `json:"error,omitempty"`
 	Usage             *lsclient.TokenUsage `json:"usage,omitempty"`
@@ -95,6 +110,8 @@ type MidTaskTaperAck struct {
 	Switched            bool   `json:"switched"`
 	Skipped             bool   `json:"skipped,omitempty"`
 	CompactSkipped      bool   `json:"compact_skipped,omitempty"`
+	MixedChain          bool   `json:"mixed_chain,omitempty"`
+	EligibilityStale    bool   `json:"eligibility_stale,omitempty"`
 }
 
 func cloneTokenUsage(u *lsclient.TokenUsage) *lsclient.TokenUsage {

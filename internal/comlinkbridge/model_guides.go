@@ -1,8 +1,11 @@
 package comlinkbridge
 
 import (
+	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 
@@ -57,6 +60,378 @@ func cloneProtectedScope(s modelguide.ProtectedScope) modelguide.ProtectedScope 
 		out.Domains = append([]string(nil), s.Domains...)
 	}
 	return out
+}
+
+func cloneProtectedScopePtr(s *modelguide.ProtectedScope) *modelguide.ProtectedScope {
+	if s == nil {
+		return nil
+	}
+	cp := cloneProtectedScope(*s)
+	return &cp
+}
+
+func cloneRemoteChildRecord(rec RemoteChildRecord) RemoteChildRecord {
+	rec.ProtectedScope = cloneProtectedScopePtr(rec.ProtectedScope)
+	return rec
+}
+
+func isValidEligibilityRisk(r string) bool {
+	switch r {
+	case "", modelguide.RiskLow, modelguide.RiskMedium, modelguide.RiskHigh, modelguide.RiskCritical:
+		return true
+	default:
+		return false
+	}
+}
+
+func isProtectedChildScope(s modelguide.ProtectedScope) bool {
+	return s.TouchesML ||
+		s.MLUnknown ||
+		!s.Classified ||
+		slices.Contains(s.Domains, modelguide.DomainML) ||
+		slices.Contains(s.Domains, modelguide.DomainSecurity) ||
+		s.Risk == modelguide.RiskHigh ||
+		s.Risk == modelguide.RiskCritical
+}
+
+func isBlankSupplied(s string) bool {
+	return s != "" && strings.TrimSpace(s) == ""
+}
+
+func validateChildGrantEligibility(hasScope bool, scope modelguide.ProtectedScope, hasSHA bool, policySHA string) (modelguide.ProtectedScope, string, error) {
+	localSHA := strings.TrimSpace(modelguide.EligibilityPolicySHA())
+	policyUnavailable := localSHA == "" || modelguide.Err() != nil || modelguide.Active() == nil
+
+	if hasSHA {
+		if strings.TrimSpace(policySHA) == "" {
+			return modelguide.ProtectedScope{}, "", fmt.Errorf("comlinkbridge: %s: empty policy_sha256 in delegation grant envelope", modelguide.OutcomeHoldUnresolvedFacts)
+		}
+		if policyUnavailable {
+			return modelguide.ProtectedScope{}, "", fmt.Errorf("comlinkbridge: %s: eligibility policy unavailable", modelguide.OutcomeHoldUnresolvedFacts)
+		}
+		if policySHA != localSHA {
+			return modelguide.ProtectedScope{}, "", fmt.Errorf("comlinkbridge: %s: delegation grant policy_sha256 mismatch (got=%s want=%s)", modelguide.OutcomeHoldUnattested, policySHA, localSHA)
+		}
+		if !hasScope {
+			return modelguide.ProtectedScope{}, "", fmt.Errorf("comlinkbridge: %s: delegation grant envelope with policy_sha256 missing protected_scope", modelguide.OutcomeHoldUnresolvedFacts)
+		}
+	}
+	if hasScope {
+		if scope.MLUnknown {
+			return modelguide.ProtectedScope{}, "", fmt.Errorf("comlinkbridge: %s: delegation grant protected_scope is ml_unknown", modelguide.OutcomeHoldUnresolvedFacts)
+		}
+		if !scope.Classified {
+			return modelguide.ProtectedScope{}, "", fmt.Errorf("comlinkbridge: %s: delegation grant protected_scope is unclassified", modelguide.OutcomeHoldUnresolvedFacts)
+		}
+		for _, d := range scope.Domains {
+			if !isValidEligibilityDomain(d) {
+				return modelguide.ProtectedScope{}, "", fmt.Errorf("comlinkbridge: %s: delegation grant protected_scope has invalid domain %q", modelguide.OutcomeHoldUnresolvedFacts, d)
+			}
+		}
+		if !isValidEligibilityRisk(scope.Risk) {
+			return modelguide.ProtectedScope{}, "", fmt.Errorf("comlinkbridge: %s: delegation grant protected_scope has invalid risk %q", modelguide.OutcomeHoldUnresolvedFacts, scope.Risk)
+		}
+		normScope := cloneProtectedScope(scope)
+		if len(normScope.Domains) > 0 {
+			slices.Sort(normScope.Domains)
+			normScope.Domains = slices.Compact(normScope.Domains)
+		}
+		if slices.Contains(normScope.Domains, modelguide.DomainML) {
+			normScope.TouchesML = true
+		}
+		if !hasSHA {
+			if isProtectedChildScope(normScope) {
+				return modelguide.ProtectedScope{}, "", fmt.Errorf("comlinkbridge: %s: protected delegation grant envelope missing policy_sha256", modelguide.OutcomeHoldUnattested)
+			}
+			return modelguide.ProtectedScope{}, "", fmt.Errorf("comlinkbridge: %s: delegation grant envelope with protected_scope missing policy_sha256", modelguide.OutcomeHoldUnresolvedFacts)
+		}
+		return normScope, policySHA, nil
+	}
+	return modelguide.ProtectedScope{}, "", nil
+}
+
+func isJSONNullOrEmpty(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null"))
+}
+
+type jsonObjectField struct {
+	key string
+	raw json.RawMessage
+}
+
+func decodeStrictJSONObject(raw []byte) ([]jsonObjectField, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if delim, ok := tok.(json.Delim); !ok || delim != '{' {
+		return nil, errors.New("expected JSON object")
+	}
+	var fields []jsonObjectField
+	for dec.More() {
+		kt, err := dec.Token()
+		if err != nil {
+			return nil, err
+		}
+		key, ok := kt.(string)
+		if !ok {
+			return nil, errors.New("expected JSON object key")
+		}
+		var val json.RawMessage
+		if err := dec.Decode(&val); err != nil {
+			return nil, err
+		}
+		fields = append(fields, jsonObjectField{key: key, raw: val})
+	}
+	endTok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if endDelim, ok := endTok.(json.Delim); !ok || endDelim != '}' {
+		return nil, errors.New("expected closing brace")
+	}
+	var extra json.RawMessage
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return nil, errors.New("unexpected trailing JSON token")
+		}
+		return nil, err
+	}
+	return fields, nil
+}
+
+func checkUniqueFoldedKey(seen []string, key, contextLabel string) ([]string, error) {
+	for _, prev := range seen {
+		if strings.EqualFold(prev, key) {
+			return nil, fmt.Errorf("comlinkbridge: %s: duplicate or case-conflicting key %q (conflicts with %q) in %s",
+				modelguide.OutcomeHoldUnresolvedFacts, key, prev, contextLabel)
+		}
+	}
+	return append(seen, key), nil
+}
+
+var canonicalProtectedScopeKeys = []struct {
+	name          string
+	allowNullJSON bool
+}{
+	{name: "domains", allowNullJSON: false},
+	{name: "touches_ml", allowNullJSON: false},
+	{name: "classified", allowNullJSON: false},
+	{name: "read_only", allowNullJSON: false},
+	{name: "risk", allowNullJSON: false},
+	{name: "ml_unknown", allowNullJSON: false},
+}
+
+func decodeStrictProtectedScope(raw json.RawMessage) (modelguide.ProtectedScope, error) {
+	if isJSONNullOrEmpty(raw) {
+		return modelguide.ProtectedScope{}, fmt.Errorf("comlinkbridge: %s: delegation grant envelope has null protected_scope", modelguide.OutcomeHoldUnresolvedFacts)
+	}
+	fields, err := decodeStrictJSONObject(raw)
+	if err != nil {
+		return modelguide.ProtectedScope{}, fmt.Errorf("comlinkbridge: invalid protected_scope in delegation grant envelope: %w", err)
+	}
+	seen := make([]string, 0, len(fields))
+	for _, f := range fields {
+		var sErr error
+		seen, sErr = checkUniqueFoldedKey(seen, f.key, "protected_scope")
+		if sErr != nil {
+			return modelguide.ProtectedScope{}, sErr
+		}
+		matched := false
+		for _, spec := range canonicalProtectedScopeKeys {
+			if strings.EqualFold(f.key, spec.name) {
+				if f.key != spec.name {
+					return modelguide.ProtectedScope{}, fmt.Errorf("comlinkbridge: %s: non-canonical key %q in protected_scope (expected %q)",
+						modelguide.OutcomeHoldUnresolvedFacts, f.key, spec.name)
+				}
+				if !spec.allowNullJSON && isJSONNullOrEmpty(f.raw) {
+					return modelguide.ProtectedScope{}, fmt.Errorf("comlinkbridge: %s: null value for %q in protected_scope",
+						modelguide.OutcomeHoldUnresolvedFacts, spec.name)
+				}
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			return modelguide.ProtectedScope{}, fmt.Errorf("comlinkbridge: %s: unknown key %q in protected_scope",
+				modelguide.OutcomeHoldUnresolvedFacts, f.key)
+		}
+	}
+	var scope modelguide.ProtectedScope
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&scope); err != nil {
+		return modelguide.ProtectedScope{}, fmt.Errorf("comlinkbridge: invalid protected_scope in delegation grant envelope: %w", err)
+	}
+	return scope, nil
+}
+
+var canonicalChildEnvelopeKeys = []string{
+	"grant",
+	"protected_scope",
+	"policy_sha256",
+	"title",
+	"goal_purpose",
+	"constraints",
+	"path_envelope",
+}
+
+var rejectedChildEnvelopeAliases = []string{
+	"protectedscope",
+	"policy_sha",
+	"policysha",
+	"policysha256",
+}
+
+func decodeAndValidateChildGrantEnvelope(grantRaw json.RawMessage, parentTaskName string) (RemoteChildDispatchPayload, swarm.DelegationGrant, *modelguide.ProtectedScope, string, error) {
+	fields, err := decodeStrictJSONObject(grantRaw)
+	if err != nil {
+		return RemoteChildDispatchPayload{}, swarm.DelegationGrant{}, nil, "", fmt.Errorf("comlinkbridge: invalid delegation_grant_raw: %w", err)
+	}
+
+	var (
+		seenTop  = make([]string, 0, len(fields))
+		hasGrant bool
+		rawGrant json.RawMessage
+		hasScope bool
+		rawScope json.RawMessage
+		hasSHA   bool
+		rawSHA   json.RawMessage
+	)
+	for _, f := range fields {
+		var sErr error
+		seenTop, sErr = checkUniqueFoldedKey(seenTop, f.key, "delegation grant envelope")
+		if sErr != nil {
+			return RemoteChildDispatchPayload{}, swarm.DelegationGrant{}, nil, "", sErr
+		}
+		for _, alias := range rejectedChildEnvelopeAliases {
+			if strings.EqualFold(f.key, alias) {
+				return RemoteChildDispatchPayload{}, swarm.DelegationGrant{}, nil, "", fmt.Errorf("comlinkbridge: %s: non-canonical eligibility key %q in delegation grant envelope",
+					modelguide.OutcomeHoldUnresolvedFacts, f.key)
+			}
+		}
+		for _, canon := range canonicalChildEnvelopeKeys {
+			if strings.EqualFold(f.key, canon) && f.key != canon {
+				return RemoteChildDispatchPayload{}, swarm.DelegationGrant{}, nil, "", fmt.Errorf("comlinkbridge: %s: non-canonical key %q in delegation grant envelope (expected %q)",
+					modelguide.OutcomeHoldUnresolvedFacts, f.key, canon)
+			}
+		}
+		switch f.key {
+		case "grant":
+			hasGrant = true
+			rawGrant = f.raw
+		case "protected_scope":
+			hasScope = true
+			rawScope = f.raw
+		case "policy_sha256":
+			hasSHA = true
+			rawSHA = f.raw
+		}
+	}
+
+	if hasGrant {
+		if isJSONNullOrEmpty(rawGrant) {
+			return RemoteChildDispatchPayload{}, swarm.DelegationGrant{}, nil, "", fmt.Errorf("comlinkbridge: %s: delegation grant envelope has null grant", modelguide.OutcomeHoldUnresolvedFacts)
+		}
+		grantFields, gErr := decodeStrictJSONObject(rawGrant)
+		if gErr != nil {
+			return RemoteChildDispatchPayload{}, swarm.DelegationGrant{}, nil, "", fmt.Errorf("comlinkbridge: invalid grant in delegation grant envelope: %w", gErr)
+		}
+		seenGrant := make([]string, 0, len(grantFields))
+		for _, gf := range grantFields {
+			var sErr error
+			seenGrant, sErr = checkUniqueFoldedKey(seenGrant, gf.key, "delegation grant")
+			if sErr != nil {
+				return RemoteChildDispatchPayload{}, swarm.DelegationGrant{}, nil, "", sErr
+			}
+			if strings.EqualFold(gf.key, "path_envelope") && gf.key != "path_envelope" {
+				return RemoteChildDispatchPayload{}, swarm.DelegationGrant{}, nil, "", fmt.Errorf("comlinkbridge: %s: non-canonical key %q in delegation grant (expected \"path_envelope\")",
+					modelguide.OutcomeHoldUnresolvedFacts, gf.key)
+			}
+		}
+	}
+
+	var (
+		scope     modelguide.ProtectedScope
+		policySHA string
+	)
+	if hasScope {
+		scope, err = decodeStrictProtectedScope(rawScope)
+		if err != nil {
+			return RemoteChildDispatchPayload{}, swarm.DelegationGrant{}, nil, "", err
+		}
+	}
+	if hasSHA {
+		if isJSONNullOrEmpty(rawSHA) {
+			return RemoteChildDispatchPayload{}, swarm.DelegationGrant{}, nil, "", fmt.Errorf("comlinkbridge: %s: delegation grant envelope has null policy_sha256", modelguide.OutcomeHoldUnresolvedFacts)
+		}
+		if err := json.Unmarshal(rawSHA, &policySHA); err != nil {
+			return RemoteChildDispatchPayload{}, swarm.DelegationGrant{}, nil, "", fmt.Errorf("comlinkbridge: invalid policy_sha256 in delegation grant envelope: %w", err)
+		}
+	}
+
+	var (
+		payload RemoteChildDispatchPayload
+		grant   swarm.DelegationGrant
+	)
+	if hasGrant {
+		if err := json.Unmarshal(grantRaw, &payload); err != nil {
+			return RemoteChildDispatchPayload{}, swarm.DelegationGrant{}, nil, "", fmt.Errorf("comlinkbridge: invalid delegation_grant_raw envelope: %w", err)
+		}
+		if payload.Grant == nil {
+			return RemoteChildDispatchPayload{}, swarm.DelegationGrant{}, nil, "", errors.New("comlinkbridge: invalid delegation_grant_raw envelope: missing grant")
+		}
+		grant = *payload.Grant
+	} else {
+		payload, grant, err = parseChildDispatchPayload(grantRaw)
+		if err != nil {
+			return RemoteChildDispatchPayload{}, swarm.DelegationGrant{}, nil, "", err
+		}
+	}
+	mlHinted := hasMLScopeHint([]string{parentTaskName, payload.Title, payload.GoalPurpose, payload.Constraints}, grant.PathEnvelope, nil)
+	if !hasScope && !hasSHA {
+		if mlHinted {
+			return RemoteChildDispatchPayload{}, swarm.DelegationGrant{}, nil, "", fmt.Errorf("comlinkbridge: %s: protected delegation grant missing protected_scope and policy_sha256", modelguide.OutcomeHoldUnresolvedFacts)
+		}
+		return payload, grant, nil, "", nil
+	}
+
+	normScope, normSHA, err := validateChildGrantEligibility(hasScope, scope, hasSHA, policySHA)
+	if err != nil {
+		return RemoteChildDispatchPayload{}, swarm.DelegationGrant{}, nil, "", err
+	}
+	if mlHinted && (!normScope.TouchesML || !slices.Contains(normScope.Domains, modelguide.DomainML)) {
+		normScope.TouchesML = true
+		if !slices.Contains(normScope.Domains, modelguide.DomainML) {
+			normScope.Domains = append(normScope.Domains, modelguide.DomainML)
+			slices.Sort(normScope.Domains)
+		}
+	}
+	payload.ProtectedScope = cloneProtectedScopePtr(&normScope)
+	payload.PolicySHA = normSHA
+	return payload, grant, cloneProtectedScopePtr(&normScope), normSHA, nil
+}
+
+func isEligibilityDecisionStale(res remoteEligibilityResult) bool {
+	if res.facts.Policy.PolicyStale || res.facts.Provenance.EvidenceChanged {
+		return true
+	}
+	localSHA := strings.TrimSpace(modelguide.EligibilityPolicySHA())
+	if localSHA == "" {
+		return true
+	}
+	if factSHA := res.facts.Policy.PolicySHA; factSHA != "" && factSHA != localSHA {
+		return true
+	}
+	if !res.allowed() {
+		switch res.decision.Code {
+		case modelguide.OutcomeHoldUnattested, modelguide.OutcomeHoldMissingParent, modelguide.OutcomeHoldUnresolvedFacts:
+			return true
+		}
+	}
+	return false
 }
 
 func isZeroProtectedScope(s modelguide.ProtectedScope) bool {
@@ -907,6 +1282,22 @@ func revalidateTaperEligibility(
 		facts.Provenance.PeerVerified = peerOK
 		facts.Provenance.BoundaryAvailable = peerOK
 		return rejectEligibilityResult(modelguide.OutcomeHoldUnresolvedFacts, "hold", "missing remote eligibility facts envelope", modelguide.Advice{Work: work}, facts, storedScope)
+	}
+
+	if op.MidTaskTaper != nil {
+		if reqSHA := op.MidTaskTaper.PolicySHA; reqSHA != "" {
+			if isBlankSupplied(reqSHA) {
+				facts.Policy.PolicySHA = ""
+			} else if localSHA := strings.TrimSpace(modelguide.EligibilityPolicySHA()); localSHA == "" || reqSHA != localSHA {
+				facts.Policy.PolicySHA = reqSHA
+			}
+		}
+		if op.MidTaskTaper.MixedChain {
+			facts.Provenance.MixedChain = true
+		}
+		if op.MidTaskTaper.EligibilityStale {
+			facts.Policy.PolicyStale = true
+		}
 	}
 
 	facts.ProtectedScope = mergeMonotonicScope(facts.ProtectedScope, storedScope)

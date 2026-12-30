@@ -898,23 +898,27 @@ type persistedCircuit struct {
 // RemoteChildRecord tracks an active or completed federated child swarm in
 // daemon-wide persistence (<dataDir>/comlink_federation.json, NOT per-swarm nexum.db).
 type RemoteChildRecord struct {
-	ChildSwarmID        string    `json:"child_swarm_id"`
-	ParentSwarmID       string    `json:"parent_swarm_id"`
-	ParentTaskName      string    `json:"parent_task_name,omitempty"`
-	ParentTaskID        string    `json:"parent_task_id,omitempty"`
-	ParentPeerNumber    string    `json:"parent_peer_number,omitempty"`
-	ChildPeerNumber     string    `json:"child_peer_number,omitempty"`
-	DelegatePubID       string    `json:"delegate_pub_id,omitempty"`
-	DelegationGrantHash string    `json:"delegation_grant_hash,omitempty"`
-	RemoteMemberQuota   int       `json:"remote_member_quota,omitempty"`
-	Direction           string    `json:"direction"` // "inbound" | "outbound"
-	Status              string    `json:"status"`    // "active" | "completed" | "pruned" | "returned"
-	CoordinatorConvID   string    `json:"coordinator_conv_id,omitempty"`
-	CodeSyncMode        string    `json:"code_sync_mode,omitempty"`
-	CodeSyncRepoDir     string    `json:"code_sync_repo_dir,omitempty"`
-	CodeSyncBaseSHA     string    `json:"code_sync_base_sha,omitempty"`
-	CreatedAt           time.Time `json:"created_at"`
-	UpdatedAt           time.Time `json:"updated_at"`
+	ChildSwarmID        string                     `json:"child_swarm_id"`
+	ParentSwarmID       string                     `json:"parent_swarm_id"`
+	ParentTaskName      string                     `json:"parent_task_name,omitempty"`
+	ParentTaskID        string                     `json:"parent_task_id,omitempty"`
+	ParentPeerNumber    string                     `json:"parent_peer_number,omitempty"`
+	ChildPeerNumber     string                     `json:"child_peer_number,omitempty"`
+	DelegatePubID       string                     `json:"delegate_pub_id,omitempty"`
+	DelegationGrantHash string                     `json:"delegation_grant_hash,omitempty"`
+	Direction           string                     `json:"direction"` // "inbound" | "outbound"
+	Status              string                     `json:"status"`    // "active" | "completed" | "pruned" | "returned"
+	CoordinatorConvID   string                     `json:"coordinator_conv_id,omitempty"`
+	CodeSyncMode        string                     `json:"code_sync_mode,omitempty"`
+	CodeSyncRepoDir     string                     `json:"code_sync_repo_dir,omitempty"`
+	CodeSyncBaseSHA     string                     `json:"code_sync_base_sha,omitempty"`
+	PolicySHA           string                     `json:"policy_sha256,omitempty"`
+	ProtectedScope      *modelguide.ProtectedScope `json:"protected_scope,omitempty"`
+	CreatedAt           time.Time                  `json:"created_at"`
+	UpdatedAt           time.Time                  `json:"updated_at"`
+
+	// Pointer-free scalar tail.
+	RemoteMemberQuota int `json:"remote_member_quota,omitempty"`
 }
 
 // SeenGrantNonce persists DelegationGrant anti-replay nonces across daemon restarts.
