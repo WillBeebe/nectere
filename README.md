@@ -196,7 +196,7 @@ Each install target builds zero-CGo Go binaries without clobbering existing host
 
 The [portable plugin](docs/AGENT_PLUGINS.md) is distributed as a separate archive from this repository.
 
-For a quick check while editing swarm policy, run `make test-swarm-fast`. It exercises eight packages without starting a swarm. Use `go test -short -count=1 ./internal/swarm` for the manager and integration tests. The [consolidation plan](docs/plans/nectere-consolidation.md) explains the full cryptography, race and scale checks.
+For a quick check while editing swarm policy, run `make test-swarm-fast`. It exercises eight packages without starting a swarm. For wake routing, schedule/pre-send guards, and `MarkWait` liveness checks without inflating monolithic timeouts, run `make test-swarm-wake` (runs `internal/swarm/runtime` and matching `internal/swarm` wake tests with `-race` and a bounded `5m` timeout). Use `go test -short -count=1 ./internal/swarm` for the manager and integration tests (or shard the full non-short suite by test-name prefix). The [consolidation plan](docs/plans/nectere-consolidation.md) explains the full cryptography, race and scale checks.
 
 ## What's Included
 
