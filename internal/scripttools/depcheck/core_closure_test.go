@@ -19,7 +19,7 @@ import (
 func coreBudgets(goos string) map[string][]string {
 	const sys = "golang.org/x/sys"
 	const yaml = "gopkg.in/yaml.v3"
-	client := []string{sys, yaml, "github.com/modelcontextprotocol/go-sdk", "github.com/google/jsonschema-go", "github.com/segmentio/asm", "github.com/segmentio/encoding", "github.com/yosida95/uritemplate/v3", "golang.org/x/oauth2"}
+	client := []string{sys, yaml}
 	sqlite := []string{"modernc.org/sqlite", "modernc.org/libc", "modernc.org/mathutil", "modernc.org/memory", "github.com/dustin/go-humanize", "github.com/google/uuid", "github.com/remyoudompheng/bigfft"}
 	if goos == "darwin" {
 		sqlite = append(sqlite, "github.com/mattn/go-isatty", "github.com/ncruces/go-strftime")
