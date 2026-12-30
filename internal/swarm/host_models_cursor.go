@@ -369,6 +369,10 @@ func selectCursorModelForTier(eval *cascadeEvalContext, models []lsclient.ModelI
 }
 
 func resolveCursorCascade(models []lsclient.ModelInfo, req CascadeRequest) (CascadeDecision, error) {
+	if req.ModelsExplicit && len(models) == 0 {
+		return CascadeDecision{}, fmt.Errorf("%w: no eligible live Cursor model in explicit catalog for %q", errNoGuideModel, req.Requested)
+	}
+	models = applyGuideFilterToModels(models, req.GuideAllowed)
 	effProfile := nonEmpty(strings.TrimSpace(req.ModelProfile), "cursor")
 	eval := buildCascadeEvalContextWithProfile(models, req.Buckets, req.Congestion, req.Now, effProfile)
 	requestedTrim := strings.TrimSpace(req.Requested)
@@ -386,13 +390,17 @@ func resolveCursorCascade(models []lsclient.ModelInfo, req CascadeRequest) (Casc
 
 	if placement.ShouldUseStrictPin(requestedTrim, isAuto, req.StrictPin, req.AllowSpillover) {
 		if m, ok := matchCursorModelInCatalog(models, requestedTrim); ok {
+			if m.Disabled || !guidePermits(req.GuideAllowed, m.ModelEnum, m.Label, m.ModelEnum) {
+				return CascadeDecision{}, fmt.Errorf("%w: pinned Cursor model %q is disabled or ineligible", errNoGuideModel, requestedTrim)
+			}
 			return decisionFromModel(eval, m, m.ModelEnum, "pinned", false, false, "", ""), nil
 		}
 		return CascadeDecision{}, fmt.Errorf("model %q not found in live Cursor catalog", requestedTrim)
 	}
 
 	if !isAuto && !IsLiteCascadeQuery(requestedTrim) && (IsCursorModelID(requestedTrim) || IsCodexModelID(requestedTrim)) {
-		if m, ok := matchCursorModelInCatalog(concrete, requestedTrim); ok && isCodexModelHealthy(eval, m, false) {
+		if m, ok := matchCursorModelInCatalog(concrete, requestedTrim); ok && isCodexModelHealthy(eval, m, false) &&
+			guidePermits(req.GuideAllowed, m.ModelEnum, m.Label, m.ModelEnum) {
 			avoid := makeAvoidCheckpointSet(req.AvoidCheckpoints)
 			if len(avoid) == 0 || !avoid[InferModelCheckpoint(m.Label, m.ModelEnum, "")] {
 				return decisionFromModel(eval, m, m.ModelEnum, "primary", false, false, "", ""), nil
@@ -427,7 +435,7 @@ func resolveCursorCascade(models []lsclient.ModelInfo, req CascadeRequest) (Casc
 
 	for _, disallowDeg := range []bool{true, false} {
 		for _, m := range autoModels {
-			if isCodexModelHealthy(eval, m, !disallowDeg) {
+			if isCodexModelHealthy(eval, m, !disallowDeg) && guidePermits(req.GuideAllowed, m.ModelEnum, m.Label, m.ModelEnum) {
 				dec := decisionFromModel(eval, m, m.ModelEnum, "cursor_auto_fallback", true, false, "",
 					"Cursor fallback -> auto (no enabled concrete models)")
 				dec.Family = "auto"
@@ -439,6 +447,10 @@ func resolveCursorCascade(models []lsclient.ModelInfo, req CascadeRequest) (Casc
 }
 
 func nextCursorOfflineLadderTarget(currentEnum, currentLabel, currentRequested string, ladder []string) (alias, enum, label, family string, ok bool) {
+	return nextCursorOfflineLadderTargetWithGuide(currentEnum, currentLabel, currentRequested, ladder, nil)
+}
+
+func nextCursorOfflineLadderTargetWithGuide(currentEnum, currentLabel, currentRequested string, ladder []string, guideAllowed func(enum, label, alias string) bool) (alias, enum, label, family string, ok bool) {
 	if len(ladder) == 0 || isDefaultEscalationLadder(ladder) {
 		ladder = DefaultCursorEscalationLadder
 	}
@@ -448,7 +460,7 @@ func nextCursorOfflineLadderTarget(currentEnum, currentLabel, currentRequested s
 		if strings.EqualFold(strings.TrimSpace(rung), strings.TrimSpace(curID)) ||
 			strings.EqualFold(strings.TrimSpace(rung), strings.TrimSpace(currentRequested)) {
 			for _, nr := range ladder[i+1:] {
-				if r := strings.TrimSpace(nr); r != "" {
+				if r := strings.TrimSpace(nr); r != "" && guidePermits(guideAllowed, r, r, r) {
 					return r, r, r, inferModelFamily(r, r, r), true
 				}
 			}
@@ -457,7 +469,7 @@ func nextCursorOfflineLadderTarget(currentEnum, currentLabel, currentRequested s
 	}
 	for _, nr := range ladder {
 		r := strings.TrimSpace(nr)
-		if r == "" {
+		if r == "" || !guidePermits(guideAllowed, r, r, r) {
 			continue
 		}
 		if inferCursorModelRankForRef(r, r, r) > curRank && !strings.EqualFold(r, curID) {
@@ -468,6 +480,10 @@ func nextCursorOfflineLadderTarget(currentEnum, currentLabel, currentRequested s
 }
 
 func selectNextCursorVerticalRung(req VerticalEscalationRequest) (alias, enum, label, family, note string, fallbackFrom3P, ok bool) {
+	if req.ModelsExplicit && len(req.Models) == 0 {
+		return "", "", "", "", "", false, false
+	}
+	req.Models = applyGuideFilterToModels(req.Models, req.GuideAllowed)
 	curEnum := strings.TrimSpace(req.CurrentEnum)
 	curLabel := strings.TrimSpace(req.CurrentLabel)
 	curReq := strings.TrimSpace(req.CurrentRequested)
@@ -481,7 +497,7 @@ func selectNextCursorVerticalRung(req VerticalEscalationRequest) (alias, enum, l
 	}
 
 	if len(req.Models) == 0 {
-		al, en, lb, fam, found := nextCursorOfflineLadderTarget(curEnum, curLabel, curReq, req.CustomLadder)
+		al, en, lb, fam, found := nextCursorOfflineLadderTargetWithGuide(curEnum, curLabel, curReq, req.CustomLadder, req.GuideAllowed)
 		if !found || inferCursorModelRankForRef(lb, en, al) > maxRank {
 			return "", "", "", "", "", false, false
 		}
@@ -502,6 +518,10 @@ func selectNextCursorVerticalRung(req VerticalEscalationRequest) (alias, enum, l
 }
 
 func selectNextCursorAnnealRung(req AnnealingRequest, models []lsclient.ModelInfo) (alias, enum, label, family, note string, ok bool) {
+	if req.ModelsExplicit && len(models) == 0 {
+		return "", "", "", "", "", false
+	}
+	models = applyGuideFilterToModels(models, req.GuideAllowed)
 	curEnum := strings.TrimSpace(req.CurrentEnum)
 	curLabel := strings.TrimSpace(req.CurrentLabel)
 	curRank := inferCursorModelRankForRef(curLabel, curEnum, "")
@@ -519,7 +539,7 @@ func selectNextCursorAnnealRung(req AnnealingRequest, models []lsclient.ModelInf
 		for i := len(DefaultCursorEscalationLadder) - 1; i >= 0; i-- {
 			cand := DefaultCursorEscalationLadder[i]
 			rk := inferCursorModelRankForRef(cand, cand, cand)
-			if rk < curRank && rk >= minRank && !strings.EqualFold(cand, curEnum) {
+			if rk < curRank && rk >= minRank && !strings.EqualFold(cand, curEnum) && guidePermits(req.GuideAllowed, cand, cand, cand) {
 				fam := inferModelFamily(cand, cand, cand)
 				return cand, cand, cand, fam, fmt.Sprintf("cursor top-down anneal R%d->R%d (%s -> %s)", curRank, rk, curDisplay, cand), true
 			}

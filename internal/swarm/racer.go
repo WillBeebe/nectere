@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 )
 
 const (
@@ -226,12 +228,14 @@ type RacerPoolCandidate struct {
 
 // RacerPoolSelectRequest inputs explicit candidates, QuotaReport pools, and/or BucketQuotaController.
 type RacerPoolSelectRequest struct {
-	Width      int                    `json:"width,omitempty"`
-	Candidates []RacerPoolCandidate   `json:"candidates,omitempty"`
-	Report     *QuotaReport           `json:"-"`
-	Buckets    *BucketQuotaController `json:"-"`
-	Exclude    []string               `json:"exclude,omitempty"`
-	Now        time.Time              `json:"now,omitempty"`
+	Width          int                                  `json:"width,omitempty"`
+	Candidates     []RacerPoolCandidate                 `json:"candidates,omitempty"`
+	Report         *QuotaReport                         `json:"-"`
+	Buckets        *BucketQuotaController               `json:"-"`
+	Exclude        []string                             `json:"exclude,omitempty"`
+	Now            time.Time                            `json:"now,omitempty"`
+	GuideAllowed   func(enum, label, alias string) bool `json:"-"`
+	ModelsExplicit bool                                 `json:"-"`
 }
 
 // RacerPoolAssignment binds one racer attempt to a strictly distinct quota pool.
@@ -258,14 +262,15 @@ type Racer429Outcome struct {
 
 // RacerPoolPlan holds active strictly distinct pool assignments and unused healthy reserves.
 type RacerPoolPlan struct {
-	Assignments        []RacerPoolAssignment `json:"assignments"`
-	ReserveHealthy     []RacerPoolCandidate  `json:"reserve_healthy,omitempty"`
-	Rejected           map[string]string     `json:"rejected,omitempty"`
-	FailedBuckets      map[string]bool       `json:"failed_buckets,omitempty"`
-	SwapsUsed          int                   `json:"swaps_used,omitempty"`
-	MaxSwaps           int                   `json:"max_swaps,omitempty"`
-	MinPoolHeadroomPct int                   `json:"min_pool_headroom_pct,omitempty"`
-	MaxHeadroomPct     int                   `json:"max_headroom_pct,omitempty"`
+	Assignments        []RacerPoolAssignment                `json:"assignments"`
+	ReserveHealthy     []RacerPoolCandidate                 `json:"reserve_healthy,omitempty"`
+	Rejected           map[string]string                    `json:"rejected,omitempty"`
+	FailedBuckets      map[string]bool                      `json:"failed_buckets,omitempty"`
+	SwapsUsed          int                                  `json:"swaps_used,omitempty"`
+	MaxSwaps           int                                  `json:"max_swaps,omitempty"`
+	MinPoolHeadroomPct int                                  `json:"min_pool_headroom_pct,omitempty"`
+	MaxHeadroomPct     int                                  `json:"max_headroom_pct,omitempty"`
+	GuideAllowed       func(enum, label, alias string) bool `json:"-"`
 }
 
 func normalizePoolBucketKey(bucketID string) string {
@@ -326,11 +331,12 @@ func collectPoolCandidates(req RacerPoolSelectRequest) []RacerPoolCandidate {
 			var modelID, fam string
 			disabledAll := len(p.Models) > 0
 			for _, m := range p.Models {
-				if !m.Disabled {
-					disabledAll = false
-					if modelID == "" {
-						modelID = m.ID
-					}
+				if m.Disabled || !guidePermits(req.GuideAllowed, m.ID, m.ID, inferModelFamily(m.ID, m.ID, "")) {
+					continue
+				}
+				disabledAll = false
+				if modelID == "" {
+					modelID = m.ID
 				}
 			}
 			if modelID != "" {
@@ -352,16 +358,52 @@ func collectPoolCandidates(req RacerPoolSelectRequest) []RacerPoolCandidate {
 			mergeCand(cand)
 		}
 	}
-	if req.Buckets != nil {
+	if req.Buckets != nil && !(req.ModelsExplicit && len(req.Candidates) == 0 && req.Report == nil) {
+		var bucketModels map[string][]lsclient.ModelInfo
 		statuses := req.Buckets.AllStatuses()
 		for bid, st := range statuses {
+			bucketID := nonEmpty(st.BucketID, bid)
+			bKey := normalizePoolBucketKey(bucketID)
+			if req.ModelsExplicit && (req.Report != nil || len(req.Candidates) > 0) {
+				if _, exists := byKey[bKey]; !exists {
+					continue
+				}
+			}
+			modelID := ""
+			disabledAll := st.DisabledAll
+			if req.GuideAllowed != nil {
+				if bucketModels == nil {
+					bucketModels = make(map[string][]lsclient.ModelInfo)
+					for _, sm := range req.Buckets.ModelsSnapshot() {
+						sb := nonEmpty(sm.BucketID, req.Buckets.BucketForModel(sm.ModelEnum, sm.Label))
+						if k := normalizePoolBucketKey(sb); k != "" {
+							bucketModels[k] = append(bucketModels[k], sm)
+						}
+					}
+				}
+				if bms := bucketModels[bKey]; len(bms) > 0 {
+					anyOK := false
+					for _, sm := range bms {
+						if !sm.Disabled && guidePermits(req.GuideAllowed, sm.ModelEnum, sm.Label, nonEmpty(canonicalAliasForEnum(sm.ModelEnum), st.Family)) {
+							anyOK = true
+							if modelID == "" {
+								modelID = sm.ModelEnum
+							}
+						}
+					}
+					if !anyOK {
+						disabledAll = true
+					}
+				}
+			}
 			cand := RacerPoolCandidate{
-				BucketID:            nonEmpty(st.BucketID, bid),
+				BucketID:            bucketID,
 				Family:              st.Family,
+				ModelID:             modelID,
 				RemainingPct:        st.QuotaPct,
 				QuotaKnown:          st.QuotaKnown,
 				Frozen:              st.Frozen,
-				DisabledAll:         st.DisabledAll,
+				DisabledAll:         disabledAll,
 				Recent429s:          req.Buckets.Recent429Count(bid),
 				RollingBurnPctPerHr: req.Buckets.RollingBurnPctPerHr(bid, telemetryPeak1hBurnWindow, now),
 				PollAge:             req.Buckets.LastQuotaPollAge(bid, now),
@@ -424,6 +466,7 @@ func SelectRacerPools(cfg RacerPolicyConfig, req RacerPoolSelectRequest) (RacerP
 		FailedBuckets:      make(map[string]bool),
 		MaxSwaps:           MaxRacerPoolSwapsPerRace,
 		MinPoolHeadroomPct: c.MinPoolHeadroomPct,
+		GuideAllowed:       req.GuideAllowed,
 	}
 
 	type scoredCand struct {
@@ -443,6 +486,8 @@ func SelectRacerPools(cfg RacerPolicyConfig, req RacerPoolSelectRequest) (RacerP
 			plan.Rejected[cand.BucketID] = "frozen"
 		case cand.DisabledAll:
 			plan.Rejected[cand.BucketID] = "disabled"
+		case !racerCandidateEligible(req.GuideAllowed, cand):
+			plan.Rejected[cand.BucketID] = "ineligible"
 		case cand.Recent429s > 0:
 			plan.Rejected[cand.BucketID] = "recent_429"
 		case cand.QuotaKnown && cand.RemainingPct < float64(c.MinPoolHeadroomPct):
@@ -561,7 +606,7 @@ func (p *RacerPoolPlan) SwapPoolOn429(racerIdx int, bc *BucketQuotaController) (
 	nextPos, unusedCount := -1, 0
 	for i, cand := range p.ReserveHealthy {
 		key := normalizePoolBucketKey(cand.BucketID)
-		if key == "" || inUse[key] || p.FailedBuckets[key] {
+		if key == "" || inUse[key] || p.FailedBuckets[key] || !racerCandidateEligible(p.GuideAllowed, cand) {
 			continue
 		}
 		if bc != nil && (bc.IsBucketFrozen(cand.BucketID) || bc.Recent429Count(cand.BucketID) > 0) {
@@ -687,20 +732,32 @@ func ShouldTriggerOnStallRacer(cfg RacerPolicyConfig, in OnStallTriggerInput) (O
 
 // RacerStallReportRequest configures ReportStallForRacer from p4 / turnloop_actions.go.
 type RacerStallReportRequest struct {
-	SwarmID             string               `json:"swarm_id"`
-	CallerConvID        string               `json:"caller_conv_id,omitempty"`
-	TaskName            string               `json:"task_name"`
-	SpeculativeGroup    string               `json:"speculative_group,omitempty"`
-	Generation          uint64               `json:"generation,omitempty"`
-	HasBlockingDissent  bool                 `json:"has_blocking_dissent,omitempty"`
-	StalledNoProgress   bool                 `json:"stalled_no_progress,omitempty"`
-	RateLimitedNoResume bool                 `json:"rate_limited_no_resume,omitempty"`
-	RequestedWidth      int                  `json:"requested_width,omitempty"`
-	Policy              RacerPolicyConfig    `json:"policy,omitzero"`
-	Candidates          []RacerPoolCandidate `json:"candidates,omitempty"`
-	ExcludePools        []string             `json:"exclude_pools,omitempty"`
-	SpawnBackups        bool                 `json:"spawn_backups,omitempty"`
-	Now                 time.Time            `json:"now,omitempty"`
+	SwarmID             string                               `json:"swarm_id"`
+	CallerConvID        string                               `json:"caller_conv_id,omitempty"`
+	TaskName            string                               `json:"task_name"`
+	SpeculativeGroup    string                               `json:"speculative_group,omitempty"`
+	Generation          uint64                               `json:"generation,omitempty"`
+	HasBlockingDissent  bool                                 `json:"has_blocking_dissent,omitempty"`
+	StalledNoProgress   bool                                 `json:"stalled_no_progress,omitempty"`
+	RateLimitedNoResume bool                                 `json:"rate_limited_no_resume,omitempty"`
+	RequestedWidth      int                                  `json:"requested_width,omitempty"`
+	Policy              RacerPolicyConfig                    `json:"policy,omitzero"`
+	Candidates          []RacerPoolCandidate                 `json:"candidates,omitempty"`
+	ExcludePools        []string                             `json:"exclude_pools,omitempty"`
+	SpawnBackups        bool                                 `json:"spawn_backups,omitempty"`
+	Now                 time.Time                            `json:"now,omitempty"`
+	GuideAllowed        func(enum, label, alias string) bool `json:"-"`
+	ModelsExplicit      bool                                 `json:"-"`
+}
+
+func racerCandidateEligible(guideAllowed func(enum, label, alias string) bool, cand RacerPoolCandidate) bool {
+	if guideAllowed == nil {
+		return true
+	}
+	if strings.TrimSpace(cand.ModelID) == "" && strings.TrimSpace(cand.Family) == "" {
+		return false
+	}
+	return guideAllowed(cand.ModelID, cand.ModelID, cand.Family)
 }
 
 // RacerBackupPlan describes one planned backup attempt in the same SpeculativeGroup.
@@ -758,6 +815,8 @@ func ReportStallForRacer(ctx context.Context, mgr *Manager, req RacerStallReport
 	var quotaReport *QuotaReport
 	var bucketCtrl *BucketQuotaController
 	var ls *liveSwarm
+	guideAllowed := req.GuideAllowed
+	modelsExplicit := req.ModelsExplicit
 
 	if mgr != nil {
 		bucketCtrl = mgr.bucketCtrl
@@ -766,6 +825,7 @@ func ReportStallForRacer(ctx context.Context, mgr *Manager, req RacerStallReport
 		if err != nil {
 			return RacerStallReportResult{}, err
 		}
+		mgr.refreshChildEligibilitySnapshot(ls)
 		if err := mgr.lockHydrated(ls); err != nil {
 			return RacerStallReportResult{}, err
 		}
@@ -816,13 +876,40 @@ func ReportStallForRacer(ctx context.Context, mgr *Manager, req RacerStallReport
 				}
 			}
 		}
+		taskSnap := cloneTaskSnapshotForEligibility(primarySnap)
+		eligOpts := ls.eligibilityOptionsForTaskLocked(nil, primarySnap)
+		eligWork := modelGuideWork(RoleWorker, primarySnap.CostTier, primarySnap.ReadOnly, primarySnap.RequiredAgent, primarySnap.Name, primarySnap.Purpose)
 		snap := ls.snapshotLocked()
 		ls.mu.Unlock()
 
+		callerGuide := req.GuideAllowed
+		guideAllowed = func(enum, label, alias string) bool {
+			if callerGuide != nil && !callerGuide(enum, label, alias) {
+				return false
+			}
+			fam := NormalizeProviderFamily(alias)
+			if strings.TrimSpace(enum) == "" && strings.TrimSpace(label) == "" {
+				if fam == "" {
+					return false
+				}
+				probe := &MemberRecord{Role: RoleWorker, ProviderFamily: fam, ModelFamily: fam}
+				return evaluateEligibilityDecision(eligWork, probe, taskSnap, eligOpts).Allowed
+			}
+			var probe *MemberRecord
+			if fam != "" {
+				probe = &MemberRecord{Role: RoleWorker, ModelEnum: enum, ModelLabel: label, ProviderFamily: fam, ModelFamily: fam}
+			}
+			return evaluateEligibilityDecision(eligWork, probe, taskSnap, eligOpts, enum, label, alias).Allowed
+		}
+
 		if len(req.Candidates) == 0 && bucketCtrl != nil {
 			if models := bucketCtrl.ModelsSnapshot(); len(models) > 0 {
-				rep := BuildQuotaReport(snap, "", models, 0, now)
-				quotaReport = &rep
+				modelsExplicit = true
+				if eligible, _, gErr := guidedCatalogForEligibility(models, eligWork, eligOpts, taskSnap, nil); gErr == nil {
+					eligible = applyGuideFilterToModels(eligible, guideAllowed)
+					rep := BuildQuotaReport(snap, "", eligible, 0, now)
+					quotaReport = &rep
+				}
 			}
 		}
 	}
@@ -830,12 +917,14 @@ func ReportStallForRacer(ctx context.Context, mgr *Manager, req RacerStallReport
 	// Backup pools are selected excluding the primary stalled pool; total healthy pools includes
 	// backup healthy pools + 1 when the primary pool itself was healthy/not excluded on non-429.
 	backupPlan, err := SelectRacerPools(cfg, RacerPoolSelectRequest{
-		Width:      max(1, cmp.Or(req.RequestedWidth, cfg.Width)-1),
-		Candidates: req.Candidates,
-		Report:     quotaReport,
-		Buckets:    bucketCtrl,
-		Exclude:    exclude,
-		Now:        now,
+		Width:          max(1, cmp.Or(req.RequestedWidth, cfg.Width)-1),
+		Candidates:     req.Candidates,
+		Report:         quotaReport,
+		Buckets:        bucketCtrl,
+		Exclude:        exclude,
+		Now:            now,
+		GuideAllowed:   guideAllowed,
+		ModelsExplicit: modelsExplicit,
 	})
 	if err != nil {
 		return RacerStallReportResult{}, err

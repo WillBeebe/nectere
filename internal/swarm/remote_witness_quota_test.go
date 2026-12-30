@@ -64,7 +64,7 @@ func TestRemoteWitnessQuotaExhaustion_RecordsBucketAndCascades(t *testing.T) {
 			Model:          mdl,
 			Transport:      TransportComlink,
 			ComlinkPeer:    "auto",
-			AllowSpillover: false,
+			AllowSpillover: role == RoleVerifier,
 			StartParked:    true,
 			Brief:          "member " + name,
 		})
@@ -148,7 +148,7 @@ func TestRemoteWitnessQuotaExhaustion_RecordsBucketAndCascades(t *testing.T) {
 		t.Helper()
 		m, sErr := h.mgr.SpawnMember(h.ctx, SpawnMemberRequest{
 			SwarmID: fs.id, CallerConvID: fs.coordConv, Name: name, Role: role, Model: mdl,
-			Transport: TransportComlink, ComlinkPeer: "auto", StartParked: true, Brief: "member " + name,
+			Transport: TransportComlink, ComlinkPeer: "auto", AllowSpillover: role == RoleVerifier, StartParked: true, Brief: "member " + name,
 		})
 		noErr(t, sErr, "SpawnMember", name)
 		return m

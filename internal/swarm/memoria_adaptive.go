@@ -181,6 +181,10 @@ type PreSubmissionAdvisoryRequest struct {
 // Only called after the existing first-claim, tier, host, policy and
 // population checks. Both arms log the same prospective decision.
 func (m *Manager) adaptiveRepairLocked(ls *liveSwarm, t *TaskRecord, current string, flag bool, meta map[string]string) string {
+	return m.adaptiveRepairWithGuideLocked(ls, t, nil, current, flag, meta, nil)
+}
+
+func (m *Manager) adaptiveRepairWithGuideLocked(ls *liveSwarm, t *TaskRecord, member *MemberRecord, current string, flag bool, meta map[string]string, guideAllowed func(enum, label, alias string) bool) string {
 	lane := "ordinary"
 	if flag {
 		lane = "guarded"
@@ -219,7 +223,13 @@ func (m *Manager) adaptiveRepairLocked(ls *liveSwarm, t *TaskRecord, current str
 	case "steady":
 		delta = max(0, delta)
 	}
-	next := memoryEffort(m.recoveryModelsSnapshot(), current, t.CostTier, delta)
+	if guideAllowed == nil {
+		if member == nil && ls != nil && ls.aggregate.Hydrated() && t != nil && t.Assignee != "" {
+			member = ls.aggregate.Member(t.Assignee)
+		}
+		guideAllowed = memoryEligibilityPredicateLocked(ls, t, member)
+	}
+	next := memoryEffortWithGuide(m.recoveryModelsSnapshotFiltered(guideAllowed), current, t.CostTier, delta, guideAllowed)
 	if next != current {
 		meta["duration_effort_requested"] = "true"
 		if delta < 0 {

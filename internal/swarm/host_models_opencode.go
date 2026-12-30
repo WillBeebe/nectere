@@ -424,6 +424,10 @@ func openCodeDecisionFromModel(eval *cascadeEvalContext, m lsclient.ModelInfo, a
 }
 
 func resolveOpenCodeCascade(models []lsclient.ModelInfo, req CascadeRequest) (CascadeDecision, error) {
+	if req.ModelsExplicit && len(models) == 0 {
+		return CascadeDecision{}, fmt.Errorf("%w: no eligible live OpenCode model in explicit catalog for %q", errNoGuideModel, req.Requested)
+	}
+	models = applyGuideFilterToModels(models, req.GuideAllowed)
 	effProfile := nonEmpty(strings.TrimSpace(req.ModelProfile), "opencode")
 	eval := buildCascadeEvalContextWithProfile(models, req.Buckets, req.Congestion, req.Now, effProfile)
 	requestedTrim := strings.TrimSpace(req.Requested)
@@ -431,13 +435,17 @@ func resolveOpenCodeCascade(models []lsclient.ModelInfo, req CascadeRequest) (Ca
 
 	if placement.ShouldUseStrictPin(requestedTrim, isAuto, req.StrictPin, req.AllowSpillover) {
 		if m, ok := matchOpenCodeModelInCatalog(models, requestedTrim); ok {
+			if m.Disabled || !guidePermits(req.GuideAllowed, m.ModelEnum, m.Label, m.ModelEnum) {
+				return CascadeDecision{}, fmt.Errorf("%w: pinned OpenCode model %q is disabled or ineligible", errNoGuideModel, requestedTrim)
+			}
 			return openCodeDecisionFromModel(eval, m, m.ModelEnum, "pinned", false, false, "", ""), nil
 		}
 		return CascadeDecision{}, fmt.Errorf("model %q not found in live OpenCode catalog", requestedTrim)
 	}
 
 	if !isAuto && !IsLiteCascadeQuery(requestedTrim) && IsOpenCodeModelID(requestedTrim) {
-		if m, ok := matchOpenCodeModelInCatalog(models, requestedTrim); ok && isCodexModelHealthy(eval, m, false) {
+		if m, ok := matchOpenCodeModelInCatalog(models, requestedTrim); ok && isCodexModelHealthy(eval, m, false) &&
+			guidePermits(req.GuideAllowed, m.ModelEnum, m.Label, m.ModelEnum) {
 			avoid := makeHostAvoidCheckpointSet(req.AvoidCheckpoints, InferOpenCodeCheckpoint)
 			if !openCodeCheckpointBlocked(avoid, m) {
 				return openCodeDecisionFromModel(eval, m, m.ModelEnum, "primary", false, false, "", ""), nil
@@ -484,6 +492,10 @@ func resolveOpenCodeCascade(models []lsclient.ModelInfo, req CascadeRequest) (Ca
 }
 
 func nextOpenCodeOfflineLadderTarget(currentEnum, currentLabel, currentRequested string, ladder []string) (alias, enum, label, family string, ok bool) {
+	return nextOpenCodeOfflineLadderTargetWithGuide(currentEnum, currentLabel, currentRequested, ladder, nil)
+}
+
+func nextOpenCodeOfflineLadderTargetWithGuide(currentEnum, currentLabel, currentRequested string, ladder []string, guideAllowed func(enum, label, alias string) bool) (alias, enum, label, family string, ok bool) {
 	explicitLadder := len(ladder) > 0 && !isDefaultEscalationLadder(ladder)
 	if !explicitLadder {
 		ladder = DefaultOpenCodeEscalationLadder
@@ -498,7 +510,7 @@ func nextOpenCodeOfflineLadderTarget(currentEnum, currentLabel, currentRequested
 			strings.EqualFold(strings.TrimSpace(rung), strings.TrimSpace(currentRequested)) {
 			for _, nr := range ladder[i+1:] {
 				r := strings.TrimSpace(nr)
-				if r == "" {
+				if r == "" || !guidePermits(guideAllowed, r, r, r) {
 					continue
 				}
 				return r, r, r, openCodeModelFamily(r, r, r), true
@@ -508,7 +520,7 @@ func nextOpenCodeOfflineLadderTarget(currentEnum, currentLabel, currentRequested
 	}
 	for _, nr := range ladder {
 		r := strings.TrimSpace(nr)
-		if r == "" {
+		if r == "" || !guidePermits(guideAllowed, r, r, r) {
 			continue
 		}
 		if rk, known := InferOpenCodeModelRank(r, r, r); (known && rk > curRank) || (!known && !strings.EqualFold(r, curID)) {
@@ -519,6 +531,10 @@ func nextOpenCodeOfflineLadderTarget(currentEnum, currentLabel, currentRequested
 }
 
 func selectNextOpenCodeVerticalRung(req VerticalEscalationRequest) (alias, enum, label, family, note string, fallbackFrom3P, ok bool) {
+	if req.ModelsExplicit && len(req.Models) == 0 {
+		return "", "", "", "", "", false, false
+	}
+	req.Models = applyGuideFilterToModels(req.Models, req.GuideAllowed)
 	curEnum := strings.TrimSpace(req.CurrentEnum)
 	curLabel := strings.TrimSpace(req.CurrentLabel)
 	curReq := strings.TrimSpace(req.CurrentRequested)
@@ -533,7 +549,7 @@ func selectNextOpenCodeVerticalRung(req VerticalEscalationRequest) (alias, enum,
 
 	if len(req.CustomLadder) > 0 && !isDefaultEscalationLadder(req.CustomLadder) {
 		if len(req.Models) == 0 {
-			al, en, lb, fam, found := nextOpenCodeOfflineLadderTarget(curEnum, curLabel, curReq, req.CustomLadder)
+			al, en, lb, fam, found := nextOpenCodeOfflineLadderTargetWithGuide(curEnum, curLabel, curReq, req.CustomLadder, req.GuideAllowed)
 			if !found {
 				return "", "", "", "", "", false, false
 			}
@@ -583,7 +599,7 @@ func selectNextOpenCodeVerticalRung(req VerticalEscalationRequest) (alias, enum,
 				if (!matchedCur && rk <= curRank) || rk > maxRank {
 					continue
 				}
-				if !isCodexModelHealthy(eval, m, !pass.DisallowDegraded) {
+				if !isCodexModelHealthy(eval, m, !pass.DisallowDegraded) || !guidePermits(req.GuideAllowed, m.ModelEnum, m.Label, m.ModelEnum) {
 					continue
 				}
 				if pass.RespectAvoid && openCodeCheckpointBlocked(avoid, m) {
@@ -602,7 +618,7 @@ func selectNextOpenCodeVerticalRung(req VerticalEscalationRequest) (alias, enum,
 	}
 
 	if len(req.Models) == 0 {
-		al, en, lb, fam, found := nextOpenCodeOfflineLadderTarget(curEnum, curLabel, curReq, nil)
+		al, en, lb, fam, found := nextOpenCodeOfflineLadderTargetWithGuide(curEnum, curLabel, curReq, nil, req.GuideAllowed)
 		if !found {
 			return "", "", "", "", "", false, false
 		}
@@ -629,6 +645,10 @@ func selectNextOpenCodeVerticalRung(req VerticalEscalationRequest) (alias, enum,
 }
 
 func selectNextOpenCodeAnnealRung(req AnnealingRequest, models []lsclient.ModelInfo) (alias, enum, label, family, note string, ok bool) {
+	if req.ModelsExplicit && len(models) == 0 {
+		return "", "", "", "", "", false
+	}
+	models = applyGuideFilterToModels(models, req.GuideAllowed)
 	curEnum := strings.TrimSpace(req.CurrentEnum)
 	curLabel := strings.TrimSpace(req.CurrentLabel)
 	curRank, known := InferOpenCodeModelRank(curLabel, curEnum, "")
@@ -649,7 +669,7 @@ func selectNextOpenCodeAnnealRung(req AnnealingRequest, models []lsclient.ModelI
 		for i := len(DefaultOpenCodeEscalationLadder) - 1; i >= 0; i-- {
 			cand := DefaultOpenCodeEscalationLadder[i]
 			rk, _ := InferOpenCodeModelRank(cand, cand, cand)
-			if rk < curRank && rk >= minRank && !strings.EqualFold(cand, curEnum) {
+			if rk < curRank && rk >= minRank && !strings.EqualFold(cand, curEnum) && guidePermits(req.GuideAllowed, cand, cand, cand) {
 				fam := openCodeModelFamily(cand, cand, cand)
 				return cand, cand, cand, fam, fmt.Sprintf("opencode top-down anneal R%d->R%d (%s -> %s)", curRank, rk, curDisplay, cand), true
 			}

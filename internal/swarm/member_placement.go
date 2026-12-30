@@ -12,6 +12,7 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/faritext"
 	"github.com/WillBeebe/nectere/v2/internal/harness"
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/placement"
 )
 
@@ -111,6 +112,26 @@ func inferPrefixTaskContextLocked(tasks map[string]*TaskRecord, taskPrefix strin
 func (ls *liveSwarm) inferSpawnTaskContextLocked(taskName, taskPrefix string) (string, bool) {
 	tier, readOnly, _ := ls.inferSpawnTaskRoutingLocked(taskName, taskPrefix, "", "", nil, nil)
 	return tier, readOnly
+}
+
+func (ls *liveSwarm) inferSpawnTaskScopeLocked(taskName, taskPrefix, memberName, brief string, tags, scopedPaths []string) (modelguide.ProtectedScope, eligibilityOptions) {
+	rec := ls.lookupTaskLocked(taskName)
+	opt := ls.eligibilityOptionsForTaskLocked(nil, rec)
+	scope := inheritedProtectedScope(opt.Lineage, opt.ParentScope)
+	if rec != nil {
+		scope = unionScopeWithoutReadOnly(scope, classifyTaskRecordScope(rec, true))
+	} else if pfx := sanitizeName(taskPrefix); ls != nil && ls.aggregate.Hydrated() && pfx != "" {
+		for _, t := range ls.aggregate.Tasks() {
+			if t != nil && t.Assignee == "" && !IsTaskTerminalStatus(t.Status) && strings.HasPrefix(t.Name, pfx) {
+				scope = unionScopeWithoutReadOnly(scope, classifyTaskRecordScope(t, true))
+			}
+		}
+	}
+	hints := append(append([]string{memberName, brief}, tags...), scopedPaths...)
+	_, hintScope, _, _ := classifyEligibilityScope(false, hints...)
+	opt.ParentScope = unionScopeWithoutReadOnly(scope, hintScope)
+	opt.Hints = append(slices.Clone(opt.Hints), hints...)
+	return opt.ParentScope, opt
 }
 
 // inferSpawnTaskRoutingLocked infers task CostTier, ReadOnly, and whether the target
@@ -586,6 +607,10 @@ func inferRequestedProviderFamily(rawReqModel, reqProviderFamily string) string 
 }
 
 func catalogHasModelExact(models []lsclient.ModelInfo, query string) bool {
+	return catalogHasModelExactForGuide(models, query, nil)
+}
+
+func catalogHasModelExactForGuide(models []lsclient.ModelInfo, query string, guideAllowed func(enum, label, alias string) bool) bool {
 	q := strings.TrimSpace(query)
 	if q == "" {
 		return false
@@ -595,14 +620,14 @@ func catalogHasModelExact(models []lsclient.ModelInfo, query string) bool {
 		if mdl.Disabled {
 			continue
 		}
-		if strings.EqualFold(strings.TrimSpace(mdl.ModelEnum), q) || strings.EqualFold(strings.TrimSpace(mdl.Label), q) ||
-			(base != "" && (strings.EqualFold(strings.TrimSpace(mdl.ModelEnum), base) || strings.EqualFold(strings.TrimSpace(mdl.Label), base))) {
+		matched := strings.EqualFold(strings.TrimSpace(mdl.ModelEnum), q) || strings.EqualFold(strings.TrimSpace(mdl.Label), q) ||
+			(base != "" && (strings.EqualFold(strings.TrimSpace(mdl.ModelEnum), base) || strings.EqualFold(strings.TrimSpace(mdl.Label), base))) ||
+			slices.ContainsFunc(mdl.AliasHints, func(hint string) bool {
+				return strings.EqualFold(strings.TrimSpace(hint), q) || (base != "" && strings.EqualFold(strings.TrimSpace(hint), base))
+			})
+		if matched && guidePermits(guideAllowed, mdl.ModelEnum, mdl.Label, canonicalAliasForEnum(mdl.ModelEnum)) &&
+			(base == q || guidePermits(guideAllowed, q, mdl.Label, canonicalAliasForEnum(mdl.ModelEnum))) {
 			return true
-		}
-		for _, hint := range mdl.AliasHints {
-			if strings.EqualFold(strings.TrimSpace(hint), q) || (base != "" && strings.EqualFold(strings.TrimSpace(hint), base)) {
-				return true
-			}
 		}
 	}
 	return false
@@ -1133,6 +1158,31 @@ func matchForeignHostPeerKind(peers []FederationPeerInfo, localHK, prefHostKind,
 // offloads verification to the Comlink verifier_farm. Returns ok=false when no
 // eligible opposite-family peer is online so standalone hosts fall back cleanly.
 func detectCrossFamilyVerifierOffload(peers []FederationPeerInfo, localHK, prefHostKind string) (targetFamily, requiredHostKind string, ok bool) {
+	return detectCrossFamilyVerifierOffloadFiltered(peers, localHK, prefHostKind, nil)
+}
+
+func detectCrossFamilyVerifierOffloadWithEligibility(peers []FederationPeerInfo, localHK, prefHostKind string, opts eligibilityOptions, task *TaskRecord) (targetFamily, requiredHostKind string, ok bool) {
+	scope := inheritedProtectedScope(opts.Lineage, opts.ParentScope)
+	if task != nil {
+		scope = scope.Union(classifyTaskRecordScope(task, true))
+	}
+	protected := isProtectedScope(scope) || opts.RequireConcreteName
+	return detectCrossFamilyVerifierOffloadFiltered(peers, localHK, prefHostKind, func(p *FederationPeerInfo, fam string) bool {
+		if protected && p.ProtoVersion == 1 {
+			return false
+		}
+		want := NormalizeProviderFamily(fam)
+		for _, raw := range p.Models {
+			if mid := strings.TrimSpace(raw); mid != "" && !strings.EqualFold(mid, "auto") && inferModelIDProviderFamily(mid, mid, "") == want &&
+				reviewEligibility(&MemberRecord{Role: RoleVerifier, Transport: TransportComlink, ComlinkPeer: p.PeerNumber, ModelEnum: mid, ModelLabel: mid, ModelFamily: fam, ProviderFamily: fam}, task, opts).Allowed {
+				return true
+			}
+		}
+		return len(p.Models) == 0 && !protected && reviewEligibility(&MemberRecord{Role: RoleVerifier, Transport: TransportComlink, ComlinkPeer: p.PeerNumber, ModelFamily: fam, ProviderFamily: fam}, task, opts).Allowed
+	})
+}
+
+func detectCrossFamilyVerifierOffloadFiltered(peers []FederationPeerInfo, localHK, prefHostKind string, allow func(p *FederationPeerInfo, fam string) bool) (targetFamily, requiredHostKind string, ok bool) {
 	targets := harness.PreferredCrossFamilyTargets(localHK)
 	if len(targets) == 0 || len(peers) == 0 {
 		return "", "", false
@@ -1149,6 +1199,9 @@ func detectCrossFamilyVerifierOffload(peers []FederationPeerInfo, localHK, prefH
 		}
 		isFarm := strings.EqualFold(strings.TrimSpace(p.RoleHint), "verifier_farm")
 		for tIdx, fam := range targets {
+			if allow != nil && !allow(p, fam) {
+				continue
+			}
 			famPct, famKnown := peerFamilyQuotaPct(p.FamilyQuotaPct, fam)
 			if famKnown && famPct <= 0 {
 				continue

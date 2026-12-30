@@ -1,6 +1,7 @@
 package swarm
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -59,15 +60,13 @@ func TestResolveModelWithCascade_StrictLitePin(t *testing.T) {
 		synthBucketLite:      50,
 		synthBucketFlashNext: 80,
 	}, synthCodeLite)
-	decDisStrict, err := ResolveModelWithCascadeFromModels(disabledLite, CascadeRequest{
+	if decDisStrict, err := ResolveModelWithCascadeFromModels(disabledLite, CascadeRequest{
 		Requested: "flash-lite",
 		Role:      RoleWorker,
 		StrictPin: true,
 		Now:       now,
-	})
-	noErr(t, err, "strict disabled flash-lite")
-	if decDisStrict.Resolved.Enum != synthCodeLite || decDisStrict.Operator != "pinned" || decDisStrict.Cascaded {
-		t.Fatalf("strict disabled flash-lite = %+v, want pinned %s", decDisStrict, synthCodeLite)
+	}); !errors.Is(err, errNoGuideModel) {
+		t.Fatalf("strict disabled flash-lite: err=%v dec=%+v, want %v", err, decDisStrict, errNoGuideModel)
 	}
 	decDisDefault, err := ResolveModelWithCascadeFromModels(disabledLite, CascadeRequest{
 		Requested: "flash-lite",

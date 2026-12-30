@@ -456,6 +456,10 @@ func claudeDecisionFromModel(eval *cascadeEvalContext, m lsclient.ModelInfo, ali
 }
 
 func resolveClaudeCascade(models []lsclient.ModelInfo, req CascadeRequest) (CascadeDecision, error) {
+	if req.ModelsExplicit && len(models) == 0 {
+		return CascadeDecision{}, fmt.Errorf("%w: no eligible live Claude model in explicit catalog for %q", errNoGuideModel, req.Requested)
+	}
+	models = applyGuideFilterToModels(models, req.GuideAllowed)
 	effProfile := nonEmpty(strings.TrimSpace(req.ModelProfile), "claude")
 	eval := buildCascadeEvalContextWithProfile(models, req.Buckets, req.Congestion, req.Now, effProfile)
 	requestedTrim := strings.TrimSpace(req.Requested)
@@ -463,13 +467,17 @@ func resolveClaudeCascade(models []lsclient.ModelInfo, req CascadeRequest) (Casc
 
 	if placement.ShouldUseStrictPin(requestedTrim, isAuto, req.StrictPin, req.AllowSpillover) {
 		if m, ok := matchClaudeModelInCatalog(models, requestedTrim); ok {
+			if m.Disabled || !guidePermits(req.GuideAllowed, m.ModelEnum, m.Label, m.ModelEnum) {
+				return CascadeDecision{}, fmt.Errorf("%w: pinned Claude model %q is disabled or ineligible", errNoGuideModel, requestedTrim)
+			}
 			return claudeDecisionFromModel(eval, m, m.ModelEnum, "pinned", false, false, "", ""), nil
 		}
 		return CascadeDecision{}, fmt.Errorf("model %q not found in live Claude catalog", requestedTrim)
 	}
 
 	if !isAuto && !IsLiteCascadeQuery(requestedTrim) && IsClaudeModelID(requestedTrim) {
-		if m, ok := matchClaudeModelInCatalog(models, requestedTrim); ok && isCodexModelHealthy(eval, m, false) {
+		if m, ok := matchClaudeModelInCatalog(models, requestedTrim); ok && isCodexModelHealthy(eval, m, false) &&
+			guidePermits(req.GuideAllowed, m.ModelEnum, m.Label, m.ModelEnum) {
 			avoid := makeHostAvoidCheckpointSet(req.AvoidCheckpoints, InferClaudeCheckpoint)
 			if !claudeCheckpointBlocked(avoid, m) {
 				return claudeDecisionFromModel(eval, m, m.ModelEnum, "primary", false, false, "", ""), nil
@@ -481,10 +489,18 @@ func resolveClaudeCascade(models []lsclient.ModelInfo, req CascadeRequest) (Casc
 	// alias is published by the CLI and changes) must be forwarded as-is.
 	// Spilling it onto opus drops the pool request on the floor.
 	if !isAuto && !IsLiteCascadeQuery(requestedTrim) && isUnscopedClaudeAliasToken(strings.ToLower(stripClaudeEffortSuffix(requestedTrim))) {
-		if m, ok := matchClaudeModelInCatalog(models, requestedTrim); ok && isCodexModelHealthy(eval, m, false) {
-			return claudeDecisionFromModel(eval, m, m.ModelEnum, "pinned", false, false, "", ""), nil
+		if m, ok := matchClaudeModelInCatalog(models, requestedTrim); ok {
+			if m.Disabled || !guidePermits(req.GuideAllowed, m.ModelEnum, m.Label, m.ModelEnum) {
+				return CascadeDecision{}, fmt.Errorf("%w: Claude model %q is disabled or ineligible", errNoGuideModel, requestedTrim)
+			}
+			if isCodexModelHealthy(eval, m, false) {
+				return claudeDecisionFromModel(eval, m, m.ModelEnum, "pinned", false, false, "", ""), nil
+			}
 		}
 		base := stripClaudeEffortSuffix(requestedTrim)
+		if req.ModelsExplicit || !guidePermits(req.GuideAllowed, requestedTrim, "Claude "+base, requestedTrim) {
+			return CascadeDecision{}, fmt.Errorf("%w: Claude alias %q is unavailable or ineligible", errNoGuideModel, requestedTrim)
+		}
 		return claudeDecisionFromModel(eval, lsclient.ModelInfo{
 			ModelEnum: requestedTrim,
 			Label:     "Claude " + base,
@@ -530,6 +546,10 @@ func resolveClaudeCascade(models []lsclient.ModelInfo, req CascadeRequest) (Casc
 }
 
 func nextClaudeOfflineLadderTarget(currentEnum, currentLabel, currentRequested string, ladder []string) (alias, enum, label, family string, ok bool) {
+	return nextClaudeOfflineLadderTargetWithGuide(currentEnum, currentLabel, currentRequested, ladder, nil)
+}
+
+func nextClaudeOfflineLadderTargetWithGuide(currentEnum, currentLabel, currentRequested string, ladder []string, guideAllowed func(enum, label, alias string) bool) (alias, enum, label, family string, ok bool) {
 	explicitLadder := len(ladder) > 0 && !isDefaultEscalationLadder(ladder)
 	if !explicitLadder {
 		ladder = DefaultClaudeEscalationLadder
@@ -549,7 +569,7 @@ func nextClaudeOfflineLadderTarget(currentEnum, currentLabel, currentRequested s
 			(curReqBase != "" && strings.EqualFold(r, curReqBase)) {
 			for _, nr := range ladder[i+1:] {
 				cand := strings.TrimSpace(nr)
-				if cand == "" {
+				if cand == "" || !guidePermits(guideAllowed, cand, cand, cand) {
 					continue
 				}
 				return cand, cand, cand, "anthropic", true
@@ -559,7 +579,7 @@ func nextClaudeOfflineLadderTarget(currentEnum, currentLabel, currentRequested s
 	}
 	for _, nr := range ladder {
 		r := strings.TrimSpace(nr)
-		if r == "" {
+		if r == "" || !guidePermits(guideAllowed, r, r, r) {
 			continue
 		}
 		if rk, known := InferClaudeModelRank(r, r, r); (known && rk > curRank) || (!known && !strings.EqualFold(r, curID)) {
@@ -570,6 +590,10 @@ func nextClaudeOfflineLadderTarget(currentEnum, currentLabel, currentRequested s
 }
 
 func selectNextClaudeVerticalRung(req VerticalEscalationRequest) (alias, enum, label, family, note string, fallbackFrom3P, ok bool) {
+	if req.ModelsExplicit && len(req.Models) == 0 {
+		return "", "", "", "", "", false, false
+	}
+	req.Models = applyGuideFilterToModels(req.Models, req.GuideAllowed)
 	curEnum := strings.TrimSpace(req.CurrentEnum)
 	curLabel := strings.TrimSpace(req.CurrentLabel)
 	curReq := strings.TrimSpace(req.CurrentRequested)
@@ -584,7 +608,7 @@ func selectNextClaudeVerticalRung(req VerticalEscalationRequest) (alias, enum, l
 
 	if len(req.CustomLadder) > 0 && !isDefaultEscalationLadder(req.CustomLadder) {
 		if len(req.Models) == 0 {
-			al, en, lb, fam, found := nextClaudeOfflineLadderTarget(curEnum, curLabel, curReq, req.CustomLadder)
+			al, en, lb, fam, found := nextClaudeOfflineLadderTargetWithGuide(curEnum, curLabel, curReq, req.CustomLadder, req.GuideAllowed)
 			if !found {
 				return "", "", "", "", "", false, false
 			}
@@ -636,7 +660,7 @@ func selectNextClaudeVerticalRung(req VerticalEscalationRequest) (alias, enum, l
 				if (!matchedCur && rk <= curRank) || rk > maxRank {
 					continue
 				}
-				if !isCodexModelHealthy(eval, m, !pass.DisallowDegraded) {
+				if !isCodexModelHealthy(eval, m, !pass.DisallowDegraded) || !guidePermits(req.GuideAllowed, m.ModelEnum, m.Label, m.ModelEnum) {
 					continue
 				}
 				if pass.RespectAvoid && claudeCheckpointBlocked(avoid, m) {
@@ -654,7 +678,7 @@ func selectNextClaudeVerticalRung(req VerticalEscalationRequest) (alias, enum, l
 	}
 
 	if len(req.Models) == 0 {
-		al, en, lb, fam, found := nextClaudeOfflineLadderTarget(curEnum, curLabel, curReq, nil)
+		al, en, lb, fam, found := nextClaudeOfflineLadderTargetWithGuide(curEnum, curLabel, curReq, nil, req.GuideAllowed)
 		if !found {
 			return "", "", "", "", "", false, false
 		}
@@ -680,6 +704,10 @@ func selectNextClaudeVerticalRung(req VerticalEscalationRequest) (alias, enum, l
 }
 
 func selectNextClaudeAnnealRung(req AnnealingRequest, models []lsclient.ModelInfo) (alias, enum, label, family, note string, ok bool) {
+	if req.ModelsExplicit && len(models) == 0 {
+		return "", "", "", "", "", false
+	}
+	models = applyGuideFilterToModels(models, req.GuideAllowed)
 	curEnum := strings.TrimSpace(req.CurrentEnum)
 	curLabel := strings.TrimSpace(req.CurrentLabel)
 	curRank, known := InferClaudeModelRank(curLabel, curEnum, "")
@@ -700,7 +728,7 @@ func selectNextClaudeAnnealRung(req AnnealingRequest, models []lsclient.ModelInf
 		for i := len(DefaultClaudeEscalationLadder) - 1; i >= 0; i-- {
 			cand := DefaultClaudeEscalationLadder[i]
 			rk, _ := InferClaudeModelRank(cand, cand, cand)
-			if rk < curRank && rk >= minRank && !strings.EqualFold(cand, curEnum) {
+			if rk < curRank && rk >= minRank && !strings.EqualFold(cand, curEnum) && guidePermits(req.GuideAllowed, cand, cand, cand) {
 				return cand, cand, cand, "anthropic", fmt.Sprintf("claude top-down anneal R%d->R%d (%s -> %s)", curRank, rk, curDisplay, cand), true
 			}
 		}

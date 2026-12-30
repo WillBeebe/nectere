@@ -170,6 +170,10 @@ func estimateConvCtxTokens(ut *UsageTracker, convID string) int {
 }
 
 func resolveModelSpecForSwarm(query string, models []lsclient.ModelInfo, bc *BucketQuotaController) (alias, enum, label, family, bucketID string, rank int, ok bool) {
+	return resolveModelSpecForSwarmWithGuide(query, models, false, bc, nil)
+}
+
+func resolveModelSpecForSwarmWithGuide(query string, models []lsclient.ModelInfo, modelsExplicit bool, bc *BucketQuotaController, guideAllowed func(enum, label, alias string) bool) (alias, enum, label, family, bucketID string, rank int, ok bool) {
 	q := strings.TrimSpace(query)
 	if q == "" {
 		return "", "", "", "", "", 0, false
@@ -184,11 +188,11 @@ func resolveModelSpecForSwarm(query string, models []lsclient.ModelInfo, bc *Buc
 		if !matched {
 			continue
 		}
-		if m.Disabled {
+		alias = nonEmpty(cAlias, q)
+		if m.Disabled || !guidePermits(guideAllowed, m.ModelEnum, m.Label, alias) {
 			disabledInCatalog = true
 			continue
 		}
-		alias = nonEmpty(cAlias, q)
 		enum = m.ModelEnum
 		label = m.Label
 		family = nonEmpty(AutoEnrollModel(m).family, inferModelFamily(label, enum, alias))
@@ -198,7 +202,7 @@ func resolveModelSpecForSwarm(query string, models []lsclient.ModelInfo, bc *Buc
 		}
 		return alias, enum, label, family, bucketID, rank, true
 	}
-	if disabledInCatalog {
+	if disabledInCatalog || modelsExplicit {
 		return "", "", "", "", "", 0, false
 	}
 	if cEnum, cLabel, cFam, cRank, found := CanonicalModelSpec(q); found {
@@ -208,6 +212,9 @@ func resolveModelSpecForSwarm(query string, models []lsclient.ModelInfo, bc *Buc
 			}
 		}
 		alias = nonEmpty(canonicalAliasForEnum(cEnum), q)
+		if !guidePermits(guideAllowed, cEnum, cLabel, alias) {
+			return "", "", "", "", "", 0, false
+		}
 		if bc != nil {
 			bucketID = bc.BucketForModel(nonEmpty(cEnum, alias), cLabel)
 		}
@@ -224,6 +231,9 @@ func (ls *liveSwarm) activeMemberTaskGenLocked(memberName, taskName string) uint
 }
 
 func (m *Manager) resolveMemberQuotaRecovery(mem *MemberRecord, models []lsclient.ModelInfo, maxRank int, req CascadeRequest) (CascadeDecision, error) {
+	if isMemberHardPinned(mem) || (req.StrictPin && !req.AllowSpillover) {
+		return CascadeDecision{}, nil
+	}
 	if !m.isCodexMember(mem) {
 		if req.Rolling30mBurnPctPerHr == 0 && req.Buckets != nil && mem != nil {
 			if bid := m.memberBucketID(mem); bid != "" {
@@ -236,9 +246,10 @@ func (m *Manager) resolveMemberQuotaRecovery(mem *MemberRecord, models []lsclien
 		}
 		return ResolveModelWithCascadeFromModels(models, req)
 	}
-	if (mem.ExplicitModelPin && !mem.AllowSpillover) || !IsCodexModelCatalog(models) {
+	if (req.ModelsExplicit && len(models) == 0) || !IsCodexModelCatalog(models) {
 		return CascadeDecision{}, nil
 	}
+	models = applyGuideFilterToModels(models, req.GuideAllowed)
 	eval := buildCascadeEvalContext(models, req.Buckets, req.Congestion, req.Now)
 	tier := inferCodexTargetTier("auto", req)
 	current := stripCodexEffortSuffix(nonEmpty(mem.ModelEnum, mem.ModelRequested))
@@ -248,12 +259,12 @@ func (m *Manager) resolveMemberQuotaRecovery(mem *MemberRecord, models []lsclien
 			return strings.EqualFold(current, candidate.ModelEnum)
 		})
 	}
-	best, found := selectCodexModelForTier(eval, candidates, tier, req.AvoidCheckpoints)
+	best, bestEnum, found := selectCodexEligibleForTier(eval, candidates, tier, req.AvoidCheckpoints, req.GuideAllowed)
 	if !found {
 		return CascadeDecision{}, nil
 	}
 	dec := decisionFromModel(eval, best, best.ModelEnum, "codex_host_tier", true, false, "", "")
-	dec.Resolved.Enum = codexEnumWithTierEffort(best, tier)
+	dec.Resolved.Enum = bestEnum
 	return dec, nil
 }
 
@@ -306,6 +317,9 @@ func (m *Manager) handleMemberRateLimitForConversation(swarmID, memberName, expe
 		return
 	}
 	ls, err := m.getLiveShallow(swarmID)
+	if err == nil {
+		m.refreshChildEligibilitySnapshot(ls)
+	}
 	if err != nil || m.lockHydrated(ls) != nil {
 		if modelEnum != "" {
 			m.recordModel429(modelEnum, "")
@@ -358,14 +372,10 @@ func (m *Manager) handleMemberRateLimitForConversation(swarmID, memberName, expe
 		m.markAIMDTaskSlot429(swarmID, tn, ls.aggregate.Task(tn).Generation)
 	}
 	recent429s := m.recordBucket429(bid, fam)
-	if recent429s >= 2 && mem != nil && mem.State != MemberStateKilled && len(activeTasks) > 0 {
+	if recent429s >= 2 && mem != nil && mem.State != MemberStateKilled && !isMemberHardPinned(mem) && len(activeTasks) > 0 {
 		taskName := activeTasks[0]
 		models := m.recoveryModelsSnapshot()
 		if m.isCodexMember(mem) {
-			if mem.ExplicitModelPin && !mem.AllowSpillover {
-				ls.mu.Unlock()
-				return
-			}
 			expectedModel := lifecycle.ObserveMemberModel(mem)
 			expectedTask := lifecycle.VersionOf(ls.aggregate.Task(taskName))
 			ls.mu.Unlock()
@@ -375,7 +385,7 @@ func (m *Manager) handleMemberRateLimitForConversation(swarmID, memberName, expe
 			}
 			mem = ls.aggregate.Member(memberName)
 			task := ls.aggregate.Task(taskName)
-			if !expectedModel.Matches(mem) || !expectedTask.Matches(task) || task.Assignee != memberName {
+			if !expectedModel.Matches(mem) || isMemberHardPinned(mem) || !expectedTask.Matches(task) || task.Assignee != memberName {
 				ls.mu.Unlock()
 				return
 			}
@@ -458,7 +468,7 @@ func (m *Manager) handleRemoteWitnessQuotaExhaustedLocked(ls *liveSwarm, memberN
 	if mem == nil || mem.State == MemberStateKilled || mem.Transport != TransportComlink || mem.Role != RoleVerifier {
 		return
 	}
-	if count, staleModel := m.recordRemoteBucket429Locked(mem, attestedModelID); count >= 2 && !staleModel {
+	if count, staleModel := m.recordRemoteBucket429Locked(mem, attestedModelID); count >= 2 && !staleModel && !isMemberHardPinned(mem) {
 		m.tryCascadeMemberModelLocked(ls, mem, taskName, m.recoveryModelsSnapshot())
 	}
 }
@@ -475,7 +485,7 @@ func (m *Manager) handleRemoteWorkerQuotaExhaustedLocked(ls *liveSwarm, memberNa
 	if mem == nil || mem.State == MemberStateKilled || mem.Transport != TransportComlink || mem.Role == RoleVerifier {
 		return
 	}
-	if count, staleModel := m.recordRemoteBucket429Locked(mem, attestedModelID); count >= 2 && !staleModel && !(mem.ExplicitModelPin && !mem.AllowSpillover) {
+	if count, staleModel := m.recordRemoteBucket429Locked(mem, attestedModelID); count >= 2 && !staleModel && !isMemberHardPinned(mem) {
 		m.tryCascadeMemberModelLocked(ls, mem, taskName, m.recoveryModelsSnapshot())
 	}
 }
@@ -490,7 +500,7 @@ func (m *Manager) maybeCascadeRemoteWorkerForDispatchLocked(ls *liveSwarm, mem *
 	if mem == nil || mem.State == MemberStateKilled || mem.Transport != TransportComlink || mem.Role == RoleVerifier {
 		return false
 	}
-	if mem.ExplicitModelPin && !mem.AllowSpillover {
+	if isMemberHardPinned(mem) {
 		return false
 	}
 	bid := m.memberBucketID(mem)
@@ -584,9 +594,13 @@ func (m *Manager) maybeApplyVerifierTieringLocked(ls *liveSwarm, mem *MemberReco
 	hasPriorDissent := rec.CodeReworkCount > 0 || slices.ContainsFunc(rec.Reviews, func(r ReviewRecord) bool { return r.Dissent })
 
 	models := m.recoveryModelsSnapshot()
+	codex := m.isCodexMember(mem)
+	guideAllowed := memberGuidePredicateLocked(ls, mem, rec, codex, false)
+	modelsExplicit := len(models) > 0
+	models = applyGuideFilterToModels(models, guideAllowed)
 	catalogHasModel := func(enum string) bool {
 		if len(models) == 0 {
-			return true
+			return !modelsExplicit
 		}
 		for _, cand := range models {
 			if strings.EqualFold(strings.TrimSpace(cand.ModelEnum), strings.TrimSpace(enum)) && !cand.Disabled {
@@ -610,7 +624,7 @@ func (m *Manager) maybeApplyVerifierTieringLocked(ls *liveSwarm, mem *MemberReco
 		if len(models) > 0 {
 			lowRef := prof.threePVerifierAliasForTier(fam, CostTierStandard)
 			lowRank := InferModelCostRank(lowRef, lowRef, lowRef)
-			if fbRes, fbAlias, fbOk := GoogleFallbackFor3P(lowRank, ls.activeWorkerCheckpointsLocked(rec.Name), models, m.bucketCtrl, m.CongestionSnapshot()); fbOk && fbRes.Enum != "" {
+			if fbRes, fbAlias, fbOk := googleFallbackFor3PWithGuide(lowRank, ls.activeWorkerCheckpointsLocked(rec.Name), models, modelsExplicit, m.bucketCtrl, m.CongestionSnapshot(), guideAllowed); fbOk && fbRes.Enum != "" {
 				fbBid := m.bucketCtrl.BucketForModel(nonEmpty(fbRes.Enum, fbAlias), fbRes.Label)
 				if fbBid == "" || !m.bucketCtrl.IsBucketFrozen(fbBid) {
 					newAlias = nonEmpty(fbAlias, fbRes.Enum)
@@ -636,7 +650,7 @@ func (m *Manager) maybeApplyVerifierTieringLocked(ls *liveSwarm, mem *MemberReco
 	}
 
 	if !found && targetAlias != "" {
-		a, e, l, f, b, r, ok := resolveModelSpecForSwarm(targetAlias, models, m.bucketCtrl)
+		a, e, l, f, b, r, ok := resolveModelSpecForSwarmWithGuide(targetAlias, models, modelsExplicit, m.bucketCtrl, guideAllowed)
 		if !ok || !catalogHasModel(e) {
 			return false
 		}
@@ -648,7 +662,9 @@ func (m *Manager) maybeApplyVerifierTieringLocked(ls *liveSwarm, mem *MemberReco
 	if !found || newEnum == "" || strings.EqualFold(newEnum, mem.ModelEnum) {
 		return false
 	}
-	if checkMemberModelGuideLocked(ls, mem, rec.Name, newEnum, newLabel, newAlias) != nil {
+	cand := buildCandidateMember(mem, newEnum, newLabel, newAlias)
+	if checkEligibility(ls.reviewEligibilityLocked(&cand, rec), RoleVerifier) != nil ||
+		checkMemberCandidateEligibilityLocked(ls, mem, rec, codex, isGoogleFallback, false, newEnum, newLabel, newAlias) != nil {
 		return false
 	}
 
@@ -731,7 +747,7 @@ func (m *Manager) maybeCascadeRemoteVerifierForDispatchLocked(ls *liveSwarm, mem
 		return false
 	}
 	bid := m.memberBucketID(mem)
-	if bid != "" && (m.bucketCtrl.Recent429Count(bid) >= 2 || m.bucketCtrl.IsBucketFrozen(bid)) {
+	if !isMemberHardPinned(mem) && bid != "" && (m.bucketCtrl.Recent429Count(bid) >= 2 || m.bucketCtrl.IsBucketFrozen(bid)) {
 		if switched, _ := m.tryCascadeMemberModelLocked(ls, mem, taskName, m.recoveryModelsSnapshot()); switched {
 			return true
 		}
@@ -751,7 +767,7 @@ func (m *Manager) maybeCascadeLocalVerifierForDispatchLocked(ls *liveSwarm, mem 
 	}
 	switched := false
 	bid := m.memberBucketID(mem)
-	if bid != "" && (m.bucketCtrl.Recent429Count(bid) >= 2 || m.bucketCtrl.IsBucketFrozen(bid)) {
+	if !isMemberHardPinned(mem) && bid != "" && (m.bucketCtrl.Recent429Count(bid) >= 2 || m.bucketCtrl.IsBucketFrozen(bid)) {
 		if ok, _ := m.tryCascadeMemberModelLocked(ls, mem, taskName, m.recoveryModelsSnapshot()); ok {
 			switched = true
 		}

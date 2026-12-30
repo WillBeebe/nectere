@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/placement"
 )
@@ -134,4 +135,78 @@ func resolveSpawnAllowSpillover(in spawnCascadeSpillInput) bool {
 		StrictCrossFamily: in.RequireStrictCrossFamily, CodexCatalog: in.CodexCatalog,
 	})
 	return err == nil && res.Ruling == "grant" && res.Value
+}
+
+func (p memberPinPolicy) fallbackPermittedByPin(codex bool) bool {
+	if p.StrictPin || p.ForceStrictNoSpill {
+		return false
+	}
+	if p.ExplicitPin {
+		return p.persistedAllowSpillover(codex)
+	}
+	return true
+}
+
+// applyToEligibilityOptions monotonically folds pin and spillover constraints
+// into opt; it can only tighten StrictPin/FallbackAllowed.
+func (p memberPinPolicy) applyToEligibilityOptions(opt *eligibilityOptions, codex, isFallback bool) {
+	if opt == nil {
+		return
+	}
+	if p.StrictPin || p.ForceStrictNoSpill {
+		opt.StrictPin = true
+	}
+	if isFallback {
+		opt.IsFallback = true
+	}
+	if !p.fallbackPermittedByPin(codex) {
+		f := false
+		opt.FallbackAllowed = &f
+	}
+}
+
+func isMemberHardPinned(mem *MemberRecord) bool {
+	return mem != nil && mem.ExplicitModelPin && !mem.AllowSpillover
+}
+
+func applyMemberPinToEligibilityOptions(mem *MemberRecord, opt *eligibilityOptions, codex, isFallback bool) {
+	if opt == nil || mem == nil {
+		if opt != nil && isFallback {
+			opt.IsFallback = true
+		}
+		return
+	}
+	p := memberPinPolicy{
+		ExplicitPin:    mem.ExplicitModelPin,
+		StrictPin:      mem.ExplicitModelPin && !mem.AllowSpillover,
+		AllowSpillover: mem.AllowSpillover,
+	}
+	if p.ExplicitPin && !p.StrictPin && IsWorkerLikeRole(mem.Role) {
+		p.SoftWorkerPin = true
+	}
+	p.applyToEligibilityOptions(opt, codex, isFallback)
+}
+
+// evaluateMemberPinPolicyWithEligibility runs evaluateMemberPinPolicy and checks
+// the resulting StrictPin/FallbackAllowed facts via fari/model-eligibility/v1.
+func evaluateMemberPinPolicyWithEligibility(in memberPinPolicyInput, work modelguide.Work, mem *MemberRecord, task *TaskRecord, opt eligibilityOptions, codex, isFallback bool, names ...string) (memberPinPolicy, model.PinDecision, modelguide.EligibilityDecision, error) {
+	p, pinDec, err := evaluateMemberPinPolicy(in)
+	if err != nil {
+		return memberPinPolicy{}, model.PinDecision{}, modelguide.EligibilityDecision{}, err
+	}
+	p.applyToEligibilityOptions(&opt, codex, isFallback)
+	return p, pinDec, evaluateEligibilityDecision(work, mem, task, opt, names...), nil
+}
+
+// resolveSpawnAllowSpilloverWithEligibility requires both the pin policy and
+// fari/model-eligibility/v1 to permit a fallback/spillover transition.
+func resolveSpawnAllowSpilloverWithEligibility(in spawnCascadeSpillInput, work modelguide.Work, task *TaskRecord, opt eligibilityOptions, names ...string) (bool, modelguide.EligibilityDecision) {
+	allow := resolveSpawnAllowSpillover(in)
+	if !allow {
+		f := false
+		opt.FallbackAllowed = &f
+	}
+	in.Policy.applyToEligibilityOptions(&opt, in.CodexCatalog, true)
+	dec := evaluateEligibilityDecision(work, nil, task, opt, names...)
+	return allow && dec.Allowed, dec
 }

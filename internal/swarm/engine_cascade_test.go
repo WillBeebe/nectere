@@ -223,8 +223,8 @@ func TestCascadeEngine_429RecordsBucketAndAIMDDecreaseWithoutSlotLeak(t *testing
 	mgr.SetTimingForTests(50*time.Millisecond, 10*time.Millisecond)
 	h := &testHarness{t: t, ctx: context.Background(), ls: rlLS.testFakeLS, mgr: mgr}
 	f := h.initSwarm("conv-coord-429", "429 AIMD", "429 plumbing and spillover", func(r *InitSwarmRequest) { r.AutoDispatch = boolPtr(false) })
-	// Pin w-429 onto synthBucketAlpha at spawn; non-Codex >=2 429 recovery in
-	// tryCascadeMemberModelLocked still cascades off the rate-limited bucket.
+	// Pin w-429 onto synthBucketAlpha at spawn; hard-pinned members record 429s
+	// and AIMD window decreases without spilling off their pinned bucket.
 	w := spawnParked(f, "w-429", RoleWorker, "alpha-high", func(r *SpawnMemberRequest) { r.StrictModelPin = true })
 	wantTrue(t, w.ExplicitModelPin && !w.AllowSpillover, "expected hard pin on w-429: %+v", w)
 	wantEq(t, w.BucketID, synthBucketAlpha, "BucketID")
@@ -241,10 +241,26 @@ func TestCascadeEngine_429RecordsBucketAndAIMDDecreaseWithoutSlotLeak(t *testing
 	waitFor(t, 2*time.Second, "Recent429Count >= 1", func() bool { return mgr.BucketController().Recent429Count(synthBucketAlpha) >= 1 })
 	mgr.handleMemberRateLimit(f.id, w.Name, w.ModelEnum)
 	wantTrue(t, mgr.BucketController().Recent429Count(synthBucketAlpha) >= 2, "Recent429Count want >= 2")
-	wantTrue(t, f.state().Members[w.Name].BucketID != synthBucketAlpha, "expected >=2 429s to trigger horizontal spillover off %s", synthBucketAlpha)
+	wantEq(t, f.state().Members[w.Name].BucketID, synthBucketAlpha, "hard-pinned w-429 stays on pinned bucket after >=2 429s")
 	f.report(w.Name, "t_429", "done")
 	if stAfter, ok := mgr.BucketController().Status(synthBucketAlpha); !ok || stAfter.InFlight != 0 || stAfter.Window >= stBefore.Window {
 		t.Fatalf("expected InFlight=0 and decreased window (<%d), got ok=%v st=%+v", stBefore.Window, ok, stAfter)
+	}
+	// Soft-pinned worker (AllowSpillover=true) still cascades off its bucket on >=2 429s.
+	softStartBucket := wSoft.BucketID
+	f.task("t_429_soft", "429 soft spillover")
+	if cr, err := mgr.ClaimNextReady(ClaimTaskRequest{SwarmID: f.id, CallerConvID: wSoft.ConversationID}); err != nil || !cr.Claimed {
+		t.Fatalf("ClaimNextReady soft: cr=%+v err=%v", cr, err)
+	}
+	stSoftBefore, ok := mgr.BucketController().Status(softStartBucket)
+	wantTrue(t, ok && stSoftBefore.InFlight == 1, "expected soft InFlight=1, got ok=%v st=%+v", ok, stSoftBefore)
+	mgr.handleMemberRateLimit(f.id, wSoft.Name, wSoft.ModelEnum)
+	mgr.handleMemberRateLimit(f.id, wSoft.Name, wSoft.ModelEnum)
+	wantTrue(t, mgr.BucketController().Recent429Count(softStartBucket) >= 2, "soft Recent429Count want >= 2")
+	wantTrue(t, f.state().Members[wSoft.Name].BucketID != softStartBucket, "expected >=2 429s to trigger horizontal spillover off %s", softStartBucket)
+	f.report(wSoft.Name, "t_429_soft", "done")
+	if stSoftAfter, ok := mgr.BucketController().Status(softStartBucket); !ok || stSoftAfter.InFlight != 0 || stSoftAfter.Window >= stSoftBefore.Window {
+		t.Fatalf("expected soft InFlight=0 and decreased window (<%d), got ok=%v st=%+v", stSoftBefore.Window, ok, stSoftAfter)
 	}
 }
 
