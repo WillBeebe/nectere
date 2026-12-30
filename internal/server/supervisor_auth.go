@@ -23,8 +23,40 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/activeconv"
 	"github.com/WillBeebe/nectere/v2/internal/execauth"
 	"github.com/WillBeebe/nectere/v2/internal/mcp"
+	"github.com/WillBeebe/nectere/v2/internal/reviewhttp"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
+
+type (
+	// SupervisorRouteGateInput aliases the Fari-generated policy input in reviewhttp.
+	SupervisorRouteGateInput = reviewhttp.SupervisorRouteGateInput
+	// SupervisorRouteGateResult aliases the Fari-generated policy result in reviewhttp.
+	SupervisorRouteGateResult = reviewhttp.SupervisorRouteGateResult
+	// SingleWriterReviewGuardInput aliases the Fari-generated policy input in reviewhttp.
+	SingleWriterReviewGuardInput = reviewhttp.SingleWriterReviewGuardInput
+	// SingleWriterReviewGuardResult aliases the Fari-generated policy result in reviewhttp.
+	SingleWriterReviewGuardResult = reviewhttp.SingleWriterReviewGuardResult
+)
+
+// DefaultSupervisorRouteGateInput forwards to reviewhttp.DefaultSupervisorRouteGateInput.
+func DefaultSupervisorRouteGateInput() SupervisorRouteGateInput {
+	return reviewhttp.DefaultSupervisorRouteGateInput()
+}
+
+// SupervisorRouteGate forwards to reviewhttp.SupervisorRouteGate.
+func SupervisorRouteGate(in SupervisorRouteGateInput) (SupervisorRouteGateResult, error) {
+	return reviewhttp.SupervisorRouteGate(in)
+}
+
+// DefaultSingleWriterReviewGuardInput forwards to reviewhttp.DefaultSingleWriterReviewGuardInput.
+func DefaultSingleWriterReviewGuardInput() SingleWriterReviewGuardInput {
+	return reviewhttp.DefaultSingleWriterReviewGuardInput()
+}
+
+// SingleWriterReviewGuard forwards to reviewhttp.SingleWriterReviewGuard.
+func SingleWriterReviewGuard(in SingleWriterReviewGuardInput) (SingleWriterReviewGuardResult, error) {
+	return reviewhttp.SingleWriterReviewGuard(in)
+}
 
 const (
 	// PrincipalEventumdSupervisor identifies the external Eventum supervisor
@@ -389,16 +421,7 @@ func extractRequestCredentials(r *http.Request) (singleToken string, presented [
 }
 
 func sanitizeFariPrincipal(raw string) string {
-	trimmed := strings.TrimSpace(raw)
-	if len(trimmed) > 128 {
-		return "!"
-	}
-	for i := 0; i < len(trimmed); i++ {
-		if trimmed[i] < 0x20 || trimmed[i] > 0x7e {
-			return "!"
-		}
-	}
-	return trimmed
+	return reviewhttp.SanitizePrincipal(raw)
 }
 
 type routeClassification struct {
@@ -521,25 +544,8 @@ func (s *Server) supervisorOuterGate(w http.ResponseWriter, r *http.Request) (*h
 
 	// Non-supervisor token path: still enforce SingleWriterReviewGuard and
 	// server-side budgets on /api/review-port/repairs before s.mux!
-	if r.URL.Path == "/api/review-port/repairs" && r.Method == http.MethodPost {
-		kind, bearerTok, hasBearer := strings.Cut(strings.TrimSpace(r.Header.Get("Authorization")), " ")
-		if !hasBearer || !strings.EqualFold(kind, "Bearer") || !s.isTokenValid(strings.TrimSpace(bearerTok)) {
-			return r, false // let legacy handler return 401 cleanly
-		}
-		principal := sanitizeFariPrincipal(r.Header.Get(evnectere.HeaderReviewPrincipal))
-		if principal != "" && s.cfg.Supervisor != nil {
-			guardRes, err := SingleWriterReviewGuard(SingleWriterReviewGuardInput{
-				HasSupervisor: true,
-				InProcess:     s.cfg.Supervisor.InProcess(),
-				Principal:     principal,
-				IsMutation:    true,
-			})
-			if err != nil || guardRes.Value != "allow" {
-				writeReviewPortError(w, http.StatusForbidden, contract.NewError(contract.ErrKindDenied, contract.ReasonUnauthorized, "single-writer guard forbids caller principal"))
-				return r, true
-			}
-		}
-		if s.handleGuardedAdminReviewRepair(w, r) {
+	if r.URL != nil && r.URL.Path == "/api/review-port/repairs" && r.Method == http.MethodPost {
+		if reviewhttp.GuardAdminReviewRepair(w, r, s.reviewGuardConfig()) {
 			return r, true
 		}
 	}

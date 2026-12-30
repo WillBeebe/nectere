@@ -21,7 +21,7 @@ bin/nectere-voice -nectere "$NECTERE_URL" -swarm "$SWARM_ID" \
 
 Supply one JSON object per line. Use `-` in place of the file for standard input. The still and video frames are 64 × 36 grayscale bytes. Each audio block is 320 mono signed 16-bit little-endian samples at 16 kHz. Encode media bytes as base64 in `data`. Supply one `still`, two `video` and two `audio` observations using slots 0 and 1 for video and audio. Send `caption` with `text` set to `together` or `apart` and a positive `revision`. A draft uses `partial: true`. End with `{"kind":"finish"}` or `{"kind":"cancel"}`. The [packaged test](../internal/mcp/packaged_conversation_test.go) shows a full input sequence.
 
-Only a verified final yes can hold the selected task. Check `applied` and `checkpoint` in the last response. If delivery of that response fails, read back the task before making another attempt. The ordinary voice and transcript commands keep their existing behavior.
+Only a verified final yes can hold the selected task. Check `applied` and `checkpoint` in the last response. If delivery of that response fails, read back the task before making another attempt. The ordinary voice and transcript commands keep their existing behavior, and both stock and enhanced `nectere-voice` builds share this invocation (see [Voice Distributions](voice-distributions.md)).
 
 ### Run the local example
 

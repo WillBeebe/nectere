@@ -10,6 +10,10 @@ Keep a copy of your last verified, working bundle. Finish active work before res
 
 Four-track [Fari 5 calls](fari.md#run-a-four-track-fari-5-call) remain opt-in. The operator selects the swarm and task. Only a verified final yes can apply a hold. If the response is lost, read the task state before deciding whether to try again.
 
+### Voice distributions
+
+Standard plugin bundles ship the **stock** `nectere-voice` binary (no `ada-conversation` dependency; `-adapter=ada-conversation` exits `3` before side effects). An optional **enhanced** `nectere-voice` binary from `github.com/WillBeebe/nectere/voice` can be assembled into a separate `dist/enhanced/` bundle with a verified versioned manifest. See [Voice Distributions](voice-distributions.md) for build, staging, verification, install, and whole-bundle rollback steps.
+
 ## Go consumers
 
 The root module now uses `github.com/WillBeebe/nectere/v2`. Select the current release with `go get github.com/WillBeebe/nectere/v2@v2.9.0` (or `@v2.0.0` for the initial v2 baseline), update imports, run `go mod tidy` and test the consuming module.

@@ -3,7 +3,6 @@ module github.com/WillBeebe/nectere/v2
 go 1.27.0
 
 require (
-	github.com/WillBeebe/ada-conversation v0.2.1
 	github.com/WillBeebe/comlink v1.9.0
 	github.com/WillBeebe/eventum v0.6.3
 	github.com/WillBeebe/fabrica v0.2.2

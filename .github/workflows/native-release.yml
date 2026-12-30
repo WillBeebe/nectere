@@ -79,6 +79,8 @@ jobs:
     timeout-minutes: 30
     env:
       GOWORK: 'off'
+      NECTERE_VOICE_FLAVOR: stock
+      NECTERE_VOICE_RESOLUTION: standalone
       TARGET: ${{ matrix.target }}
       FARI_SUM: 6e6546ae83f23df9c7683eb9e400b80ed02d1dd02d3e1845ceefa38467276915
       COMLINK_SUM: 213870870e2b5aa34c2fd751912536717861e1d938212b3bff4092a4faf9e8c3
@@ -194,6 +196,7 @@ jobs:
 
           run_nectere() (
             set -euo pipefail
+            echo "Voice distribution: flavor=${NECTERE_VOICE_FLAVOR} resolution=${NECTERE_VOICE_RESOLUTION}"
             cd nectere
             require_tests() (
               set -euo pipefail
@@ -202,7 +205,7 @@ jobs:
               go test -mod=readonly -count=1 -json "$@" | tee "$jsonl" | jq -jr 'select(.Output) | .Output'
               jq -es 'any(.[]; .Test and .Action == "pass") and all(.[]; .Action != "skip" and .Action != "fail")' "$jsonl"
             )
-            require_tests "$RUNNER_TEMP/results-conv.jsonl" ./internal/conversation/caption ./internal/conversation/timing ./cmd/nectere-voice ./internal/voicegraph/timingapi \
+            require_tests "$RUNNER_TEMP/results-conv.jsonl" ./internal/conversation/caption ./internal/conversation/timing ./internal/turnwire ./voicecli ./cmd/nectere-voice ./internal/voicegraph/timingapi \
               > "$RUNNER_TEMP/nectere-conv.log" 2>&1 &
             pid_conv=$!
             require_tests "$RUNNER_TEMP/results-server.jsonl" -run '^TestFari5' ./internal/server \
@@ -250,7 +253,9 @@ jobs:
           unpacked=$(mktemp -d "$RUNNER_TEMP/nectere.XXXXXX")
           tar -xzf "dist/nectere-$TARGET.tar.gz" -C "$unpacked"
           results="$RUNNER_TEMP/results-packaged.jsonl"
+          echo "Voice distribution: flavor=${NECTERE_VOICE_FLAVOR} resolution=${NECTERE_VOICE_RESOLUTION}"
           NECTERE_SMOKE_PLUGIN_ROOT="$unpacked/nectere" \
+            NECTERE_SMOKE_VOICE_FLAVOR="${NECTERE_VOICE_FLAVOR}" \
             go test -count=1 -timeout 5m -json -run '^TestPackagedFari5Conversation$' ./internal/mcp \
             | tee "$results" | jq -jr 'select(.Output) | .Output'
           jq -es 'any(.[]; .Test == "TestPackagedFari5Conversation" and .Action == "pass")

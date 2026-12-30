@@ -14,8 +14,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	adaturn "github.com/WillBeebe/ada-conversation/turn"
 )
 
 const (
@@ -40,8 +38,8 @@ var sharedVoiceHTTPClient = &http.Client{
 }
 
 // AdaConfig configures the audio transcription and optional semantic-parse client
-// backed by ada.containerlabs.io, a local STT server (e.g. whisper.cpp), or an
-// opt-in reusable ada-conversation engine / checked loopback HTTP transport.
+// backed by ada.containerlabs.io, a local STT server (e.g. whisper.cpp), a checked
+// loopback HTTP ada-conversation transport, or a bounded LocalTranscriber func.
 type AdaConfig struct {
 	BaseURL      string
 	AudioBaseURL string
@@ -51,32 +49,32 @@ type AdaConfig struct {
 	HTTPClient   *http.Client
 
 	// AdapterMode selects "legacy" (default), "ada-conversation", or "auto".
-	// Leaving AdapterMode empty keeps legacy behavior unless ConversationEngine
-	// or ConversationURL is explicitly supplied.
-	AdapterMode        string
-	ConversationURL    string
-	ConversationToken  string
-	ConversationEngine *adaturn.Engine
-	FallbackToLegacy   bool
+	// Leaving AdapterMode empty keeps legacy behavior unless ConversationURL
+	// or LocalTranscriber is explicitly supplied.
+	AdapterMode       string
+	ConversationURL   string
+	ConversationToken string
+	LocalTranscriber  LocalTranscriber
+	FallbackToLegacy  bool
 }
 
 // AdaClient calls ada.containerlabs.io (or a local whisper.cpp server when
-// AudioBaseURL / NECTERE_VOICE_STT_URL is configured), or an opt-in reusable
-// ada-conversation runtime for low-latency audio transcription and optional
-// fallback graph-edit parsing.
+// AudioBaseURL / NECTERE_VOICE_STT_URL is configured), a checked loopback HTTP
+// ada-conversation endpoint, or a bounded LocalTranscriber for low-latency
+// audio transcription and optional fallback graph-edit parsing.
 type AdaClient struct {
-	mu                 sync.RWMutex
-	baseURL            string
-	audioBaseURL       string
-	apiKey             string
-	audioModel         string
-	chatModel          string
-	httpClient         *http.Client
-	adapterMode        string
-	conversationURL    string
-	conversationToken  string
-	conversationEngine *adaturn.Engine
-	fallbackToLegacy   bool
+	mu                sync.RWMutex
+	baseURL           string
+	audioBaseURL      string
+	apiKey            string
+	audioModel        string
+	chatModel         string
+	httpClient        *http.Client
+	adapterMode       string
+	conversationURL   string
+	conversationToken string
+	localTranscriber  LocalTranscriber
+	fallbackToLegacy  bool
 }
 
 // NewAdaClient resolves configuration from overrides and environment variables
@@ -145,20 +143,20 @@ func NewAdaClient(cfg AdaConfig) *AdaClient {
 	if convToken == "" {
 		convToken = strings.TrimSpace(os.Getenv("NECTERE_VOICE_CONVERSATION_TOKEN"))
 	}
-	mode := normalizeAdapterMode(cfg.AdapterMode, convURL, cfg.ConversationEngine)
+	mode := normalizeAdapterMode(cfg.AdapterMode, convURL, cfg.LocalTranscriber != nil)
 
 	return &AdaClient{
-		baseURL:            baseURL,
-		audioBaseURL:       audioBaseURL,
-		apiKey:             apiKey,
-		audioModel:         audioModel,
-		chatModel:          chatModel,
-		httpClient:         hc,
-		adapterMode:        mode,
-		conversationURL:    convURL,
-		conversationToken:  convToken,
-		conversationEngine: cfg.ConversationEngine,
-		fallbackToLegacy:   cfg.FallbackToLegacy,
+		baseURL:           baseURL,
+		audioBaseURL:      audioBaseURL,
+		apiKey:            apiKey,
+		audioModel:        audioModel,
+		chatModel:         chatModel,
+		httpClient:        hc,
+		adapterMode:       mode,
+		conversationURL:   convURL,
+		conversationToken: convToken,
+		localTranscriber:  cfg.LocalTranscriber,
+		fallbackToLegacy:  cfg.FallbackToLegacy,
 	}
 }
 

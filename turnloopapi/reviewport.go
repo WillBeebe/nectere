@@ -7,9 +7,10 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	evnectere "github.com/WillBeebe/eventum/adapter/nectere"
-	"github.com/WillBeebe/nectere/v2/internal/server"
+	"github.com/WillBeebe/nectere/v2/internal/reviewhttp"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -28,14 +29,16 @@ type LocalSwarm struct {
 	CoordinatorConvID  string
 }
 
-// ReviewHost wraps Nectere's real swarm.Manager and HTTP server.Server Watch &
-// Repair Port routes backed by persistent files in dataDir.
+// ReviewHost wraps Nectere's real swarm.Manager and dedicated review-only HTTP
+// Watch & Repair Port handlers backed by persistent files in dataDir.
 type ReviewHost struct {
 	dataDir string
 	mgr     *swarm.Manager
 
 	mu      sync.Mutex
-	servers []*server.Server
+	effects *reviewhttp.EffectStore
+	nextID  uint64
+	closers map[uint64]func()
 	swarms  map[string]LocalSwarm
 	closed  bool
 }
@@ -53,11 +56,12 @@ func OpenReviewHost(dataDir string) (*ReviewHost, error) {
 	return &ReviewHost{
 		dataDir: dir,
 		mgr:     mgr,
+		closers: make(map[uint64]func()),
 		swarms:  make(map[string]LocalSwarm),
 	}, nil
 }
 
-// Close shuts down any created HTTP servers and closes the underlying swarm.Manager.
+// Close marks any created HTTP handlers closed and closes the underlying swarm.Manager.
 func (h *ReviewHost) Close() error {
 	if h == nil {
 		return nil
@@ -68,12 +72,12 @@ func (h *ReviewHost) Close() error {
 		return nil
 	}
 	h.closed = true
-	srvs := h.servers
-	h.servers = nil
+	closers := h.closers
+	h.closers = nil
 	h.mu.Unlock()
 
-	for _, srv := range srvs {
-		srv.Close()
+	for _, closeFn := range closers {
+		closeFn()
 	}
 	if h.mgr != nil {
 		h.mgr.Close()
@@ -89,27 +93,51 @@ func (h *ReviewHost) ReviewPort() evnectere.ReviewPort {
 	return h.mgr.ReviewPort()
 }
 
-// NewHTTPHandler constructs Nectere's real authenticated HTTP server mounting
-// /api/review-port/* against this host's live swarm.Manager.
+// NewHTTPHandler constructs a dedicated authenticated review-only HTTP handler
+// mounting only the five /api/review-port/* routes against this host's live
+// swarm.Manager, wrapped with the shared security headers and guarded repair
+// fence/budget middleware. Sibling handlers share one host-owned durable
+// EffectStore (initialized once for h.dataDir) while keeping bearer token,
+// allowlist, and close lifecycle independent. The returned close function is
+// idempotent and does not close the host's swarm.Manager.
 func (h *ReviewHost) NewHTTPHandler(bearerToken string, allowedPrincipals map[string][]string) (http.Handler, func(), error) {
 	if h == nil || h.mgr == nil {
 		return nil, nil, errors.New("turnloopapi: review host is nil")
 	}
-	srv := server.New(server.Config{
-		DataDir:                     h.dataDir,
-		Token:                       bearerToken,
-		Swarms:                      h.mgr,
-		ReviewPortAllowedPrincipals: allowedPrincipals,
-	})
 	h.mu.Lock()
 	if h.closed {
 		h.mu.Unlock()
-		srv.Close()
 		return nil, nil, errors.New("turnloopapi: review host closed")
 	}
-	h.servers = append(h.servers, srv)
+	if h.effects == nil {
+		h.effects = reviewhttp.NewEffectStore(h.dataDir, nil)
+	}
+	handler, rawClose := reviewhttp.NewHandler(reviewhttp.HandlerConfig{
+		Port:              h.mgr.ReviewPort(),
+		BearerToken:       bearerToken,
+		AllowedPrincipals: allowedPrincipals,
+		ValidateToken: func(got string) bool {
+			return reviewhttp.ValidateToken(got, bearerToken, "", time.Time{})
+		},
+		Effects: h.effects,
+	})
+	h.nextID++
+	id := h.nextID
+	var once sync.Once
+	closeFn := func() {
+		once.Do(func() {
+			rawClose()
+			h.mu.Lock()
+			delete(h.closers, id)
+			h.mu.Unlock()
+		})
+	}
+	if h.closers == nil {
+		h.closers = make(map[uint64]func())
+	}
+	h.closers[id] = rawClose
 	h.mu.Unlock()
-	return srv.Handler(), srv.Close, nil
+	return handler, closeFn, nil
 }
 
 // InitLocalSwarm initializes one real local Nectere swarm with a worker and

@@ -271,6 +271,10 @@ var reviewedDeps = []struct{ name, version string }{
 }
 
 func verifyBinaryInfo(repoRoot, command string, info BuildInfoJSON, expectedSettings map[string]string, manifests []ExtManifest) error {
+	return verifyBinaryInfoWithVoice(repoRoot, command, info, expectedSettings, manifests, resolvedVoiceSpec{flavor: VoiceFlavorStock})
+}
+
+func verifyBinaryInfoWithVoice(repoRoot, command string, info BuildInfoJSON, expectedSettings map[string]string, manifests []ExtManifest, voice resolvedVoiceSpec) error {
 	cp, err := cipolicy.ResolveCommandPolicy(roleForCommand(command))
 	if err != nil {
 		return err
@@ -285,7 +289,7 @@ func verifyBinaryInfo(repoRoot, command string, info BuildInfoJSON, expectedSett
 			Replace bool
 		}, len(info.Deps))
 		for _, d := range info.Deps {
-			hasReplace := len(bytes.TrimSpace(d.Replace)) > 0 && string(bytes.TrimSpace(d.Replace)) != "null"
+			hasReplace := hasReplaceDirective(d)
 			deps[d.Path] = struct {
 				Version string
 				Replace bool
@@ -299,6 +303,15 @@ func verifyBinaryInfo(repoRoot, command string, info BuildInfoJSON, expectedSett
 		}
 	}
 
+	isEnhancedVoice := command == VoiceBinaryName && voice.flavor == VoiceFlavorEnhanced
+	if cp.ModuleKind() == cipolicy.ModuleKindModNectereV2 && !isEnhancedVoice {
+		for _, d := range info.Deps {
+			if d.Path == adaConversationModulePath {
+				return fmt.Errorf("%s must not link %s (%s)", command, adaConversationModulePath, d.Version)
+			}
+		}
+	}
+
 	var module string
 	switch cp.ModuleKind() {
 	case cipolicy.ModuleKindModNectereV2:
@@ -308,6 +321,16 @@ func verifyBinaryInfo(repoRoot, command string, info BuildInfoJSON, expectedSett
 	case cipolicy.ModuleKindModClaudeTUI:
 		module = "nectere/claude/tui"
 	}
+	if isEnhancedVoice {
+		if err := verifyVoiceBuildInfo(info, VoiceFlavorEnhanced, voice.manifest); err != nil {
+			return err
+		}
+		module = "nectere/voice"
+	} else if command == VoiceBinaryName {
+		if err := verifyVoiceBuildInfo(info, VoiceFlavorStock, nil); err != nil {
+			return err
+		}
+	}
 	wantPath := "github.com/WillBeebe/" + module + "/cmd/" + command
 	if info.Path != wantPath {
 		return fmt.Errorf("%s contains the wrong command: %s", command, info.Path)
@@ -316,6 +339,18 @@ func verifyBinaryInfo(repoRoot, command string, info BuildInfoJSON, expectedSett
 	merged := make(map[string]string, len(expectedSettings)+2)
 	for k, v := range expectedSettings {
 		merged[k] = v
+	}
+	if isEnhancedVoice {
+		if _, needRev := merged["vcs.revision"]; needRev && voice.manifest.VCSRevision == "" {
+			return errors.New("enhanced nectere-voice manifest missing vcs_revision")
+		}
+		if voice.manifest.VCSRevision != "" {
+			merged["vcs.revision"] = voice.manifest.VCSRevision
+			merged["vcs.modified"] = "false"
+		} else {
+			delete(merged, "vcs.revision")
+			delete(merged, "vcs.modified")
+		}
 	}
 	if cp.NeedsExternalRev() {
 		var revisions []string
@@ -568,8 +603,12 @@ func baseSettings(targetOS, arch, revision string) map[string]string {
 	return settings
 }
 
-// VerifyArchive inspects a <host>-<os>-<arch>.tar.gz archive.
+// VerifyArchive inspects a stock <host>-<os>-<arch>.tar.gz archive.
 func VerifyArchive(repoRoot, distDir, host, targetOS, arch, revision, extBin string, binWorkers int, bundleDocs []string, manifests []ExtManifest, deps Deps, printMu *sync.Mutex, stdout io.Writer) error {
+	return verifyArchiveWithVoice(repoRoot, distDir, host, targetOS, arch, revision, extBin, binWorkers, bundleDocs, manifests, deps, resolvedVoiceSpec{flavor: VoiceFlavorStock}, printMu, stdout)
+}
+
+func verifyArchiveWithVoice(repoRoot, distDir, host, targetOS, arch, revision, extBin string, binWorkers int, bundleDocs []string, manifests []ExtManifest, deps Deps, voice resolvedVoiceSpec, printMu *sync.Mutex, stdout io.Writer) error {
 	deps = withDefaultDeps(deps)
 	hc, err := hostChoice(host, false)
 	if err != nil {
@@ -596,6 +635,9 @@ func VerifyArchive(repoRoot, distDir, host, targetOS, arch, revision, extBin str
 	tr := tar.NewReader(gz)
 	settings := baseSettings(targetOS, arch, revision)
 	binaries, required := hostRequirements(host, policy, bundleDocs)
+	if voice.flavor == VoiceFlavorEnhanced {
+		required[VoiceManifestMember] = ""
+	}
 
 	tempDir, err := os.MkdirTemp("", "verify-archive-*")
 	if err != nil {
@@ -614,12 +656,18 @@ func VerifyArchive(repoRoot, distDir, host, targetOS, arch, revision, extBin str
 	seen := make(map[string]bool)
 	selectedSeen := make(map[string]bool)
 	portableConfigs := make(map[string]map[string]any)
+	var embeddedVoiceManifest []byte
 	pool := newBinaryPool(binWorkers, func(binPath, cmd string) error {
+		if cmd == VoiceBinaryName && voice.flavor == VoiceFlavorEnhanced {
+			if err := verifyFileSHA256AndSize(binPath, voice.manifest.BinarySHA256, voice.manifest.BinaryBytes); err != nil {
+				return err
+			}
+		}
 		info, err := deps.InspectBinary(binPath)
 		if err != nil {
 			return err
 		}
-		return verifyBinaryInfo(repoRoot, cmd, info, settings, manifests)
+		return verifyBinaryInfoWithVoice(repoRoot, cmd, info, settings, manifests, voice)
 	})
 	binIndex := 0
 
@@ -664,6 +712,10 @@ func VerifyArchive(repoRoot, distDir, host, targetOS, arch, revision, extBin str
 			}
 		}
 
+		if member == VoiceManifestMember && voice.flavor == VoiceFlavorStock {
+			pool.wait()
+			return fmt.Errorf("unexpected %s in stock archive: %s", VoiceManifestMember, hdr.Name)
+		}
 		if _, needed := required[member]; !needed {
 			continue
 		}
@@ -672,6 +724,9 @@ func VerifyArchive(repoRoot, distDir, host, targetOS, arch, revision, extBin str
 			return fmt.Errorf("invalid or duplicate archive member: %s", hdr.Name)
 		}
 		seen[member] = true
+		if member == VoiceManifestMember && voice.flavor == VoiceFlavorEnhanced {
+			embeddedVoiceManifest = append([]byte(nil), data...)
+		}
 
 		if policy.ChecksPortable() && (member == "plugin.json" || member == "mcp.json" || member == "hooks.json") {
 			var cfg map[string]any
@@ -728,6 +783,10 @@ func VerifyArchive(repoRoot, distDir, host, targetOS, arch, revision, extBin str
 		return errors.New("missing archive members: " + strings.Join(missing, ", "))
 	}
 
+	if voice.flavor == VoiceFlavorEnhanced && !bytes.Equal(embeddedVoiceManifest, voice.rawManifest) {
+		pool.wait()
+		return errors.New("embedded voice-manifest.json does not match supplied manifest")
+	}
 	if policy.ChecksPortable() {
 		if err := VerifyPortableConfig(portableConfigs); err != nil {
 			pool.wait()
@@ -743,7 +802,11 @@ func VerifyArchive(repoRoot, distDir, host, targetOS, arch, revision, extBin str
 	}
 	if stdout != nil {
 		printMu.Lock()
-		fmt.Fprintf(stdout, "Verified %s (%d executables)\n", archiveName, len(binaries))
+		if voice.flavor == VoiceFlavorEnhanced {
+			fmt.Fprintf(stdout, "Verified %s (%d executables, voice=%s)\n", archiveName, len(binaries), voice.flavor)
+		} else {
+			fmt.Fprintf(stdout, "Verified %s (%d executables)\n", archiveName, len(binaries))
+		}
 		printMu.Unlock()
 	}
 	return nil
@@ -831,6 +894,10 @@ func VerifyMCPB(repoRoot, distDir, targetOS, arch, revision, extBin string, binW
 			}
 		}
 
+		if member == VoiceManifestMember {
+			pool.wait()
+			return fmt.Errorf("unexpected %s in stock archive: %s", VoiceManifestMember, member)
+		}
 		if !required[member] {
 			continue
 		}
@@ -930,9 +997,18 @@ func VerifyMCPB(repoRoot, distDir, targetOS, arch, revision, extBin string, binW
 	return nil
 }
 
-// VerifyBundles verifies selected archives concurrently under distDir.
+// VerifyBundles verifies selected stock archives concurrently under distDir.
 func VerifyBundles(repoRoot, distDir, targetOS, arch, only string, workers int, deps Deps, stdout io.Writer) error {
+	return VerifyBundlesWithOptions(repoRoot, distDir, targetOS, arch, only, workers, VerifyOptions{}, deps, stdout)
+}
+
+// VerifyBundlesWithOptions verifies selected archives concurrently under distDir using opts.
+func VerifyBundlesWithOptions(repoRoot, distDir, targetOS, arch, only string, workers int, opts VerifyOptions, deps Deps, stdout io.Writer) error {
 	deps = withDefaultDeps(deps)
+	voice, err := resolveVoiceSpec(opts, targetOS, arch)
+	if err != nil {
+		return err
+	}
 	var revision string
 	if sha := os.Getenv("GITHUB_SHA"); sha != "" {
 		res, err := deps.ResolveGitSHA(repoRoot, sha)
@@ -956,19 +1032,36 @@ func VerifyBundles(repoRoot, distDir, targetOS, arch, only string, workers int, 
 		label string
 	}
 	var tasks []verifyTask
-	if only == "core" || only == "all" {
-		for _, host := range CoreHosts {
-			tasks = append(tasks, verifyTask{"tar", host, fmt.Sprintf("%s-%s-%s.tar.gz", host, targetOS, arch)})
+	if opts.Host != "" {
+		if only != "" && only != "all" {
+			return errors.New("--host cannot be combined with --only")
+		}
+		if !isKnownTarHost(opts.Host) {
+			return fmt.Errorf("unknown tar bundle host %q", opts.Host)
+		}
+		tasks = append(tasks, verifyTask{"tar", opts.Host, fmt.Sprintf("%s-%s-%s.tar.gz", opts.Host, targetOS, arch)})
+	} else {
+		if only == "core" || only == "all" {
+			for _, host := range CoreHosts {
+				tasks = append(tasks, verifyTask{"tar", host, fmt.Sprintf("%s-%s-%s.tar.gz", host, targetOS, arch)})
+			}
+		}
+		if only == "hosts" || only == "all" {
+			for _, host := range HostTarBundles {
+				tasks = append(tasks, verifyTask{"tar", host, fmt.Sprintf("%s-%s-%s.tar.gz", host, targetOS, arch)})
+			}
+			tasks = append(tasks, verifyTask{"mcpb", "claude-nectere", fmt.Sprintf("claude-nectere-%s-%s.mcpb", targetOS, arch)})
+		}
+		if len(tasks) == 0 {
+			return fmt.Errorf("invalid --only value %q (want core, hosts, or all)", only)
 		}
 	}
-	if only == "hosts" || only == "all" {
-		for _, host := range HostTarBundles {
-			tasks = append(tasks, verifyTask{"tar", host, fmt.Sprintf("%s-%s-%s.tar.gz", host, targetOS, arch)})
+	if voice.flavor == VoiceFlavorEnhanced {
+		for _, t := range tasks {
+			if t.kind == "mcpb" {
+				return errors.New("enhanced voice flavor is supported for tar.gz archives only")
+			}
 		}
-		tasks = append(tasks, verifyTask{"mcpb", "claude-nectere", fmt.Sprintf("claude-nectere-%s-%s.mcpb", targetOS, arch)})
-	}
-	if len(tasks) == 0 {
-		return fmt.Errorf("invalid --only value %q (want core, hosts, or all)", only)
 	}
 
 	cpus := runtime.NumCPU()
@@ -1009,7 +1102,7 @@ func VerifyBundles(repoRoot, distDir, targetOS, arch, only string, workers int, 
 			defer func() { <-sem }()
 			var runErr error
 			if t.kind == "tar" {
-				runErr = VerifyArchive(repoRoot, distDir, t.host, targetOS, arch, revision, extBin, binWorkers, bundleDocs, manifests, deps, &printMu, stdout)
+				runErr = verifyArchiveWithVoice(repoRoot, distDir, t.host, targetOS, arch, revision, extBin, binWorkers, bundleDocs, manifests, deps, voice, &printMu, stdout)
 			} else {
 				runErr = VerifyMCPB(repoRoot, distDir, targetOS, arch, revision, extBin, binWorkers, bundleDocs, manifests, deps, &printMu, stdout)
 			}
@@ -1034,21 +1127,45 @@ func RunCLI(args []string, repoRoot string, deps Deps, stdout, stderr io.Writer)
 	fs.SetOutput(stderr)
 	only := fs.String("only", "all", "Subset of bundles to verify (core|hosts|all)")
 	workers := fs.Int("workers", 0, "Max concurrent verification worker goroutines (0 = auto)")
+	host := fs.String("host", "", "Verify a single tar bundle host (cannot be combined with --only)")
+	voiceFlavor := fs.String("voice-flavor", VoiceFlavorStock, "Expected nectere-voice flavor (stock|enhanced)")
+	voiceManifest := fs.String("voice-manifest", "", "Verified voice manifest JSON (required for --voice-flavor enhanced)")
+
+	valueFlags := []string{"only", "workers", "host", "voice-flavor", "voice-manifest"}
+	isValueFlag := func(a string) bool {
+		for _, name := range valueFlags {
+			if a == "--"+name || a == "-"+name {
+				return true
+			}
+		}
+		return false
+	}
+	isValueFlagEq := func(a string) bool {
+		for _, name := range valueFlags {
+			if strings.HasPrefix(a, "--"+name+"=") || strings.HasPrefix(a, "-"+name+"=") {
+				return true
+			}
+		}
+		return false
+	}
 
 	// Reorder flag arguments ahead of positionals to match argparse flexibility (`verify-bundles <dist> <os> <arch> --only core`).
 	var reordered, pos []string
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-		if arg == "--only" || arg == "-only" || arg == "--workers" || arg == "-workers" {
+		if arg == "--" {
+			pos = append(pos, args[i:]...)
+			break
+		}
+		if isValueFlag(arg) {
 			reordered = append(reordered, arg)
 			if i+1 < len(args) {
 				i++
 				reordered = append(reordered, args[i])
 			}
-		} else if strings.HasPrefix(arg, "--only=") || strings.HasPrefix(arg, "-only=") ||
-			strings.HasPrefix(arg, "--workers=") || strings.HasPrefix(arg, "-workers=") {
+		} else if isValueFlagEq(arg) {
 			reordered = append(reordered, arg)
-		} else if strings.HasPrefix(arg, "-") && arg != "-" && arg != "--" {
+		} else if strings.HasPrefix(arg, "-") && arg != "-" {
 			reordered = append(reordered, arg)
 		} else {
 			pos = append(pos, arg)
@@ -1063,7 +1180,7 @@ func RunCLI(args []string, repoRoot string, deps Deps, stdout, stderr io.Writer)
 	}
 	rest := fs.Args()
 	if len(rest) != 3 {
-		fmt.Fprintln(stderr, "usage: verify-bundles [--only core|hosts|all] [--workers N] <dist> <target_os> <target_arch>")
+		fmt.Fprintln(stderr, "usage: verify-bundles [--only core|hosts|all | --host NAME] [--workers N] [--voice-flavor stock|enhanced] [--voice-manifest FILE] <dist> <target_os> <target_arch>")
 		return 2
 	}
 	switch *only {
@@ -1075,7 +1192,12 @@ func RunCLI(args []string, repoRoot string, deps Deps, stdout, stderr io.Writer)
 	if _, err := strconv.Atoi(fmt.Sprint(*workers)); err != nil {
 		return 2
 	}
-	if err := VerifyBundles(repoRoot, rest[0], rest[1], rest[2], *only, *workers, deps, stdout); err != nil {
+	opts := VerifyOptions{
+		Host:              *host,
+		VoiceFlavor:       *voiceFlavor,
+		VoiceManifestPath: *voiceManifest,
+	}
+	if err := VerifyBundlesWithOptions(repoRoot, rest[0], rest[1], rest[2], *only, *workers, opts, deps, stdout); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}

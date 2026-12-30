@@ -16,6 +16,8 @@ concurrency:
 
 env:
   GOWORK: "off"
+  NECTERE_VOICE_FLAVOR: stock
+  NECTERE_VOICE_RESOLUTION: standalone
 
 jobs:
   bundle-sync:
@@ -215,6 +217,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          echo "Voice distribution: flavor=${NECTERE_VOICE_FLAVOR} resolution=${NECTERE_VOICE_RESOLUTION}"
           make prepare-model-overlay
           make -j"$(nproc)" dist
           make verify-dist-core
@@ -251,6 +254,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          echo "Voice distribution: flavor=${NECTERE_VOICE_FLAVOR} resolution=${NECTERE_VOICE_RESOLUTION}"
           make prepare-model-overlay
           make -j"$(nproc)" dist-hosts
           git diff --exit-code -- codex cursor claude opencode .claude-plugin
@@ -313,7 +317,8 @@ jobs:
           "$RUNNER_TEMP/claude-nectere/bin/dag-ctl" --version
           "$RUNNER_TEMP/opencode-nectere/bin/dag-runner" --version
           "$RUNNER_TEMP/opencode-nectere/bin/dag-ctl" --version
-          NECTERE_SMOKE_PLUGIN_ROOT="$RUNNER_TEMP/nectere" go test -count=1 -timeout 5m ./internal/mcp -run '^TestPackaged(Fari5Conversation|Witness(Review|PendingReviewResumesAfterRestart)|BrokeredVerifyWorkerLaunchAndRestart)$'
+          echo "Voice distribution: flavor=${NECTERE_VOICE_FLAVOR} resolution=${NECTERE_VOICE_RESOLUTION}"
+          NECTERE_SMOKE_PLUGIN_ROOT="$RUNNER_TEMP/nectere" NECTERE_SMOKE_VOICE_FLAVOR="${NECTERE_VOICE_FLAVOR}" go test -count=1 -timeout 5m ./internal/mcp -run '^TestPackaged(Fari5Conversation|VoiceFlavorAndMissingCapability|Witness(Review|PendingReviewResumesAfterRestart)|BrokeredVerifyWorkerLaunchAndRestart)$'
 
   checksums:
     name: Verify release set
@@ -414,6 +419,7 @@ jobs:
             actual=$(shasum -a 256 "$archive")
             test "$(awk -v file="$archive" '$2 == file' SHA256SUMS)" = "$actual"
           )
+          echo "Voice distribution: flavor=${NECTERE_VOICE_FLAVOR} resolution=${NECTERE_VOICE_RESOLUTION}"
           make verify-dist-core TARGET_OS="${TARGET%-*}" TARGET_ARCH="${TARGET#*-}"
           unpacked=$(mktemp -d "$RUNNER_TEMP/nectere.XXXXXX")
           tar -xzf "dist/$archive" -C "$unpacked"

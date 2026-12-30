@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -449,5 +450,68 @@ replace github.com/WillBeebe/nectere/v2 => ../..
 		if !strings.Contains(joined, want) {
 			t.Errorf("missing %q in CheckExtCompatModule errors:\n%s", want, joined)
 		}
+	}
+}
+
+func TestRootModuleExcludesAdaConversationAndVoiceBoundary(t *testing.T) {
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoRoot := DiscoverRepoRoot(wd)
+	rootRaw, err := os.ReadFile(filepath.Join(repoRoot, "go.mod"))
+	if err != nil {
+		t.Fatalf("read live go.mod: %v", err)
+	}
+	rootMod := ParseGoMod(string(rootRaw))
+
+	if rootMod.Module != RootModulePath {
+		t.Fatalf("root go.mod module = %q, want %q", rootMod.Module, RootModulePath)
+	}
+	if len(rootMod.Replacements) != 0 {
+		t.Fatalf("root go.mod must not contain replace directives, found %d", len(rootMod.Replacements))
+	}
+	for _, forbidden := range []string{
+		"github.com/WillBeebe/ada-conversation",
+		"github.com/WillBeebe/ada",
+		"github.com/WillBeebe/nectere/voice",
+		"github.com/WillBeebe/nectere/v2/voice",
+	} {
+		if ver, ok := rootMod.AllRequires[forbidden]; ok {
+			t.Errorf("root go.mod must not require %s (found %s)", forbidden, ver)
+		}
+	}
+
+	// Negative fixture: ParseGoMod must surface both direct and indirect forbidden requirements.
+	badRoot := ParseGoMod(`module github.com/WillBeebe/nectere/v2
+require (
+	github.com/WillBeebe/ada-conversation v0.2.1
+	github.com/WillBeebe/ada v0.1.0 // indirect
+)`)
+	for _, forbidden := range []string{"github.com/WillBeebe/ada-conversation", "github.com/WillBeebe/ada"} {
+		if _, ok := badRoot.AllRequires[forbidden]; !ok {
+			t.Errorf("negative fixture failed to record %s in AllRequires", forbidden)
+		}
+	}
+
+	voiceRaw, err := os.ReadFile(filepath.Join(repoRoot, "voice", "go.mod"))
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			if _, gitErr := os.Stat(filepath.Join(repoRoot, ".git")); errors.Is(gitErr, os.ErrNotExist) {
+				t.Log("nested voice/ module absent from exported root module archive (no .git); verified root go.mod boundary")
+				return
+			}
+		}
+		t.Fatalf("read live voice/go.mod: %v", err)
+	}
+	voiceMod := ParseGoMod(string(voiceRaw))
+	if voiceMod.Module != "github.com/WillBeebe/nectere/voice" {
+		t.Fatalf("voice/go.mod module = %q, want %q", voiceMod.Module, "github.com/WillBeebe/nectere/voice")
+	}
+	if len(voiceMod.Replacements) != 0 {
+		t.Fatalf("voice/go.mod must not contain replace directives, found %d", len(voiceMod.Replacements))
+	}
+	if _, ok := voiceMod.DirectRequires["github.com/WillBeebe/ada-conversation"]; !ok {
+		t.Fatalf("voice/go.mod must require github.com/WillBeebe/ada-conversation directly")
 	}
 }

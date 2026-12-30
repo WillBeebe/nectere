@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,6 +31,7 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 	"github.com/WillBeebe/nectere/v2/internal/mcp"
 	"github.com/WillBeebe/nectere/v2/internal/policyopt"
+	"github.com/WillBeebe/nectere/v2/internal/reviewhttp"
 	"github.com/WillBeebe/nectere/v2/internal/schema"
 	"github.com/WillBeebe/nectere/v2/internal/server/surfaces/tasksteps"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
@@ -271,7 +271,7 @@ type (
 const (
 	pipelineSigCacheTTL = 5 * time.Second
 	healthStoreStatsTTL = 5 * time.Second
-	maxJSONBodyBytes    = 4 << 20
+	maxJSONBodyBytes    = reviewhttp.MaxJSONBodyBytes
 )
 
 // New constructs a Server wired to Config.
@@ -460,16 +460,14 @@ func (s *Server) Close() {
 
 // Handler returns the HTTP handler wrapped with defensive baseline response headers.
 func (s *Server) Handler() http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Referrer-Policy", "no-referrer")
+	return reviewhttp.WithSecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if req, handled := s.supervisorOuterGate(w, r); handled {
 			return
 		} else if req != nil {
 			r = req
 		}
 		s.mux.ServeHTTP(w, r)
-	})
+	}))
 }
 
 func (s *Server) swarmTarget(w http.ResponseWriter, r *http.Request, needSnap bool) (*swarm.Manager, *swarm.SwarmSnapshot, bool) {
@@ -1026,15 +1024,7 @@ func (r *statusRecorder) Unwrap() http.ResponseWriter { return r.ResponseWriter 
 func (r *statusRecorder) WriteHeader(code int)        { r.status = code; r.ResponseWriter.WriteHeader(code) }
 
 func (s *Server) isTokenValid(got string) bool {
-	if s.cfg.Token == "" {
-		return false
-	}
-	if subtle.ConstantTimeCompare([]byte(got), []byte(s.cfg.Token)) == 1 {
-		return true
-	}
-	return s.cfg.PreviousToken != "" && !s.cfg.PreviousTokenExpiresAt.IsZero() &&
-		time.Now().Before(s.cfg.PreviousTokenExpiresAt) &&
-		subtle.ConstantTimeCompare([]byte(got), []byte(s.cfg.PreviousToken)) == 1
+	return reviewhttp.ValidateToken(got, s.cfg.Token, s.cfg.PreviousToken, s.cfg.PreviousTokenExpiresAt)
 }
 
 func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
@@ -1524,10 +1514,7 @@ func decodeJSONWithWriter(w http.ResponseWriter, r *http.Request, dst any) error
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	reviewhttp.WriteJSON(w, status, v)
 }
 
 func firstMCPText(res mcp.CallResult) string {

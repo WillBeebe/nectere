@@ -1,17 +1,15 @@
 package server
 
 import (
-	"bytes"
-	"crypto/subtle"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
 
 	evnectere "github.com/WillBeebe/eventum/adapter/nectere"
 	"github.com/WillBeebe/eventum/contract"
+	"github.com/WillBeebe/nectere/v2/internal/reviewhttp"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
@@ -39,37 +37,8 @@ type (
 	}
 )
 
-var watchJSONOpts = contract.StrictJSONOptions{
-	MaxBytes:            maxJSONBodyBytes,
-	MaxDepth:            contract.MaxNestingDepth,
-	RejectFloats:        false,
-	RequireSafeInt:      false,
-	RejectDuplicateKeys: true,
-}
-
 func decodeWatchJSONStrict(r *http.Request, dst any) ([]byte, error) {
-	if r == nil || r.Body == nil {
-		return nil, errors.New("empty request body")
-	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxJSONBodyBytes+1))
-	if err != nil {
-		return nil, errors.New("read body")
-	}
-	if len(raw) == 0 || len(raw) > maxJSONBodyBytes {
-		return nil, errors.New("invalid body size")
-	}
-	if err := contract.ValidateStrictJSON(raw, watchJSONOpts); err != nil {
-		return nil, err
-	}
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(dst); err != nil {
-		return nil, err
-	}
-	if err := dec.Decode(&struct{}{}); err != io.EOF {
-		return nil, errors.New("trailing data")
-	}
-	return raw, nil
+	return reviewhttp.DecodeJSONStrict(r, dst)
 }
 
 func isValidWatchSwarmToken(id string) bool {
@@ -476,97 +445,15 @@ func (s *Server) serveSupervisorReviewPort(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleGuardedAdminReviewRepair(w http.ResponseWriter, r *http.Request) bool {
-	if s.cfg.Swarms == nil {
-		return false
-	}
-	if len(s.cfg.ReviewPortAllowedPrincipals) == 0 {
-		writeReviewPortError(w, http.StatusForbidden, contract.NewError(contract.ErrKindDenied, contract.ReasonUnauthorized, "review port principal allowlist not configured"))
-		return true
-	}
-	principal := strings.TrimSpace(r.Header.Get(evnectere.HeaderReviewPrincipal))
-	if principal == "" {
-		writeReviewPortError(w, http.StatusUnauthorized, contract.NewError(contract.ErrKindDenied, contract.ReasonUnauthorized, "missing principal header"))
-		return true
-	}
-	allowed, ok := s.cfg.ReviewPortAllowedPrincipals[principal]
-	if !ok {
-		writeReviewPortError(w, http.StatusForbidden, contract.NewError(contract.ErrKindDenied, contract.ReasonUnauthorized, "principal not allowlisted"))
-		return true
-	}
-	authorizeSwarm := func(swarmID string) bool {
-		if swarmID != "" && !reviewPortSwarmAllowed(allowed, swarmID) {
-			writeReviewPortError(w, http.StatusForbidden, contract.NewError(contract.ErrKindDenied, contract.ReasonAudienceMismatch, "principal lacks scope for swarm"))
-			return false
-		}
-		if hdrSwarm := strings.TrimSpace(r.Header.Get(evnectere.HeaderReviewSwarmID)); hdrSwarm != "" && swarmID != "" && hdrSwarm != swarmID {
-			writeReviewPortError(w, http.StatusForbidden, contract.NewError(contract.ErrKindDenied, contract.ReasonAudienceMismatch, "swarm header mismatch"))
-			return false
-		}
-		return true
-	}
-	s.executeGuardedReviewRepair(w, r, principal, authorizeSwarm)
-	return true
+	return reviewhttp.HandleGuardedAdminReviewRepair(w, r, s.reviewGuardConfig())
 }
 
 func (s *Server) executeGuardedReviewRepair(w http.ResponseWriter, r *http.Request, principal string, authorizeSwarm func(string) bool) {
-	hdrSwarm := strings.TrimSpace(r.Header.Get(evnectere.HeaderReviewSwarmID))
-	if !authorizeSwarm(hdrSwarm) {
-		return
+	var effects *reviewhttp.EffectStore
+	if s.watchEffects != nil {
+		effects = s.watchEffects.EffectStore
 	}
-	var req evnectere.RepairPendingSlotRequest
-	if _, err := decodeWatchJSONStrict(r, &req); err != nil {
-		writeReviewPortError(w, http.StatusBadRequest, contract.WrapError(contract.ErrKindInvalid, contract.ReasonUnknownField, "decode repair JSON", err))
-		return
-	}
-	if !authorizeSwarm(req.Scope.SwarmID) {
-		return
-	}
-	req.Scope.CallerPrincipal = principal
-	if req.RequestedBy == "" {
-		req.RequestedBy = principal
-	}
-	if err := req.Validate(); err != nil {
-		writeReviewPortError(w, reviewHTTPStatus(err), err)
-		return
-	}
-	canonDig, err := req.CanonicalDigest()
-	if err != nil {
-		writeReviewPortError(w, http.StatusBadRequest, err)
-		return
-	}
-	fenceKey := "rp:" + req.EffectKey
-	fence, fErr := s.watchEffects.begin(r.Context(), fenceKey, "review_repair", req.Scope.SwarmID, canonDig)
-	if fErr != nil {
-		writeReviewPortError(w, http.StatusInternalServerError, contract.NewError(contract.ErrKindTransient, contract.ReasonDispatchUnknown, "effect fence failure"))
-		return
-	}
-	switch fence.Decision {
-	case watchDecisionConflict:
-		writeReviewPortError(w, http.StatusConflict, contract.NewError(contract.ErrKindConflict, contract.ReasonReceiptMismatch, "effect_key conflict"))
-		return
-	case watchDecisionReplay:
-		writeRawJSON(w, fence.Status, fence.Body)
-		return
-	case watchDecisionRateLimited:
-		writeReviewPortError(w, http.StatusTooManyRequests, contract.NewError(contract.ErrKindTransient, contract.ReasonDispatchUnknown, "repair rate limit exceeded"))
-		return
-	}
-
-	res, rErr := s.cfg.Swarms.ReviewPort().RepairPendingSlot(r.Context(), req)
-	if rErr != nil {
-		s.watchEffects.abortPending(fenceKey, canonDig)
-		writeReviewPortError(w, reviewHTTPStatus(rErr), rErr)
-		return
-	}
-	if res.Outcome == evnectere.RepairBlocked {
-		// Mirror review_port_repair.go: transient blocked outcome should not lock out retries.
-		s.watchEffects.abortPending(fenceKey, canonDig)
-		writeJSON(w, http.StatusOK, res)
-		return
-	}
-	body, _ := json.Marshal(res)
-	s.watchEffects.commit(fenceKey, "review_repair", req.Scope.SwarmID, canonDig, http.StatusOK, body)
-	writeRawJSON(w, http.StatusOK, body)
+	reviewhttp.ExecuteGuardedReviewRepair(w, r, s.cfg.Swarms.ReviewPort(), effects, principal, authorizeSwarm)
 }
 
 func reviewScopeFromQuery(q url.Values, principal string) evnectere.ReviewScope {
@@ -582,39 +469,13 @@ func reviewScopeFromQuery(q url.Values, principal string) evnectere.ReviewScope 
 }
 
 func reviewPortSwarmAllowed(allowed []string, target string) bool {
-	for _, s := range allowed {
-		if s == "*" || subtle.ConstantTimeCompare([]byte(s), []byte(target)) == 1 {
-			return true
-		}
-	}
-	return false
+	return reviewhttp.SwarmAllowed(allowed, target)
 }
 
 func reviewHTTPStatus(err error) int {
-	switch contract.ErrorKindOf(err) {
-	case contract.ErrKindDenied:
-		return http.StatusForbidden
-	case contract.ErrKindInvalid:
-		return http.StatusBadRequest
-	case contract.ErrKindConflict:
-		return http.StatusConflict
-	case contract.ErrKindUnsupported:
-		return http.StatusNotImplemented
-	case contract.ErrKindPermanent:
-		if contract.IsReason(err, contract.ReasonNotFound) {
-			return http.StatusNotFound
-		}
-		return http.StatusUnprocessableEntity
-	case contract.ErrKindTransient:
-		return http.StatusServiceUnavailable
-	default:
-		return http.StatusInternalServerError
-	}
+	return reviewhttp.HTTPStatusForError(err)
 }
 
 func writeRawJSON(w http.ResponseWriter, status int, body json.RawMessage) {
-	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(status)
-	_, _ = w.Write(body)
+	reviewhttp.WriteRawJSON(w, status, body)
 }

@@ -18,15 +18,15 @@ import (
 )
 
 func TestSupervisorAuth_FariCheckGeneratedAndDecisions(t *testing.T) {
-	fariSrc, err := os.ReadFile("supervisor_auth.fari")
+	fariSrc, err := os.ReadFile("../reviewhttp/supervisor_auth.fari")
 	if err != nil {
 		t.Fatalf("read supervisor_auth.fari: %v", err)
 	}
-	genSrc, err := os.ReadFile("supervisor_auth_gen.go")
+	genSrc, err := os.ReadFile("../reviewhttp/supervisor_auth_gen.go")
 	if err != nil {
 		t.Fatalf("read supervisor_auth_gen.go: %v", err)
 	}
-	if err := faribuild.CheckGenerated("server", fariSrc, genSrc); err != nil {
+	if err := faribuild.CheckGenerated("reviewhttp", fariSrc, genSrc); err != nil {
 		t.Fatalf("CheckGenerated(supervisor_auth): %v", err)
 	}
 

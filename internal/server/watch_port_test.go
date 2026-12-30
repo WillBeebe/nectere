@@ -23,15 +23,15 @@ import (
 )
 
 func TestWatchPort_FariCheckGeneratedAndFenceDecisions(t *testing.T) {
-	fariSrc, err := os.ReadFile("watch_port.fari")
+	fariSrc, err := os.ReadFile("../reviewhttp/watch_port.fari")
 	if err != nil {
 		t.Fatalf("read watch_port.fari: %v", err)
 	}
-	genSrc, err := os.ReadFile("watch_port_gen.go")
+	genSrc, err := os.ReadFile("../reviewhttp/watch_port_gen.go")
 	if err != nil {
 		t.Fatalf("read watch_port_gen.go: %v", err)
 	}
-	if err := faribuild.CheckGenerated("server", fariSrc, genSrc); err != nil {
+	if err := faribuild.CheckGenerated("reviewhttp", fariSrc, genSrc); err != nil {
 		t.Fatalf("CheckGenerated(watch_port): %v", err)
 	}
 
@@ -495,9 +495,7 @@ func TestWatchPort_ProbeErrorReturns503AndAbortsEffectKey(t *testing.T) {
 			t.Fatalf("503 probe error leaked %q: %s", secret, failRec.Body.String())
 		}
 	}
-	srv.watchEffects.mu.Lock()
-	_, stillPresent := srv.watchEffects.records[effKey]
-	srv.watchEffects.mu.Unlock()
+	stillPresent := srv.watchEffects.HasRecord(effKey)
 	if stillPresent {
 		t.Fatalf("failed probe did not abort effect_key %s from watchEffects", effKey)
 	}

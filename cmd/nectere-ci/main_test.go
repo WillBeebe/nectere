@@ -36,6 +36,17 @@ func TestNectereCIDispatch(t *testing.T) {
 		t.Errorf("unexpected dry-run output: %q", out.String())
 	}
 
+	for _, sub := range []string{"voice-manifest", "assemble-enhanced"} {
+		out.Reset()
+		errBuf.Reset()
+		if rc := runMain([]string{sub, "--help"}, repo, &out, &errBuf); rc != 0 {
+			t.Fatalf("%s --help rc=%d stderr=%s", sub, rc, errBuf.String())
+		}
+		if rc := runMain([]string{sub}, repo, &out, &errBuf); rc != 2 {
+			t.Fatalf("%s missing args rc=%d, want 2", sub, rc)
+		}
+	}
+
 	if rc := runMain([]string{"bogus"}, repo, &out, &errBuf); rc != 2 {
 		t.Fatalf("expected exit 2 for unknown subcommand, got %d", rc)
 	}

@@ -36,7 +36,7 @@ func findRepoRoot(start string) string {
 
 func runMain(args []string, wd string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: nectere-ci <shard|verify-bundles|bump-version|install-codex|swarm-timing|check-public-site> [args...]")
+		fmt.Fprintln(stderr, "usage: nectere-ci <shard|verify-bundles|voice-manifest|assemble-enhanced|bump-version|install-codex|swarm-timing|check-public-site> [args...]")
 		return 2
 	}
 	sub := args[0]
@@ -48,6 +48,10 @@ func runMain(args []string, wd string, stdout, stderr io.Writer) int {
 		return sharding.RunCLI(rest, nil, stdout, stderr)
 	case "verify-bundles":
 		return bundles.RunCLI(rest, repoRoot, bundles.Deps{}, stdout, stderr)
+	case "voice-manifest":
+		return bundles.RunVoiceManifestCLI(rest, repoRoot, bundles.Deps{}, stdout, stderr)
+	case "assemble-enhanced":
+		return bundles.RunAssembleEnhancedCLI(rest, bundles.Deps{}, stdout, stderr)
 	case "bump-version":
 		return version.RunCLI(rest, repoRoot, stdout, stderr)
 	case "install-codex":

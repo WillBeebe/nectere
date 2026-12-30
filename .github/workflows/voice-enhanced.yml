@@ -1,0 +1,145 @@
+name: Voice Distributions
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - "voice/**"
+      - "voicecli/**"
+      - "internal/turnwire/**"
+      - "internal/citools/bundles/**"
+      - "internal/scripttools/depcheck/**"
+      - "internal/mcp/packaged_voice_flavor_test.go"
+      - "cmd/nectere-ci/**"
+      - "cmd/nectere-voice/**"
+      - "docs/voice-distributions.md"
+      - "Makefile"
+      - ".github/workflows/voice-enhanced.yml"
+  push:
+    branches: [main]
+    paths:
+      - "voice/**"
+      - "voicecli/**"
+      - "internal/turnwire/**"
+      - "internal/citools/bundles/**"
+      - "internal/scripttools/depcheck/**"
+      - "internal/mcp/packaged_voice_flavor_test.go"
+      - "cmd/nectere-ci/**"
+      - "cmd/nectere-voice/**"
+      - "docs/voice-distributions.md"
+      - "Makefile"
+      - ".github/workflows/voice-enhanced.yml"
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  root-archive-without-voice:
+    name: Root module archive without voice/ (stock, standalone)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 20
+    env:
+      GOWORK: "off"
+      NECTERE_VOICE_FLAVOR: stock
+      NECTERE_VOICE_RESOLUTION: standalone
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: go.sum
+      - name: Export root archive without voice/ and run standalone checks
+        run: |
+          set -euo pipefail
+          echo "Voice distribution: flavor=${NECTERE_VOICE_FLAVOR} resolution=${NECTERE_VOICE_RESOLUTION}"
+          arch="$RUNNER_TEMP/root-archive"
+          rm -rf "$arch"
+          mkdir -p "$arch"
+          git archive HEAD | tar -x -C "$arch"
+          rm -rf "$arch/voice"
+          test ! -e "$arch/voice"
+          test ! -e "$arch/.git"
+          go -C "$arch" vet -mod=readonly ./...
+          go -C "$arch" build -mod=readonly ./...
+          go -C "$arch" test -mod=readonly -count=1 \
+            ./internal/scripttools/depcheck/... \
+            ./internal/turnwire/... \
+            ./voicecli/... \
+            ./cmd/nectere-voice \
+            ./internal/citools/... \
+            ./cmd/nectere-ci
+
+  # Staging workspace check (NOT published standalone verification): resolves the
+  # sibling root module via a disposable external go.work until voice/go.mod pins
+  # a published github.com/WillBeebe/nectere/v2 tag.
+  voice-enhanced-staging:
+    name: Enhanced voice module (enhanced, staging-workspace)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 25
+    env:
+      GOWORK: "off"
+      NECTERE_VOICE_FLAVOR: enhanced
+      NECTERE_VOICE_RESOLUTION: staging-workspace
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            voice/go.mod
+      - name: Verify enhanced voice module and distinct stock/enhanced binaries (staging)
+        run: |
+          set -euo pipefail
+          echo "Voice distribution: flavor=${NECTERE_VOICE_FLAVOR} resolution=${NECTERE_VOICE_RESOLUTION}"
+          work_dir="$RUNNER_TEMP/voice-staging-work"
+          dist_dir="$RUNNER_TEMP/voice-staging-dist"
+          demo_bin="$RUNNER_TEMP/bin/nectere-voice-demo"
+          rm -rf "$work_dir" "$dist_dir"
+          mkdir -p "$work_dir" "$RUNNER_TEMP/bin"
+          GOWORK=off go -C "$work_dir" work init "$PWD" "$PWD/voice"
+          work_file="$work_dir/go.work"
+
+          # Verify zero direct imports of private nectere/v2 internal packages.
+          if GOWORK="$work_file" go -C voice list -mod=readonly -f '{{range .Imports}}{{println .}}{{end}}{{range .TestImports}}{{println .}}{{end}}{{range .XTestImports}}{{println .}}{{end}}' ./... \
+            | grep -E '^github\.com/WillBeebe/nectere/v2/internal(/|$)'; then
+            echo "::error::nectere/voice directly imports private nectere/v2/internal package"
+            exit 1
+          fi
+
+          GOWORK=off go build -mod=readonly -o "$demo_bin" ./cmd/nectere-voice-demo
+          GOWORK="$work_file" go -C voice vet -mod=readonly ./...
+          GOWORK="$work_file" go -C voice build -mod=readonly ./...
+          NECTERE_VOICE_DEMO_BIN="$demo_bin" GOWORK="$work_file" go -C voice test -mod=readonly -race -p=1 -count=1 ./...
+
+          make build-voice-stock TARGET_OS=linux TARGET_ARCH=amd64 DIST_DIR="$dist_dir"
+          make build-voice-enhanced TARGET_OS=linux TARGET_ARCH=amd64 DIST_DIR="$dist_dir" VOICE_GOWORK="$work_file"
+          make verify-voice-manifest TARGET_OS=linux TARGET_ARCH=amd64 \
+            VOICE_BIN="$dist_dir/voice/stock/linux-amd64/nectere-voice" \
+            VOICE_MANIFEST="$dist_dir/voice/stock/linux-amd64/manifest.json"
+          make verify-voice-manifest TARGET_OS=linux TARGET_ARCH=amd64 \
+            VOICE_BIN="$dist_dir/voice/enhanced/linux-amd64/nectere-voice" \
+            VOICE_MANIFEST="$dist_dir/voice/enhanced/linux-amd64/manifest.json"
+
+          stock_sum="$(sha256sum "$dist_dir/voice/stock/linux-amd64/nectere-voice" | awk '{print $1}')"
+          enh_sum="$(sha256sum "$dist_dir/voice/enhanced/linux-amd64/nectere-voice" | awk '{print $1}')"
+          test "$stock_sum" != "$enh_sum"
+          echo "Verified distinct nectere-voice builds: stock=${stock_sum} enhanced=${enh_sum}"

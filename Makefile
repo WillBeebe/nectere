@@ -84,7 +84,7 @@ check-fari: check-fari5 check-fari5-source
 check-fari5-source:
 	FARI_WIRE="$(abspath $(FARI_WIRE))" go test -mod=readonly -tags=fari5_integration -count=1 -run '^TestCheckedConversation$$' ./internal/faribuild
 check-fari5:
-	go test -mod=readonly -race -count=1 ./internal/conversation/... ./cmd/nectere-voice ./internal/voicegraph/timingapi
+	go test -mod=readonly -race -count=1 ./internal/conversation/... ./internal/turnwire ./voicecli ./cmd/nectere-voice ./internal/voicegraph/timingapi
 	go test -mod=readonly -race -count=1 -run '^TestFari5' ./internal/server
 
 demo-fari5:
@@ -813,6 +813,86 @@ overlay-dev: build
 	cp -R assets skills rules pipelines "$(OVERLAY_DIR)/"
 	python3 -c 'import json, pathlib, sys; d = pathlib.Path(sys.argv[1]); name = json.loads((d / "plugin.json").read_text()).get("name", ""); [p.write_text(p.read_text().replace("sidecar://nectere/dag_runner/", f"sidecar://{name}/dag_runner/").replace(".gemini/config/plugins/nectere/", f".gemini/config/plugins/{name}/")) for p in (d / "skills").rglob("*.md") if name and name != "nectere"]' "$(OVERLAY_DIR)"
 	@echo "Staged overlay agents, assets, and binaries into $(OVERLAY_DIR)"
+
+# Separate stock and enhanced voice distributions (zero core build dependency on voice/).
+VOICE_STOCK_DIR ?= $(DIST_DIR)/voice/stock/$(TARGET_OS)-$(TARGET_ARCH)
+VOICE_ENHANCED_DIR ?= $(DIST_DIR)/voice/enhanced/$(TARGET_OS)-$(TARGET_ARCH)
+ENHANCED_DIST_DIR ?= $(DIST_DIR)/enhanced
+VOICE_GOWORK ?= off
+VOICE_GOWORK_EFFECTIVE = $(if $(filter off auto,$(VOICE_GOWORK)),$(VOICE_GOWORK),$(abspath $(VOICE_GOWORK)))
+VOICE_RESOLUTION_MODE ?= $(if $(filter off,$(VOICE_GOWORK)),standalone,staging-workspace)
+BUNDLE_HOST ?= nectere
+STOCK_ARCHIVE ?= $(DIST_DIR)/$(BUNDLE_HOST)-$(TARGET_OS)-$(TARGET_ARCH).tar.gz
+VOICE_BIN ?= $(VOICE_ENHANCED_DIR)/nectere-voice
+VOICE_MANIFEST ?= $(VOICE_ENHANCED_DIR)/manifest.json
+
+.PHONY: build-voice-stock build-voice-enhanced verify-voice-manifest assemble-dist-enhanced verify-dist-enhanced smoke-voice-bundle
+
+build-voice-stock:
+	mkdir -p "$(VOICE_STOCK_DIR)"
+	GOWORK=off CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) \
+		go build -mod=readonly -trimpath -ldflags="-s -w" -o "$(VOICE_STOCK_DIR)/nectere-voice" ./cmd/nectere-voice
+	chmod +x "$(VOICE_STOCK_DIR)/nectere-voice"
+	GOWORK=off GOCACHE=$(GOCACHE) go run -mod=readonly ./cmd/nectere-ci voice-manifest \
+		--bin "$(VOICE_STOCK_DIR)/nectere-voice" \
+		--out "$(VOICE_STOCK_DIR)/manifest.json" \
+		--flavor stock \
+		--os "$(TARGET_OS)" \
+		--arch "$(TARGET_ARCH)" \
+		--resolution-mode standalone
+
+build-voice-enhanced:
+	mkdir -p "$(VOICE_ENHANCED_DIR)"
+	GOWORK="$(VOICE_GOWORK_EFFECTIVE)" CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(GOCACHE) \
+		go -C voice build -mod=readonly -trimpath -ldflags="-s -w" -o "$(abspath $(VOICE_ENHANCED_DIR))/nectere-voice" ./cmd/nectere-voice
+	chmod +x "$(VOICE_ENHANCED_DIR)/nectere-voice"
+	GOWORK=off GOCACHE=$(GOCACHE) go run -mod=readonly ./cmd/nectere-ci voice-manifest \
+		--bin "$(VOICE_ENHANCED_DIR)/nectere-voice" \
+		--out "$(VOICE_ENHANCED_DIR)/manifest.json" \
+		--flavor enhanced \
+		--os "$(TARGET_OS)" \
+		--arch "$(TARGET_ARCH)" \
+		--resolution-mode "$(VOICE_RESOLUTION_MODE)"
+
+verify-voice-manifest:
+	GOWORK=off GOCACHE=$(GOCACHE) go run -mod=readonly ./cmd/nectere-ci voice-manifest \
+		--bin "$(VOICE_BIN)" \
+		--verify "$(VOICE_MANIFEST)"
+
+# Consumes an already-built stock tarball plus a separately verified optional
+# nectere-voice binary and versioned manifest; never compiles voice/ or core.
+assemble-dist-enhanced:
+	@test -f "$(STOCK_ARCHIVE)" || { echo "ERROR: missing STOCK_ARCHIVE=$(STOCK_ARCHIVE)" >&2; exit 1; }
+	@test -f "$(VOICE_BIN)" || { echo "ERROR: missing VOICE_BIN=$(VOICE_BIN)" >&2; exit 1; }
+	@test -f "$(VOICE_MANIFEST)" || { echo "ERROR: missing VOICE_MANIFEST=$(VOICE_MANIFEST)" >&2; exit 1; }
+	mkdir -p "$(ENHANCED_DIST_DIR)"
+	GOWORK=off GOCACHE=$(GOCACHE) go run -mod=readonly ./cmd/nectere-ci assemble-enhanced \
+		--stock-archive "$(STOCK_ARCHIVE)" \
+		--host "$(BUNDLE_HOST)" \
+		--voice-bin "$(VOICE_BIN)" \
+		--voice-manifest "$(VOICE_MANIFEST)" \
+		--out "$(ENHANCED_DIST_DIR)/$(BUNDLE_HOST)-$(TARGET_OS)-$(TARGET_ARCH).tar.gz"
+	cp "$(VOICE_MANIFEST)" "$(ENHANCED_DIST_DIR)/nectere-voice-$(TARGET_OS)-$(TARGET_ARCH).manifest.json"
+	(cd "$(ENHANCED_DIST_DIR)" && \
+		if command -v sha256sum >/dev/null 2>&1; then \
+			LC_ALL=C sha256sum *.tar.gz *.manifest.json; \
+		else \
+			LC_ALL=C shasum -a 256 *.tar.gz *.manifest.json; \
+		fi) > "$(ENHANCED_DIST_DIR)/SHA256SUMS.tmp" && mv "$(ENHANCED_DIST_DIR)/SHA256SUMS.tmp" "$(ENHANCED_DIST_DIR)/SHA256SUMS"
+
+verify-dist-enhanced:
+	GOWORK=off GOCACHE=$(GOCACHE) go run -mod=readonly ./cmd/nectere-ci verify-bundles \
+		--host "$(BUNDLE_HOST)" \
+		--voice-flavor enhanced \
+		--voice-manifest "$(VOICE_MANIFEST)" \
+		"$(ENHANCED_DIST_DIR)" "$(TARGET_OS)" "$(TARGET_ARCH)"
+
+smoke-voice-bundle:
+	@test -n "$(NECTERE_SMOKE_PLUGIN_ROOT)" || { echo "ERROR: NECTERE_SMOKE_PLUGIN_ROOT is required" >&2; exit 1; }
+	NECTERE_SMOKE_PLUGIN_ROOT="$(NECTERE_SMOKE_PLUGIN_ROOT)" \
+		NECTERE_SMOKE_VOICE_FLAVOR="$(or $(NECTERE_SMOKE_VOICE_FLAVOR),stock)" \
+		GOWORK=off GOCACHE=$(GOCACHE) go test -mod=readonly -v -count=1 ./internal/mcp \
+		-run '^TestPackaged(Fari5Conversation|VoiceFlavorAndMissingCapability)$$'
 
 .PHONY: bump-version version-check
 
