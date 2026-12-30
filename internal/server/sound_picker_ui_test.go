@@ -235,6 +235,12 @@ function matchSimple(el, sel) {
   return true;
 }
 
+// Node's own Event has read-only target, currentTarget and defaultPrevented,
+// which this fake DOM assigns during dispatch.
+globalThis.Event = class FakeEvent {
+  constructor(type, init = {}) { this.type = type; this.bubbles = !!init.bubbles; this.target = null; }
+};
+
 class FakeEventTarget {
   constructor() { this._l = new Map(); }
   addEventListener(type, fn, opts) {
