@@ -11,6 +11,7 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/decisions"
 	"github.com/WillBeebe/nectere/v2/internal/impact"
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/fari5wave4/cascade"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/fari5wave4/costprof"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
@@ -176,7 +177,10 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 		depNames, depSummaries, ctxRefSummary                                                                            []string
 		seededBB                                                                                                         []BlackboardEntry
 		queueSnap                                                                                                        RouteQueueBreakdown
+		eligOpts                                                                                                         eligibilityOptions
+		taskSnap                                                                                                         *TaskRecord
 	)
+	c.mgr.refreshChildEligibilitySnapshot(ls)
 	ls.mu.RLock()
 	if !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive {
 		ls.mu.RUnlock()
@@ -213,8 +217,12 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 	if memScout && (maxRank <= 0 || maxRank > 2) {
 		maxRank = 2
 	}
+	eligOpts = ls.eligibilityOptionsForTaskLocked(mem, rec)
+	taskSnap = cloneTaskSnapshotForEligibility(rec)
 	if c.mgr.bucketCtrl != nil {
-		modelsSnap = c.mgr.bucketCtrl.ModelsSnapshot()
+		if raw := c.mgr.bucketCtrl.ModelsSnapshot(); len(raw) > 0 {
+			modelsSnap = ls.filterModelsForMemberLocked(raw, mem, rec.Name, false)
+		}
 	}
 	dagSnap := &SwarmSnapshot{Tasks: ls.aggregate.Tasks(), TaskOrder: ls.aggregate.TaskOrder()}
 	dagDepth, swarmDepth, critRemain, onCritPath, fanOut, transFanOut = computeTaskStartDAGMetricsLocked(dagSnap, rec.Name)
@@ -302,7 +310,12 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 	if c.mgr.ls != nil {
 		mCtx, mCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 		if fresh, _ := fetchBucketCatalog(mCtx, c.mgr.ls, c.mgr.bucketCtrl, driverModelProfile(c.mgr.ls)); len(fresh) > 0 {
-			modelsSnap = fresh
+			c.mgr.refreshChildEligibilitySnapshot(ls)
+			ls.mu.RLock()
+			if mRec := ls.aggregate.Member(normMem); mRec != nil {
+				modelsSnap = ls.filterModelsForMemberLocked(fresh, mRec, canonicalTaskName, false)
+			}
+			ls.mu.RUnlock()
 		}
 		mCancel()
 	}
@@ -359,13 +372,20 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 		tReq := TaperRungRequest{
 			CurrentEnum: curEnum, CurrentLabel: curLabel, CurrentRequested: curRequested, Role: memRole, QuotaClass: memQuotaClass,
 			ModelProfile: driverModelProfile(c.mgr.ls), Models: modelsSnap, Buckets: c.mgr.bucketCtrl, Congestion: c.mgr.CongestionSnapshot(),
-			Now: evalNow, MaxCostTierRank: maxRank, ReadOnly: readOnly, AllowLiteTail: pol.AllowLiteTail,
+			Eligible: c.mgr.buildTaperEligibilityPredicate(ls, normMem, canonicalTaskName, false),
+			Now:      evalNow, MaxCostTierRank: maxRank, ReadOnly: readOnly, AllowLiteTail: pol.AllowLiteTail, ModelsExplicit: modelsSnap != nil,
 		}
 		chosenProfile = planOut.PostRuleProfile
 		if dec, ok := selectStartProfileRung(tReq, cat, cpGroup, chosenProfile, isRework, floorRank, curRank); ok &&
 			!strings.EqualFold(dec.Enum, curEnum) && routing.PassesRankFloor(curRank, dec.CostRank, floorRank) &&
 			chosenConf >= minConfForStartSwitch(pol, cat, isStartTaperStepUp(cat, cpGroup, curEnum, curLabel, curRequested, dec)) {
-			target, shouldSwitch = dec, true
+			ls.mu.RLock()
+			mRec := ls.aggregate.Member(normMem)
+			_, elErr := ls.checkMemberExecutionEligibilityLocked(mRec, canonicalTaskName, mRec != nil && mRec.Role == RoleVerifier, dec.Enum, dec.Label, dec.Alias)
+			ls.mu.RUnlock()
+			if elErr == nil {
+				target, shouldSwitch = dec, true
+			}
 		}
 	}
 	postRuleProfile, notes := chosenProfile, fmt.Sprintf("ddp_prior=%+d depth=%d/%d fan_out=%d", ddpPrior, dagDepth, swarmDepth, fanOut)
@@ -386,7 +406,7 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 	prep := &startRouterPrepared{
 		SwarmID: swarmID, TaskName: canonicalTaskName, MemberName: normMem, ExperimentID: expID, Category: cat, CheckpointGroup: cpGroup,
 		Arm: arm, Mode: pol.Mode, Strategy: strategyForCategory(cat), StartProfile: chosenProfile, BaselineProfile: baseProfile, StartDecisionID: res.DecisionID,
-		Notes: notes, Target: target, EvaluatedAt: c.nowUTC(), TaskGen: taskGen, InitialDifficulty: initDiff, StartConfidence: chosenConf,
+		Notes: notes, PolicySHA: modelguide.EligibilityPolicySHA(), Target: target, EvaluatedAt: c.nowUTC(), TaskGen: taskGen, InitialDifficulty: initDiff, StartConfidence: chosenConf,
 		DurationDelta: durationDelta, ShouldSwitch: shouldSwitch, ExpectMidTaskTaper: expectMidTaskTaper,
 	}
 	c.mgr.recordPhase2PreparedE1(swarmID, canonicalTaskName, normMem, taskGen, e1Dec.Granted)
@@ -411,7 +431,7 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 			RequireStrictCrossFamily: strictCF, Buckets: c.mgr.bucketCtrl, ModelProfile: driverModelProfile(c.mgr.ls), Congestion: c.mgr.CongestionSnapshot(), Now: evalNow,
 		}
 		guideWork := modelGuideWork(RoleWorker, taskCostTier, readOnly, reqAgent, canonicalTaskName, taskPurpose)
-		elig, rej, buckets := BuildRouteCandidatesAndBuckets(modelsSnap, c.mgr.bucketCtrl, cascReq.Congestion, cascReq, &guideWork, floorRank, isRework, curRank, evalNow)
+		elig, rej, buckets := BuildRouteCandidatesAndBucketsWithEligibility(modelsSnap, c.mgr.bucketCtrl, cascReq.Congestion, cascReq, &guideWork, &eligOpts, taskSnap, floorRank, isRework, curRank, evalNow)
 		psSnap := RouteDecisionSnapshot{
 			CreatedAt: evalNow, EligibleCandidates: elig, RejectedCandidates: rej, Buckets: buckets, DecisionID: nonEmpty(res.DecisionID, newRouteDecisionID(RouteEntryPreparedStart, evalNow)),
 			SwarmID: swarmID, TaskName: canonicalTaskName, MemberName: normMem, EntryPoint: RouteEntryPreparedStart, Role: memRole, DeclaredCostTier: taskCostTier,
@@ -449,6 +469,7 @@ func (c *dynamicModelController) resolveApplicablePreparedStartLocked(ls *liveSw
 	prep := c.preparedStarts[taperStartKey{swarmID: ls.aggregate.SwarmID(), taskName: rec.Name, memberName: normAssignee}]
 	c.mu.Unlock()
 	if prep == nil || prep.Applied || !prep.ShouldSwitch || prep.Arm != TaperArmTreatment || prep.MemberName != normAssignee || prep.TaskGen != rec.Generation ||
+		(prep.PolicySHA != "" && strings.TrimSpace(prep.PolicySHA) != strings.TrimSpace(modelguide.EligibilityPolicySHA())) ||
 		(c.mgr.isPhase2PreparedE1Locked(ls.aggregate.SwarmID(), rec.Name, normAssignee, rec.Generation) && loadPhase2WindowPolicyConfig().Mode != placement.Phase2WindowModeCanary) {
 		return nil, nil, nil, 0, false
 	}
@@ -590,6 +611,9 @@ func isStartTaperStepUp(cat, cpGroup, curEnum, curLabel, curRequested string, ta
 func (c *dynamicModelController) applyPreparedTaskStartLocked(ls *liveSwarm, caller string, req ClaimTaskRequest) {
 	prep, mem, _, newRank, ok := c.resolveApplicablePreparedStartLocked(ls, caller, req.TaskName, req.Assignee)
 	if !ok || prep == nil || mem == nil {
+		return
+	}
+	if _, err := ls.checkMemberExecutionEligibilityLocked(mem, req.TaskName, mem.Role == RoleVerifier, prep.Target.Enum, prep.Target.Label, prep.Target.Alias); err != nil {
 		return
 	}
 	now := c.nowUTC()
@@ -754,10 +778,13 @@ func (c *dynamicModelController) primaryRank3HeadroomOK(
 	profileName, memberFamily, quotaClass, role string,
 ) bool {
 	floorPct := ComplexDemoteFloorPct()
+	if models != nil && len(models) == 0 {
+		return false
+	}
 	if c == nil || c.mgr == nil || (len(models) == 0 && c.mgr.bucketCtrl == nil) {
 		return true
 	}
-	if len(models) == 0 && c.mgr.bucketCtrl != nil {
+	if models == nil && len(models) == 0 && c.mgr.bucketCtrl != nil {
 		models = c.mgr.bucketCtrl.ModelsSnapshot()
 	}
 	if len(models) == 0 {

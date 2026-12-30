@@ -56,6 +56,9 @@ const (
 var (
 	resetAfterDurationRe = regexp.MustCompile(`(?i)\bresets?\s*after\s*[:=]?\s*([0-9]+(?:\.[0-9]+)?\s*(?:hours?|hrs?|hr|h|minutes?|mins?|min|m|seconds?|secs?|sec|s|ms)(?:\s*[0-9]+(?:\.[0-9]+)?\s*(?:minutes?|mins?|min|m|seconds?|secs?|sec|s|ms)){0,2}|[0-9]+(?:\.[0-9]+)?)`)
 	http429TokenRe       = regexp.MustCompile(`(?i)(?:^|[\s(:=\[])(?:(?:http|status|code)\s*[:=]?\s*)?429(?:\b|[:)\]])`)
+
+	quotaTurnGuardPreflightFn = QuotaTurnGuardPreflight
+	quotaTurnGuardWatchdogFn  = QuotaTurnGuardWatchdog
 )
 
 // Pool429ParseResult describes a parsed HTTP 429 / quota exhaustion signal.
@@ -90,6 +93,7 @@ type QuotaTurnGuardRequest struct {
 	AllowSpilloverOverride *bool
 	Now                    time.Time
 	ForceCurrentPoolSwitch bool
+	ModelsExplicit         bool
 }
 
 // QuotaTurnGuardOption customizes QuotaTurnGuardRequest helpers.
@@ -102,7 +106,18 @@ func WithGuardNow(now time.Time) QuotaTurnGuardOption {
 
 // WithGuardModels provides an explicit model catalog snapshot instead of querying BucketQuotaController.
 func WithGuardModels(models []lsclient.ModelInfo) QuotaTurnGuardOption {
-	return func(r *QuotaTurnGuardRequest) { r.Models = models }
+	return func(r *QuotaTurnGuardRequest) {
+		r.Models = models
+		r.ModelsExplicit = models != nil
+	}
+}
+
+// WithGuardModelsExplicit marks an explicit catalog snapshot (including empty/filtered-empty) so no unfiltered reload occurs.
+func WithGuardModelsExplicit(models []lsclient.ModelInfo) QuotaTurnGuardOption {
+	return func(r *QuotaTurnGuardRequest) {
+		r.Models = models
+		r.ModelsExplicit = true
+	}
 }
 
 // WithGuardTask attaches a task name context for guide/verifier independence checks and board logs.
@@ -169,6 +184,7 @@ type StallWatchdogRequest struct {
 	Now                 time.Time
 	ContextTokens       int64
 	SkipAutoSwitch      bool
+	ModelsExplicit      bool
 }
 
 // StallWatchdogOption customizes StallWatchdogRequest helpers.
@@ -181,7 +197,18 @@ func WithWatchdogNow(now time.Time) StallWatchdogOption {
 
 // WithWatchdogModels supplies an explicit catalog snapshot for fallback selection.
 func WithWatchdogModels(models []lsclient.ModelInfo) StallWatchdogOption {
-	return func(r *StallWatchdogRequest) { r.Models = models }
+	return func(r *StallWatchdogRequest) {
+		r.Models = models
+		r.ModelsExplicit = models != nil
+	}
+}
+
+// WithWatchdogModelsExplicit supplies an explicit catalog snapshot (including empty/filtered-empty) so no unfiltered reload occurs.
+func WithWatchdogModelsExplicit(models []lsclient.ModelInfo) StallWatchdogOption {
+	return func(r *StallWatchdogRequest) {
+		r.Models = models
+		r.ModelsExplicit = true
+	}
 }
 
 // WithWatchdogContextTokens overrides observed session context tokens.
@@ -1035,7 +1062,7 @@ func (m *Manager) selectFallbackCandidatesLocked(
 	models []lsclient.ModelInfo,
 	now time.Time,
 ) (sameTier, nextTier *poolFallbackCandidate) {
-	if len(models) == 0 && m.bucketCtrl != nil {
+	if models == nil && len(models) == 0 && m.bucketCtrl != nil {
 		models = m.recoveryModelsSnapshot()
 	}
 	if len(models) == 0 {
@@ -1093,7 +1120,19 @@ func (m *Manager) selectFallbackCandidatesLocked(
 		if err := checkModelRankCap(candRank, maxRankCap); err != nil {
 			continue
 		}
-		if checkMemberModelGuideLocked(ls, mem, taskName, mod.ModelEnum, mod.Label, mod.ModelEnum) != nil {
+		candAlias := ""
+		if prof := currentCompiledProfile(); prof != nil {
+			candAlias = strings.TrimSpace(prof.canonicalAliasForEnum(mod.ModelEnum))
+		}
+		if candAlias == "" {
+			for _, h := range mod.AliasHints {
+				if th := strings.TrimSpace(h); th != "" {
+					candAlias = th
+					break
+				}
+			}
+		}
+		if _, err := ls.checkMemberExecutionEligibilityLocked(mem, taskName, mem.Role == RoleVerifier, mod.ModelEnum, mod.Label, nonEmpty(candAlias, mod.ModelEnum)); err != nil {
 			continue
 		}
 		candFam := inferModelFamily(mod.Label, mod.ModelEnum, "")
@@ -1183,6 +1222,21 @@ func (m *Manager) applyPoolSwitchPreservingHistoryLocked(
 			return QuotaTurnGuardResult{}, false
 		}
 	}
+	candAlias := ""
+	if prof := currentCompiledProfile(); prof != nil {
+		candAlias = strings.TrimSpace(prof.canonicalAliasForEnum(chosen.model.ModelEnum))
+	}
+	if candAlias == "" {
+		for _, h := range chosen.model.AliasHints {
+			if th := strings.TrimSpace(h); th != "" {
+				candAlias = th
+				break
+			}
+		}
+	}
+	if _, err := ls.checkMemberExecutionEligibilityLocked(mem, taskName, mem.Role == RoleVerifier, chosen.model.ModelEnum, newLabel, nonEmpty(candAlias, chosen.model.ModelEnum)); err != nil {
+		return QuotaTurnGuardResult{}, false
+	}
 	newBid := chosen.bucketID
 	if newBid == "" && m.bucketCtrl != nil {
 		newBid = m.bucketCtrl.BucketForModel(chosen.model.ModelEnum, newLabel)
@@ -1190,7 +1244,7 @@ func (m *Manager) applyPoolSwitchPreservingHistoryLocked(
 	next, err := ls.aggregate.AdaptMemberModel(lifecycle.AutomaticModelChange{
 		Expected:      lifecycle.ObserveMemberModel(mem),
 		Kind:          lifecycle.ModelCascade,
-		Requested:     chosen.model.ModelEnum,
+		Requested:     nonEmpty(candAlias, chosen.model.ModelEnum),
 		Enum:          chosen.model.ModelEnum,
 		Label:         newLabel,
 		Family:        newFam,
@@ -1288,10 +1342,14 @@ func (m *Manager) GuardPreTurnDispatch(ctx context.Context, req QuotaTurnGuardRe
 	}
 	now := m.guardNow(req.Now)
 	models := req.Models
-	if len(models) == 0 && m.bucketCtrl != nil {
+	modelsExplicit := req.ModelsExplicit || req.Models != nil
+	if !modelsExplicit && len(models) == 0 && m.bucketCtrl != nil {
 		models = m.recoveryModelsSnapshot()
+	} else if modelsExplicit && models == nil {
+		models = []lsclient.ModelInfo{}
 	}
 
+	m.refreshChildEligibilitySnapshot(ls)
 	if err := m.lockHydrated(ls); err != nil {
 		return res
 	}
@@ -1325,7 +1383,14 @@ func (m *Manager) GuardPreTurnDispatch(ctx context.Context, req QuotaTurnGuardRe
 	if !cooldownUntil.IsZero() && cooldownUntil.Unix() > 0 {
 		cdUnix = uint64(cooldownUntil.Unix())
 	}
-	fariOut, fariErr := QuotaTurnGuardPreflight(QuotaTurnGuardPreflightInput{
+	res.FromModel = nonEmpty(mem.ModelLabel, nonEmpty(mem.ModelEnum, mem.ModelRequested))
+	res.FromEnum = mem.ModelEnum
+	res.FromPool = curPool
+	res.FromTier = curTier
+	res.CooldownUntil = cooldownUntil
+	res.RemainingPct = remPct
+
+	fariOut, fariErr := quotaTurnGuardPreflightFn(QuotaTurnGuardPreflightInput{
 		QuotaKnown:         quotaKnown,
 		RemainingPct:       clampPctToFariUint64(quotaKnown, remPct),
 		CooldownUntilUnix:  cdUnix,
@@ -1336,15 +1401,12 @@ func (m *Manager) GuardPreTurnDispatch(ctx context.Context, req QuotaTurnGuardRe
 		HasNextTierHealthy: nextCand != nil,
 	})
 	if fariErr != nil {
+		res.Action = QuotaGuardActionEscalate
+		res.Reason = "preflight policy error: " + fariErr.Error()
+		res.Exhausted = true
+		res.ShouldEscalate = true
 		return res
 	}
-
-	res.FromModel = nonEmpty(mem.ModelLabel, nonEmpty(mem.ModelEnum, mem.ModelRequested))
-	res.FromEnum = mem.ModelEnum
-	res.FromPool = curPool
-	res.FromTier = curTier
-	res.CooldownUntil = cooldownUntil
-	res.RemainingPct = remPct
 
 	switch {
 	case fariOut.Ruling == "deny":
@@ -1383,6 +1445,18 @@ func (m *Manager) GuardPreTurnDispatch(ctx context.Context, req QuotaTurnGuardRe
 		}
 		return switchedRes
 	default:
+		if _, curErr := ls.checkMemberExecutionEligibilityLocked(mem, res.TaskName, mem.Role == RoleVerifier); curErr != nil {
+			if strictPin {
+				res.Action = QuotaGuardActionStrictPin
+				res.BlockedByStrictPin = true
+			} else {
+				res.Action = QuotaGuardActionEscalate
+				res.ShouldEscalate = true
+			}
+			res.Exhausted = true
+			res.Reason = curErr.Error()
+			return res
+		}
 		res.Action = QuotaGuardActionKeep
 		res.Reason = fariOut.Reason
 		return res
@@ -1507,14 +1581,18 @@ func (m *Manager) EvaluateStallWatchdog(ctx context.Context, req StallWatchdogRe
 	now := m.guardNow(req.Now)
 	res.CheckedAt = now
 	models := req.Models
-	if len(models) == 0 && m.bucketCtrl != nil {
+	modelsExplicit := req.ModelsExplicit || req.Models != nil
+	if !modelsExplicit && len(models) == 0 && m.bucketCtrl != nil {
 		models = m.recoveryModelsSnapshot()
+	} else if modelsExplicit && models == nil {
+		models = []lsclient.ModelInfo{}
 	}
 
 	ls, err := m.getLive(res.SwarmID)
 	if err != nil {
 		return res
 	}
+	m.refreshChildEligibilitySnapshot(ls)
 	if err := m.lockHydrated(ls); err != nil {
 		return res
 	}
@@ -1581,7 +1659,7 @@ func (m *Manager) EvaluateStallWatchdog(ctx context.Context, req StallWatchdogRe
 	if !cooldownUntil.IsZero() && cooldownUntil.Unix() > 0 {
 		cdUnix = uint64(cooldownUntil.Unix())
 	}
-	wdOut, wdErr := QuotaTurnGuardWatchdog(QuotaTurnGuardWatchdogInput{
+	wdOut, wdErr := quotaTurnGuardWatchdogFn(QuotaTurnGuardWatchdogInput{
 		IsWorking:                res.IsWorking,
 		HasRunningChildTask:      hasRunningChild,
 		ContextTokens:            uint64(max(0, ctxTokens)),
@@ -1596,10 +1674,21 @@ func (m *Manager) EvaluateStallWatchdog(ctx context.Context, req StallWatchdogRe
 		HasNextTierHealthy:       nextCand != nil,
 	})
 	if wdErr != nil {
+		res.Action = QuotaGuardActionEscalate
+		res.Reason = "watchdog policy error: " + wdErr.Error()
+		res.Stalled = true
+		res.ShouldEscalate = true
 		return res
 	}
 	res.Reason = wdOut.Reason
 	if wdOut.Ruling == "grant" && wdOut.Value == WatchdogActionOK {
+		if _, curErr := ls.checkMemberExecutionEligibilityLocked(mem, res.TaskName, mem.Role == RoleVerifier); curErr != nil {
+			res.Action = QuotaGuardActionEscalate
+			res.Reason = curErr.Error()
+			res.ShouldEscalate = true
+			res.BlockedByStrictPin = strictPin
+			return res
+		}
 		return res
 	}
 	res.Stalled = true

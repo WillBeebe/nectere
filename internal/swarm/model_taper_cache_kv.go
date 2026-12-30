@@ -291,7 +291,7 @@ func selectLowestEligibleDownRung(req TaperRungRequest, cat string, curRank, flo
 		return TaperRungDecision{}, false
 	}
 	models, eval, hasCatalog, foreign := taperCatalogAndEval(req)
-	if foreign {
+	if foreign || (!hasCatalog && (req.ModelsExplicit || req.Models != nil)) {
 		return TaperRungDecision{}, false
 	}
 	prof := currentCompiledProfile()
@@ -342,7 +342,7 @@ func selectLowestEligibleDownRung(req TaperRungRequest, cat string, curRank, flo
 			return TaperRungDecision{}, false
 		}
 		if allowLite {
-			for _, liteEnum := range orderedLiteTailCandidates(prof, models) {
+			for _, liteEnum := range orderedLiteTailCandidates(prof, models, req.ModelsExplicit || req.Models != nil) {
 				if dec, ok := candidatePassesTaperGuards(prof, req, eval, hasCatalog, liteEnum, true, ModelExpCategoryModelTier, "model_tier single-jump lite tail"); ok && checkFloor(dec) {
 					return dec, true
 				}
@@ -382,7 +382,8 @@ func selectCrossTierSingleJumpRung(
 		return crossTierJumpCandidate{}, false
 	}
 	models, eval, hasCatalog, foreign := taperCatalogAndEval(req)
-	if foreign {
+	explicit := req.ModelsExplicit || req.Models != nil
+	if foreign || (!hasCatalog && explicit) {
 		return crossTierJumpCandidate{}, false
 	}
 	prof := currentCompiledProfile()
@@ -420,7 +421,7 @@ func selectCrossTierSingleJumpRung(
 	}
 
 	if allowLite {
-		for _, liteEnum := range orderedLiteTailCandidates(prof, models) {
+		for _, liteEnum := range orderedLiteTailCandidates(prof, models, explicit) {
 			addCand(liteEnum, true)
 		}
 	}
@@ -431,6 +432,22 @@ func selectCrossTierSingleJumpRung(
 		addCand(r.enum, false)
 	}
 	for _, r := range prof.r2SecondaryFallbackRungs {
+		if req.Eligible != nil {
+			lbl := ""
+			if hasCatalog {
+				if mod, ok := eval.modelByEnum(r.enum); ok {
+					lbl = mod.Label
+				}
+			}
+			if lbl == "" {
+				if e, ok := prof.lookup(r.enum); ok {
+					lbl = e.label
+				}
+			}
+			if !req.Eligible(r.enum, lbl, prof.canonicalAliasForEnum(r.enum)) {
+				continue
+			}
+		}
 		addCand(r.enum, false)
 	}
 	for r := 2; r < curRank && r <= 3; r++ {
@@ -509,7 +526,7 @@ func SelectCrossTierEscalationRung(req TaperRungRequest, sameFamilyOnly bool) (T
 		return TaperRungDecision{}, false
 	}
 	_, eval, hasCatalog, foreign := taperCatalogAndEval(req)
-	if foreign {
+	if foreign || (!hasCatalog && (req.ModelsExplicit || req.Models != nil)) {
 		return TaperRungDecision{}, false
 	}
 	prof := currentCompiledProfile()

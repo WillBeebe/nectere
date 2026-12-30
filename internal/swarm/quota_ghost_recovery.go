@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 )
 
@@ -189,6 +190,7 @@ type recoveryMemberCandidate struct {
 	boardSeq         uint64
 	coordConvID      string
 	coordModelEnum   string
+	policySHA        string
 	allTasksTerminal bool
 	activeTasks      []string
 	pendingReviews   []string
@@ -480,6 +482,7 @@ func (m *Manager) collectRecoveryCandidates() ([]recoveryMemberCandidate, map[st
 				allTasksTerminal: allTerminal,
 				activeTasks:      slices.Clone(actTasks),
 				pendingReviews:   slices.Clone(pendRevs),
+				policySHA:        modelguide.EligibilityPolicySHA(),
 				hasPendingWork:   hasPending,
 				isGhostCandidate: isGhost,
 			})
@@ -491,6 +494,10 @@ func (m *Manager) collectRecoveryCandidates() ([]recoveryMemberCandidate, map[st
 
 func (m *Manager) dispatchQuotaResetWake(cand recoveryMemberCandidate, stepMarker int32, resetAt time.Time) bool {
 	if m == nil || m.waker == nil || cand.convID == "" {
+		return false
+	}
+	freshModel, ok := m.verifyWakeTargetEligibility(cand.swarmID, cand.memberName, cand.convID, cand.policySHA, cand.activeTasks, cand.pendingReviews)
+	if !ok {
 		return false
 	}
 	var actionPrompt string
@@ -516,7 +523,7 @@ func (m *Manager) dispatchQuotaResetWake(cand recoveryMemberCandidate, stepMarke
 		swarmID:      cand.swarmID,
 		memberName:   cand.memberName,
 		convID:       cand.convID,
-		modelEnum:    cand.modelEnum,
+		modelEnum:    freshModel,
 		seq:          cand.boardSeq,
 		deliveryKey:  fmt.Sprintf("qreset-s%d-%d", stepMarker, resetAt.UTC().Unix()),
 		reason:       "quota reset recovery after HTTP 429",
@@ -531,6 +538,10 @@ func (m *Manager) dispatchTransportRetryWake(cand recoveryMemberCandidate, stepC
 	if m == nil || m.waker == nil || cand.convID == "" || len(cand.activeTasks) == 0 {
 		return false
 	}
+	freshModel, ok := m.verifyWakeTargetEligibility(cand.swarmID, cand.memberName, cand.convID, cand.policySHA, cand.activeTasks, cand.pendingReviews)
+	if !ok {
+		return false
+	}
 	actionPrompt := fmt.Sprintf("- [TRANSPORT RECOVERY] Your previous turn encountered a daemon/MCP connection error while holding active lease(s) [%s]. The daemon is online -> retry `nex_work_report(swarm_id=%q, task_name=%q, ...)` or resume your task.",
 		strings.Join(cand.activeTasks, ", "), cand.swarmID, cand.activeTasks[0])
 	log.Printf("[swarm/recovery] transport_retry_rewake swarm=%s member=%s tasks=%v",
@@ -539,7 +550,7 @@ func (m *Manager) dispatchTransportRetryWake(cand recoveryMemberCandidate, stepC
 		swarmID:      cand.swarmID,
 		memberName:   cand.memberName,
 		convID:       cand.convID,
-		modelEnum:    cand.modelEnum,
+		modelEnum:    freshModel,
 		seq:          cand.boardSeq,
 		deliveryKey:  fmt.Sprintf("tretry-s%d", stepCount),
 		reason:       "daemon transport recovery retry for leased task",
@@ -590,27 +601,33 @@ func (m *Manager) escalateWorkerTransportFailure(cand recoveryMemberCandidate, d
 	m.runPostUnlockEffects(eff)
 
 	if cand.coordConvID != "" && m.waker != nil {
-		prompt := fmt.Sprintf("- [MCP TRANSPORT FAILURE] Worker @%s holds active task lease(s) [%s] in %q but its MCP pipe closed/failed (%s). Inspect workspace changes on disk and either release/reassign the task or kill & replace @%s.",
-			cand.memberName, strings.Join(cand.activeTasks, ", "), cand.swarmID, truncateText(detail, 160), cand.memberName)
-		m.waker.ScheduleEvent(wakeRequest{
-			swarmID:      cand.swarmID,
-			memberName:   RoleCoordinator,
-			convID:       cand.coordConvID,
-			modelEnum:    cand.coordModelEnum,
-			seq:          boardSeq,
-			deliveryKey:  "tesc-" + shortSHA256Hex(evID)[:16],
-			reason:       fmt.Sprintf("worker @%s MCP transport failure on %q", cand.memberName, taskName),
-			actionPrompt: prompt,
-			urgent:       true,
-			commitment:   true,
-		})
+		if freshCoordModel, ok := m.verifyWakeTargetEligibility(cand.swarmID, RoleCoordinator, cand.coordConvID, cand.policySHA, nil, nil); ok {
+			prompt := fmt.Sprintf("- [MCP TRANSPORT FAILURE] Worker @%s holds active task lease(s) [%s] in %q but its MCP pipe closed/failed (%s). Inspect workspace changes on disk and either release/reassign the task or kill & replace @%s.",
+				cand.memberName, strings.Join(cand.activeTasks, ", "), cand.swarmID, truncateText(detail, 160), cand.memberName)
+			m.waker.ScheduleEvent(wakeRequest{
+				swarmID:      cand.swarmID,
+				memberName:   RoleCoordinator,
+				convID:       cand.coordConvID,
+				modelEnum:    freshCoordModel,
+				seq:          boardSeq,
+				deliveryKey:  "tesc-" + shortSHA256Hex(evID)[:16],
+				reason:       fmt.Sprintf("worker @%s MCP transport failure on %q", cand.memberName, taskName),
+				actionPrompt: prompt,
+				urgent:       true,
+				commitment:   true,
+			})
+		}
 	}
 	return true
 }
 
 func (m *Manager) recoverGhostWorkingLocalMember(swarmID, memberName, convID, lsStatus string, now time.Time) bool {
 	ls, err := m.getLiveShallow(swarmID)
-	if err != nil || m.lockHydrated(ls) != nil {
+	if err != nil {
+		return false
+	}
+	m.refreshChildEligibilitySnapshot(ls)
+	if m.lockHydrated(ls) != nil {
 		return false
 	}
 	if !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive || ls.aggregate.Paused() {
@@ -636,7 +653,8 @@ func (m *Manager) recoverGhostWorkingLocalMember(swarmID, memberName, convID, ls
 			return false
 		}
 	}
-	if _, err := ls.aggregate.RecoverGhostWorkingMember(lifecycle.ObserveEnrollment(mem), now); err != nil {
+	guard := ls.memberCursorGuardLocked(mem, "", mem.Role == RoleVerifier)
+	if _, err := ls.aggregate.RecoverGhostWorkingMemberGuarded(lifecycle.ObserveEnrollment(mem), now, guard); err != nil {
 		ls.mu.Unlock()
 		return false
 	}

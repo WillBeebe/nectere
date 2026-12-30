@@ -2,6 +2,7 @@ package swarm
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"slices"
 	"strings"
@@ -14,6 +15,8 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/decisions"
 	"github.com/WillBeebe/nectere/v2/internal/faritext"
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/routing"
 )
 
@@ -155,18 +158,19 @@ type startRouterPrepared struct {
 	Notes            string
 	AppliedFromModel string
 	AppliedToModel   string
+	PolicySHA        string
 	Target           TaperRungDecision
 	EvaluatedAt      time.Time
 	AppliedAt        time.Time
 
 	// Pointer-free scalar tail.
-	TaskGen           uint64
-	InitialDifficulty float64
-	StartConfidence   float64
-	DurationDelta     int8
-	ShouldSwitch      bool
+	TaskGen            uint64
+	InitialDifficulty  float64
+	StartConfidence    float64
+	DurationDelta      int8
+	ShouldSwitch       bool
 	ExpectMidTaskTaper bool
-	Applied           bool
+	Applied            bool
 }
 
 type taperDecisionOutcome struct {
@@ -214,6 +218,7 @@ type pendingTaperSwitch struct {
 	FromEnum        string
 	FromLabel       string
 	FromRequested   string
+	PolicySHA       string
 	Target          TaperRungDecision
 	BreakEven       routing.CacheBreakEvenResult
 	QueuedAt        time.Time
@@ -420,7 +425,7 @@ func (m *Manager) quotaPressureSnapshot(
 			}
 		}
 	}
-	if len(modelsSnap) == 0 && m.bucketCtrl != nil {
+	if len(modelsSnap) == 0 && modelsSnap == nil && m.bucketCtrl != nil {
 		modelsSnap = m.bucketCtrl.ModelsSnapshot()
 	}
 	if len(modelsSnap) == 0 {
@@ -807,7 +812,7 @@ func selectStartProfileRung(
 	floorRank, curRank int,
 ) (TaperRungDecision, bool) {
 	models, eval, hasCatalog, foreign := taperCatalogAndEval(req)
-	if foreign {
+	if foreign || (!hasCatalog && (req.ModelsExplicit || req.Models != nil)) {
 		return TaperRungDecision{}, false
 	}
 	prof := currentCompiledProfile()
@@ -837,7 +842,7 @@ func selectStartProfileRung(
 		allowLite := req.ReadOnly || req.AllowLiteTail
 		var liteEnums []string
 		if allowLite {
-			liteEnums = orderedLiteTailCandidates(prof, models)
+			liteEnums = orderedLiteTailCandidates(prof, models, req.ModelsExplicit || req.Models != nil)
 		}
 		candidates := routing.ModelTierStartCandidates(prof.nextModelTierEnums, liteEnums, curEnum, curIsLite, allowLite, profile, noTaperDown)
 		for _, cnd := range candidates {
@@ -887,7 +892,7 @@ func (c *dynamicModelController) targetPassesCommitGuardsLocked(ls *liveSwarm, r
 	if rec != nil {
 		taskName = rec.Name
 	}
-	if checkMemberModelGuideLocked(ls, mem, taskName, target.Enum, target.Label, target.Alias) != nil {
+	if _, err := ls.checkMemberExecutionEligibilityLocked(mem, taskName, mem != nil && mem.Role == RoleVerifier, target.Enum, target.Label, target.Alias); err != nil {
 		return false
 	}
 	maxRank := ls.maxCostTierRankLocked()
@@ -946,4 +951,286 @@ func activeWorkerSession(ls *liveSwarm, taskName, assignee, convID string, gen u
 	mem := ls.aggregate.Member(assignee)
 	return rec != nil && rec.Status == TaskStatusActive && rec.Generation == gen && rec.Assignee == assignee &&
 		mem != nil && mem.State != MemberStateKilled && !mem.WaitingExplicit && mem.ConversationID == convID
+}
+
+// checkMemberExecutionEligibilityLocked evaluates fari/model-eligibility/v1 for
+// mem (or candidate model names=(enum, label, requested) overriding mem's model
+// and recomputed provider/model family) across all active assignments, any
+// in-flight claim, all unreviewed assigned witness tasks, and optional explicit
+// taskName (including active/reported/reviewed and verifier tasks).
+// Caller MUST hold ls.mu (R or W).
+func (ls *liveSwarm) checkMemberExecutionEligibilityLocked(mem *MemberRecord, taskName string, isReview bool, names ...string) (modelguide.EligibilityDecision, error) {
+	wantSHA := strings.TrimSpace(modelguide.EligibilityPolicySHA())
+	failHold := func(reason string) (modelguide.EligibilityDecision, error) {
+		dec := modelguide.EligibilityDecision{
+			Schema:    modelguide.EligibilitySchema,
+			Verdict:   "hold",
+			Reason:    reason,
+			Code:      modelguide.OutcomeHoldUnavailable,
+			Allowed:   false,
+			PolicySHA: wantSHA,
+		}
+		return dec, fmt.Errorf("%s: %s", dec.Code, reason)
+	}
+	if wantSHA == "" {
+		return failHold("eligibility_policy_sha_missing")
+	}
+	if ls == nil || !ls.aggregate.Hydrated() {
+		return failHold("swarm_unavailable")
+	}
+	if mem == nil {
+		return failHold("member_missing")
+	}
+	if mem.State == MemberStateKilled {
+		return failHold("member_killed")
+	}
+	if EffectiveQuotaClass(mem.QuotaClass, mem.Role) == QuotaClassZeroToken {
+		return modelguide.EligibilityDecision{
+			Schema:    modelguide.EligibilitySchema,
+			Verdict:   "allow",
+			Code:      modelguide.OutcomeAllow,
+			Allowed:   true,
+			PolicySHA: wantSHA,
+		}, nil
+	}
+	cand := *mem
+	if len(names) > 0 {
+		cand.ModelEnum = names[0]
+		cand.ModelLabel = ""
+		cand.ModelRequested = ""
+		if len(names) > 1 {
+			cand.ModelLabel = names[1]
+		}
+		if len(names) > 2 {
+			cand.ModelRequested = names[2]
+		}
+		cand.ModelFamily = inferModelFamily(cand.ModelLabel, cand.ModelEnum, cand.ModelRequested)
+		cand.ProviderFamily = inferModelIDProviderFamily(cand.ModelLabel, cand.ModelEnum, cand.ModelRequested)
+	}
+	checkDec := func(dec modelguide.EligibilityDecision, role, label string) error {
+		if strings.TrimSpace(dec.PolicySHA) != wantSHA {
+			return fmt.Errorf("%s: stale eligibility policy digest (got=%q want=%q)", modelguide.OutcomeHoldUnattested, dec.PolicySHA, wantSHA)
+		}
+		if err := checkEligibility(dec, role); err != nil {
+			if label != "" {
+				return fmt.Errorf("%s: %w", label, err)
+			}
+			return err
+		}
+		return nil
+	}
+
+	var lastDec modelguide.EligibilityDecision
+	checked := false
+	seenWork := make(map[string]bool)
+	seenRev := make(map[string]bool)
+
+	for _, task := range ls.aggregate.ActiveAssignments(mem.Name) {
+		taskRec := ls.aggregate.Task(task.Name)
+		if taskRec == nil {
+			taskRec = &TaskRecord{
+				Name:          task.Name,
+				Purpose:       task.Purpose,
+				CostTier:      task.CostTier,
+				ReadOnly:      task.ReadOnly,
+				RequiredAgent: task.RequiredAgent,
+			}
+		}
+		dec := ls.eligibilityForTaskLocked(&cand, taskRec)
+		if err := checkDec(dec, RoleWorker, fmt.Sprintf("task %q", taskRec.Name)); err != nil {
+			return dec, err
+		}
+		seenWork[taskRec.Name] = true
+		lastDec = dec
+		checked = true
+	}
+	if inf := ls.inFlightClaimByAssignee[mem.Name]; inf != "" && !seenWork[inf] {
+		if t := ls.aggregate.Task(inf); t != nil && !IsTaskTerminalStatus(t.Status) {
+			dec := ls.eligibilityForTaskLocked(&cand, t)
+			if err := checkDec(dec, RoleWorker, fmt.Sprintf("in-flight task %q", t.Name)); err != nil {
+				return dec, err
+			}
+			seenWork[t.Name] = true
+			lastDec = dec
+			checked = true
+		}
+	}
+	for _, tn := range ls.aggregate.TaskOrder() {
+		t := ls.aggregate.Task(tn)
+		if t == nil || (t.Status != TaskStatusActive && t.Status != TaskStatusReported && t.Status != TaskStatusReviewed) {
+			continue
+		}
+		if !slices.Contains(t.RequiredWitnesses, mem.Name) || hasMemberReviewedTask(t, mem.Name) {
+			continue
+		}
+		dec := ls.reviewEligibilityLocked(&cand, t)
+		if err := checkDec(dec, RoleVerifier, fmt.Sprintf("review task %q", t.Name)); err != nil {
+			return dec, err
+		}
+		seenRev[t.Name] = true
+		lastDec = dec
+		checked = true
+	}
+	if tn := sanitizeName(taskName); tn != "" {
+		if t := ls.aggregate.Task(tn); t != nil && !IsTaskTerminalStatus(t.Status) {
+			reviewTask := isReview || mem.Role == RoleVerifier || (slices.Contains(t.RequiredWitnesses, mem.Name) && t.Assignee != mem.Name)
+			if reviewTask {
+				if !seenRev[t.Name] {
+					dec := ls.reviewEligibilityLocked(&cand, t)
+					if err := checkDec(dec, RoleVerifier, fmt.Sprintf("review task %q", t.Name)); err != nil {
+						return dec, err
+					}
+					lastDec = dec
+				}
+			} else if !seenWork[t.Name] {
+				dec := ls.eligibilityForTaskLocked(&cand, t)
+				if err := checkDec(dec, RoleWorker, fmt.Sprintf("task %q", t.Name)); err != nil {
+					return dec, err
+				}
+				lastDec = dec
+			}
+			checked = true
+		}
+	}
+	if !checked {
+		if isReview || mem.Role == RoleVerifier {
+			dec := ls.reviewEligibilityLocked(&cand, nil)
+			if err := checkDec(dec, RoleVerifier, ""); err != nil {
+				return dec, err
+			}
+			lastDec = dec
+		} else {
+			dec := ls.eligibilityForTaskLocked(&cand, nil)
+			if err := checkDec(dec, mem.Role, ""); err != nil {
+				return dec, err
+			}
+			lastDec = dec
+		}
+	}
+	return lastDec, nil
+}
+
+func (ls *liveSwarm) memberCursorGuardLocked(mem *MemberRecord, taskName string, isReview bool) lifecycle.MemberCursorGuard {
+	wantSHA := strings.TrimSpace(modelguide.EligibilityPolicySHA())
+	dec, err := ls.checkMemberExecutionEligibilityLocked(mem, taskName, isReview)
+	if err != nil {
+		return lifecycle.MemberCursorGuard{
+			PolicySHA:         dec.PolicySHA,
+			ExpectedPolicySHA: wantSHA,
+			Code:              dec.Code,
+			Reason:            err.Error(),
+			Allowed:           false,
+		}
+	}
+	return lifecycle.MemberCursorGuard{
+		PolicySHA:         dec.PolicySHA,
+		ExpectedPolicySHA: wantSHA,
+		Code:              dec.Code,
+		Reason:            dec.Reason,
+		Allowed:           dec.Allowed,
+	}
+}
+
+func (ls *liveSwarm) filterModelsForMemberLocked(models []lsclient.ModelInfo, mem *MemberRecord, taskName string, isReview bool) []lsclient.ModelInfo {
+	out := make([]lsclient.ModelInfo, 0, len(models))
+	if ls == nil || mem == nil {
+		return out
+	}
+	prof := currentCompiledProfile()
+	for _, mod := range models {
+		if mod.Disabled || strings.TrimSpace(mod.ModelEnum) == "" {
+			continue
+		}
+		alias := prof.canonicalAliasForEnum(mod.ModelEnum)
+		if _, err := ls.checkMemberExecutionEligibilityLocked(mem, taskName, isReview, mod.ModelEnum, mod.Label, nonEmpty(alias, mod.ModelEnum)); err != nil {
+			continue
+		}
+		out = append(out, mod)
+	}
+	return out
+}
+
+func (m *Manager) buildTaperEligibilityPredicate(ls *liveSwarm, memberName, taskName string, isReview bool) func(enum, label, alias string) bool {
+	if ls == nil {
+		return func(string, string, string) bool { return false }
+	}
+	return func(enum, label, alias string) bool {
+		// Caller MUST NOT hold ls.mu.
+		ls.mu.RLock()
+		defer ls.mu.RUnlock()
+		if !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive {
+			return false
+		}
+		mem := ls.aggregate.Member(memberName)
+		_, err := ls.checkMemberExecutionEligibilityLocked(mem, taskName, isReview, enum, label, alias)
+		return err == nil
+	}
+}
+
+// verifyWakeTargetEligibility refreshes child lineage off-lock, re-checks the
+// live member's current model against fari/model-eligibility/v1 (and optional
+// snapshot policySHA), and returns the fresh modelEnum (never a stale snapshot).
+func (m *Manager) verifyWakeTargetEligibility(swarmID, memberName, convID, expectedPolicySHA string, taskNames []string, reviewNames []string) (freshModel string, ok bool) {
+	if m == nil {
+		return "", false
+	}
+	if expectedPolicySHA != "" && strings.TrimSpace(expectedPolicySHA) != strings.TrimSpace(modelguide.EligibilityPolicySHA()) {
+		return "", false
+	}
+	ls, err := m.getLiveShallow(swarmID)
+	if err != nil || ls == nil || !ls.active.Load() {
+		return "", false
+	}
+	m.refreshChildEligibilitySnapshot(ls)
+	if m.rlockHydrated(ls) != nil {
+		return "", false
+	}
+	defer ls.mu.RUnlock()
+	if !ls.active.Load() || ls.aggregate.Status() != SwarmStatusActive {
+		return "", false
+	}
+	mem := ls.aggregate.Member(memberName)
+	if mem == nil || mem.State == MemberStateKilled {
+		return "", false
+	}
+	if convID != "" && mem.ConversationID != convID {
+		return "", false
+	}
+	if _, err := ls.checkMemberExecutionEligibilityLocked(mem, "", mem.Role == RoleVerifier); err != nil {
+		return "", false
+	}
+	for _, tn := range taskNames {
+		if _, err := ls.checkMemberExecutionEligibilityLocked(mem, tn, false); err != nil {
+			return "", false
+		}
+	}
+	for _, rn := range reviewNames {
+		if _, err := ls.checkMemberExecutionEligibilityLocked(mem, rn, true); err != nil {
+			return "", false
+		}
+	}
+	return mem.ModelEnum, true
+}
+
+func (m *Manager) filterEligibleWakeRequests(ls *liveSwarm, wakes []wakeRequest) []wakeRequest {
+	if m == nil || len(wakes) == 0 {
+		return nil
+	}
+	if ls != nil {
+		m.refreshChildEligibilitySnapshot(ls)
+	}
+	out := make([]wakeRequest, 0, len(wakes))
+	for _, wk := range wakes {
+		var tasks []string
+		if wk.taskName != "" {
+			tasks = []string{wk.taskName}
+		}
+		freshModel, ok := m.verifyWakeTargetEligibility(wk.swarmID, wk.memberName, wk.convID, "", tasks, nil)
+		if !ok {
+			continue
+		}
+		wk.modelEnum = freshModel
+		out = append(out, wk)
+	}
+	return out
 }

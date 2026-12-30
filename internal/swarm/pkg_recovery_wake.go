@@ -530,7 +530,11 @@ func memberMatchesRecoveryTrigger(mem *MemberRecord, triggerTask string, trigger
 }
 
 func (m *Manager) wakeMatchingParkedMembers(ls *liveSwarm, triggerTask string, triggerPkgs []string, triggerDetail string) int {
-	if ls == nil || m.lockHydrated(ls) != nil {
+	if ls == nil {
+		return 0
+	}
+	m.refreshChildEligibilitySnapshot(ls)
+	if m.lockHydrated(ls) != nil {
 		return 0
 	}
 	if ls.aggregate.Status() != SwarmStatusActive || ls.aggregate.Paused() {
@@ -553,7 +557,8 @@ func (m *Manager) wakeMatchingParkedMembers(ls *liveSwarm, triggerTask string, t
 		blockedPkg := mem.BlockedOnPkg
 		blockedTask := mem.BlockedOnTask
 		obs := lifecycle.ObserveEnrollment(mem)
-		if _, err := ls.aggregate.ResumeMemberForWork(obs, true, now); err != nil {
+		guard := ls.memberCursorGuardLocked(mem, activeTask, mem.Role == RoleVerifier)
+		if _, err := ls.aggregate.ResumeMemberForWorkGuarded(obs, true, now, guard); err != nil {
 			continue
 		}
 		taskForEntry := nonEmpty(activeTask, nonEmpty(triggerTask, blockedTask))
@@ -613,8 +618,8 @@ func (m *Manager) wakeMatchingParkedMembers(ls *liveSwarm, triggerTask string, t
 	if len(recoveredNames) > 0 {
 		m.scheduleActiveConvsSync()
 	}
-	for _, wk := range wakes {
-		if m.waker != nil {
+	if m.waker != nil {
+		for _, wk := range m.filterEligibleWakeRequests(ls, wakes) {
 			m.waker.ScheduleEvent(wk)
 		}
 	}
@@ -736,6 +741,7 @@ func (m *Manager) runWaitingPkgProbeDecision(sa stalledActiveTask, fromEscalate 
 
 	outcome := m.runScopedPkgBuildProbe(context.Background(), sa.swarmID, sa.taskName, sa.generation, sa.assignee, wsDir, blockedPkg)
 
+	m.refreshChildEligibilitySnapshot(ls)
 	if m.lockHydrated(ls) != nil {
 		return true
 	}
@@ -805,11 +811,16 @@ func (m *Manager) runWaitingPkgProbeDecision(sa stalledActiveTask, fromEscalate 
 
 	probeRes := outcome.Result
 	if probeRes.Green {
+		guard := ls.memberCursorGuardLocked(am, sa.taskName, am.Role == RoleVerifier)
+		if !guard.Allowed {
+			ls.mu.Unlock()
+			return true
+		}
 		if _, pErr := ls.aggregate.RecordMemberPkgProbe(expected, now, false); pErr != nil {
 			ls.mu.Unlock()
 			return true
 		}
-		resumed, rErr := ls.aggregate.ResumeMemberForWork(expected, true, now)
+		resumed, rErr := ls.aggregate.ResumeMemberForWorkGuarded(expected, true, now, guard)
 		if rErr != nil {
 			ls.mu.Unlock()
 			return true
@@ -842,16 +853,19 @@ func (m *Manager) runWaitingPkgProbeDecision(sa stalledActiveTask, fromEscalate 
 		m.dirtySetMarkMemberAndMetaLocked(ls, sa.assignee)
 		m.scheduleDirtyFlushLocked(ls)
 		convID := resumed.ConversationID
-		modelEnum := resumed.ModelEnum
 		ls.mu.Unlock()
 
 		m.scheduleActiveConvsSync()
 		if convID != "" && m.waker != nil {
+			freshModel, ok := m.verifyWakeTargetEligibility(sa.swarmID, sa.assignee, convID, "", []string{sa.taskName}, nil)
+			if !ok {
+				return true
+			}
 			m.waker.ScheduleEvent(wakeRequest{
 				swarmID:      sa.swarmID,
 				memberName:   sa.assignee,
 				convID:       convID,
-				modelEnum:    modelEnum,
+				modelEnum:    freshModel,
 				seq:          entry.Seq,
 				deliveryKey:  fmt.Sprintf("pkg-green-%s-%d", sanitizeTurnLoopToken(sa.assignee, 24), entry.Seq),
 				reason:       fmt.Sprintf("package build recovered for %s (task %q)", blockedPkg, sa.taskName),
@@ -908,8 +922,10 @@ func (m *Manager) runWaitingPkgProbeDecision(sa stalledActiveTask, fromEscalate 
 	if breakingPeer != "" {
 		mentions = append(mentions, breakingPeer)
 		if pm := ls.aggregate.Member(breakingPeer); pm != nil && pm.State != MemberStateKilled && pm.ConversationID != "" {
-			peerConvID = pm.ConversationID
-			peerModel = pm.ModelEnum
+			if ls.memberCursorGuardLocked(pm, breakingTask, pm.Role == RoleVerifier).Allowed {
+				peerConvID = pm.ConversationID
+				peerModel = pm.ModelEnum
+			}
 		}
 	}
 	coordConvID := sa.coordConvID
@@ -999,8 +1015,10 @@ func (m *Manager) runWaitingPkgProbeDecision(sa stalledActiveTask, fromEscalate 
 			freshStatus:  true,
 		})
 	}
-	for _, wk := range wakes {
-		m.waker.ScheduleEvent(wk)
+	if m.waker != nil {
+		for _, wk := range m.filterEligibleWakeRequests(ls, wakes) {
+			m.waker.ScheduleEvent(wk)
+		}
 	}
 	return true
 }
@@ -1077,6 +1095,7 @@ func (m *Manager) sweepExpiredMaxWait(ctx context.Context) int {
 		if m.closing.Load() || (ctx != nil && ctx.Err() != nil) {
 			break
 		}
+		m.refreshChildEligibilitySnapshot(cand.ls)
 		if m.lockHydrated(cand.ls) != nil {
 			continue
 		}
@@ -1099,7 +1118,8 @@ func (m *Manager) sweepExpiredMaxWait(ctx context.Context) int {
 			continue
 		}
 		activeTask := firstActiveTaskForMemberLocked(cand.ls, memberName)
-		resumed, rErr := cand.ls.aggregate.ResumeMemberForWork(lifecycle.ObserveEnrollment(mem), true, now)
+		guard := cand.ls.memberCursorGuardLocked(mem, activeTask, mem.Role == RoleVerifier)
+		resumed, rErr := cand.ls.aggregate.ResumeMemberForWorkGuarded(lifecycle.ObserveEnrollment(mem), true, now, guard)
 		if rErr != nil {
 			cand.ls.mu.Unlock()
 			continue
@@ -1135,13 +1155,20 @@ func (m *Manager) sweepExpiredMaxWait(ctx context.Context) int {
 		m.dirtySetMarkMemberAndMetaLocked(cand.ls, memberName)
 		m.scheduleDirtyFlushLocked(cand.ls)
 		convID := resumed.ConversationID
-		modelEnum := resumed.ModelEnum
 		eff := cand.ls.takePostUnlockEffectsLocked()
 		cand.ls.mu.Unlock()
 		m.runPostUnlockEffects(eff)
 		m.scheduleActiveConvsSync()
 
 		if convID != "" && m.waker != nil {
+			var taskSlice []string
+			if activeTask != "" {
+				taskSlice = []string{activeTask}
+			}
+			freshModel, ok := m.verifyWakeTargetEligibility(cand.swarmID, memberName, convID, "", taskSlice, nil)
+			if !ok {
+				continue
+			}
 			actionPrompt := fmt.Sprintf("- [WAIT TTL EXPIRED] max_wait_sec=%ds elapsed while parked.", maxWaitSec)
 			if blockedPkg != "" {
 				actionPrompt = fmt.Sprintf("- [WAIT TTL EXPIRED] max_wait_sec=%ds elapsed while parked (blocked_on_pkg=%s).", maxWaitSec, blockedPkg)
@@ -1155,7 +1182,7 @@ func (m *Manager) sweepExpiredMaxWait(ctx context.Context) int {
 				swarmID:      cand.swarmID,
 				memberName:   memberName,
 				convID:       convID,
-				modelEnum:    modelEnum,
+				modelEnum:    freshModel,
 				seq:          entry.Seq,
 				deliveryKey:  fmt.Sprintf("maxwait-%s-%d", memberName, parkedKey),
 				reason:       fmt.Sprintf("max_wait_sec (%ds) elapsed", maxWaitSec),

@@ -14,6 +14,7 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/contextelastic"
 	"github.com/WillBeebe/nectere/v2/internal/decisions"
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/fari5wave4/tapercompact"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/routing"
 )
@@ -39,7 +40,7 @@ func (c *dynamicModelController) maybeTriggerStepTaper(w *swarmPromptSupervisor,
 	var rSnap RemoteTaskProgressSnapshot
 	var remoteOK bool
 	if isRemote && comlinkEnabled {
-		rSnap, remoteOK = c.latestFreshRemoteProgressForTask(target.swarmID, target.memberName, target.activeTaskName, 0)
+		rSnap, remoteOK = c.latestFreshRemoteProgressForTaskUnlocked(target.swarmID, target.memberName, target.activeTaskName, 0)
 	}
 	stepCount := uint32(sum.StepCount)
 	if isRemote && remoteOK {
@@ -192,6 +193,7 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(ctx context.Context, s
 	var budMax, budUsed int64
 	var prevStep uint32
 	var backend decisions.TaperBackend
+	c.mgr.refreshChildEligibilitySnapshot(ls)
 	ls.mu.RLock()
 	swarmActive = ls.active.Load() && ls.aggregate.Hydrated() && ls.aggregate.Status() == SwarmStatusActive
 	if swarmActive {
@@ -222,7 +224,9 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(ctx context.Context, s
 					budMax, budUsed = int64(bud.MaxTokens), int64(bud.UsedTokens)
 				}
 				if c.mgr.bucketCtrl != nil {
-					modelsSnap = c.mgr.bucketCtrl.ModelsSnapshot()
+					if raw := c.mgr.bucketCtrl.ModelsSnapshot(); len(raw) > 0 {
+						modelsSnap = ls.filterModelsForMemberLocked(raw, mem, rec.Name, isVerifier)
+					}
 				}
 			}
 		}
@@ -346,12 +350,22 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(ctx context.Context, s
 		st.LastCheckAt, st.LastCheckStep, st.LastCheckCalls = now, stepCount, modelCalls
 	}
 	c.mu.Unlock()
-	modelsSnap = c.mgr.ensureCatalogModels(ctx, modelsSnap)
+	if modelsSnap == nil {
+		if raw := c.mgr.ensureCatalogModels(ctx, nil); len(raw) > 0 {
+			c.mgr.refreshChildEligibilitySnapshot(ls)
+			ls.mu.RLock()
+			if mRec := ls.aggregate.Member(normMem); mRec != nil {
+				modelsSnap = ls.filterModelsForMemberLocked(raw, mRec, canonTask, isVerifier)
+			}
+			ls.mu.RUnlock()
+		}
+	}
 	noTaperDown := routing.IsMidTaskTaperDownBlocked(snapGen, annealBlocked, memExplicit, memAllowSpill) || upwardOnly
 	tReq := TaperRungRequest{
 		CurrentEnum: curEnum, CurrentLabel: curLabel, CurrentRequested: curRequested, Role: memRole, QuotaClass: memQuota,
 		ModelProfile: driverModelProfile(c.mgr.ls), Models: modelsSnap, Buckets: c.mgr.bucketCtrl,
-		Congestion: c.mgr.CongestionSnapshot(), Now: now, MaxCostTierRank: maxRank, ReadOnly: readOnly, AllowLiteTail: pol.AllowLiteTail,
+		Congestion: c.mgr.CongestionSnapshot(), Eligible: c.mgr.buildTaperEligibilityPredicate(ls, normMem, canonTask, isVerifier),
+		Now: now, MaxCostTierRank: maxRank, ReadOnly: readOnly, AllowLiteTail: pol.AllowLiteTail, ModelsExplicit: modelsSnap != nil,
 	}
 
 	var (
@@ -578,7 +592,7 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(ctx context.Context, s
 		c.queuePendingSwitch(scKey, &pendingTaperSwitch{
 			SwarmID: swarmID, TaskName: canonTask, MemberName: normMem, ConvID: convID, ComlinkPeer: comlinkPeer, Action: taperAction,
 			Category: cat, CheckpointGroup: cpGroup, TargetCategory: tgtCat, TargetGroup: tgtGroup, Arm: arm, DecisionID: res.DecisionID,
-			FromEnum: curEnum, FromLabel: curLabel, FromRequested: curRequested, Target: target, BreakEven: cacheEval.breakEven,
+			FromEnum: curEnum, FromLabel: curLabel, FromRequested: curRequested, PolicySHA: modelguide.EligibilityPolicySHA(), Target: target, BreakEven: cacheEval.breakEven,
 			QueuedAt: qNow, ExpiresAt: qNow.Add(defaultPendingTaperSwitchTTL), Generation: snapGen, Confidence: conf, ContextTokens: cacheEval.ctxTokens,
 			ModelCalls: modelCalls, StepCount: stepCount, IsRemote: isRemote, IsEscalation: isEscalation, CrossTier: crossTier,
 			VerifierOnly: isVerifier, CacheColdBefore: cacheEval.cacheCold, DeferredForPlanner: deferredForPlanner, IsSingleJump: isSingleJump,
@@ -598,7 +612,7 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(ctx context.Context, s
 	sw, act, commitErr, requeue := c.commitMidTaskSwitch(ctx, ls, midTaskSwitchCommitInput{
 		swarmID: swarmID, canonTask: canonTask, normMem: normMem, convID: convID, comlinkPeer: comlinkPeer, action: taperAction, cat: cat,
 		cpGroup: cpGroup, tgtGroup: tgtGroup, arm: arm, decisionID: res.DecisionID, curEnum: curEnum, curLabel: curLabel, curRequested: curRequested,
-		target: target, breakEven: cacheEval.breakEven, modelsSnap: modelsSnap, ss: ss, pol: pol, snapGen: snapGen, conf: conf, ctxTokens: cacheEval.ctxTokens,
+		policySHA: modelguide.EligibilityPolicySHA(), target: target, breakEven: cacheEval.breakEven, modelsSnap: modelsSnap, ss: ss, pol: pol, snapGen: snapGen, conf: conf, ctxTokens: cacheEval.ctxTokens,
 		switchesInGen: switchesInGen, modelCalls: modelCalls, stepCount: stepCount, isRemote: isRemote, isEscalation: isEscalation, crossTier: crossTier,
 		verifierOnly: isVerifier, cacheColdBefore: cacheEval.cacheCold, deferredForPlanner: sawActivePlanner, isSingleJump: isSingleJump,
 	})
@@ -620,7 +634,7 @@ func collectRecentStepTools(steps []lsclient.SessionStepSummary) []string {
 
 func (c *dynamicModelController) fetchEvalSessionState(ctx context.Context, isRemote bool, swarmID, normMem, canonTask, convID string, snapGen uint64, comlinkPeer string) (*lsclient.SessionState, string, lsclient.TokenUsage, bool, error) {
 	if isRemote {
-		rSnap, hasRemote := c.latestFreshRemoteProgressForTask(swarmID, normMem, canonTask, snapGen)
+		rSnap, hasRemote := c.latestFreshRemoteProgressForTaskUnlocked(swarmID, normMem, canonTask, snapGen)
 		if !hasRemote || rSnap.Killed {
 			return nil, comlinkPeer, lsclient.TokenUsage{}, false, nil
 		}
@@ -741,7 +755,7 @@ func sessionStateUnsafeToInterrupt(ss *lsclient.SessionState) (reporting, unsafe
 }
 
 func (m *Manager) ensureCatalogModels(ctx context.Context, models []lsclient.ModelInfo) []lsclient.ModelInfo {
-	if len(models) > 0 || m == nil {
+	if len(models) > 0 || models != nil || m == nil {
 		return models
 	}
 	if m.bucketCtrl != nil {

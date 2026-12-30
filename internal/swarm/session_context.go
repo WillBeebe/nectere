@@ -681,6 +681,7 @@ func (m *Manager) CheckStopGuard(convID string) (bool, string) {
 		if err != nil || ls == nil || !ls.active.Load() {
 			continue
 		}
+		m.refreshChildEligibilitySnapshot(ls)
 		ls.mu.Lock()
 		if !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive {
 			ls.mu.Unlock()
@@ -705,9 +706,13 @@ func (m *Manager) CheckStopGuard(convID string) (bool, string) {
 				ls.mu.Unlock()
 				continue
 			}
-			if updated, err := ls.aggregate.ResumeMemberForWork(lifecycle.ObserveEnrollment(mem), false, m.nowForLineage().UTC()); err == nil {
-				mem = updated
+			guard := ls.memberCursorGuardLocked(mem, "", mem.Role == RoleVerifier)
+			updated, rErr := ls.aggregate.ResumeMemberForWorkGuarded(lifecycle.ObserveEnrollment(mem), false, m.nowForLineage().UTC(), guard)
+			if rErr != nil {
+				ls.mu.Unlock()
+				continue
 			}
+			mem = updated
 			for _, ev := range ls.aggregate.Attention() {
 				if ev.Pending && ev.Kind == "mcp_detached" && ev.MemberName == mem.Name {
 					_, _ = ls.aggregate.ResolveAttention(ev, " [auto-resolved: member MCP activity resumed]")
@@ -722,9 +727,13 @@ func (m *Manager) CheckStopGuard(convID string) (bool, string) {
 		if mem.WaitingExplicit {
 			if ls.aggregate.BoardSeq() > mem.LastReadSeq {
 				if reason := ls.checkPostWaitEventTargetingLocked(mem); reason != "" {
-					if updated, err := ls.aggregate.ResumeMemberForWork(lifecycle.ObserveEnrollment(mem), true, time.Now().UTC()); err == nil {
-						mem = updated
+					guard := ls.memberCursorGuardLocked(mem, "", mem.Role == RoleVerifier)
+					updated, rErr := ls.aggregate.ResumeMemberForWorkGuarded(lifecycle.ObserveEnrollment(mem), true, time.Now().UTC(), guard)
+					if rErr != nil {
+						ls.mu.Unlock()
+						continue
 					}
+					mem = updated
 					m.markDirtyLocked(ls)
 					blockReason = reason
 					blockSwarmID = ls.aggregate.SwarmID()
@@ -745,7 +754,7 @@ func (m *Manager) CheckStopGuard(convID string) (bool, string) {
 				continue
 			}
 			if t.Status == TaskStatusActive && t.Assignee == mem.Name {
-				if ls.hasActiveChildSwarmLocked(t) {
+				if ls.hasActiveChildSwarmLocked(t) || !ls.memberCursorGuardLocked(mem, t.Name, false).Allowed {
 					continue
 				}
 				blockReason = fmt.Sprintf("You still hold active Nexum TaskLease %q (gen %d). Submit your deliverable with `nex_work_report` (or call `nex_wait(allow_park_with_active_lease=true, blocked_on_pkg=..., blocked_on_task=..., blocked_on_member=..., max_wait_sec=180)` if blocked on a teammate or broken package).", t.Name, t.Generation)
@@ -756,6 +765,9 @@ func (m *Manager) CheckStopGuard(convID string) (bool, string) {
 				break
 			}
 			if (t.Status == TaskStatusReported || t.Status == TaskStatusReviewed) && !isFastRejectReady(t) && slices.Contains(t.RequiredWitnesses, mem.Name) {
+				if !ls.memberCursorGuardLocked(mem, t.Name, true).Allowed {
+					continue
+				}
 				if !slices.ContainsFunc(t.Reviews, func(r ReviewRecord) bool { return r.Witness == mem.Name }) {
 					blockReason = fmt.Sprintf("Task %q is awaiting your independent WitnessReview. Call `nex_witness_review(swarm_id=%q, task_name=%q, dissent=false|true, assessment=\"...\")` before stopping.", t.Name, ls.aggregate.SwarmID(), t.Name)
 					blockSwarmID = ls.aggregate.SwarmID()

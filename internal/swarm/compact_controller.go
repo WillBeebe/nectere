@@ -362,7 +362,7 @@ func (c *contextCompactController) maybeTriggerStepCompact(w *swarmPromptSupervi
 	var rSnap RemoteTaskProgressSnapshot
 	var remoteOK bool
 	if comlinkEnabled {
-		rSnap, remoteOK = c.mgr.dynamicModel.latestFreshRemoteProgressForTask(target.swarmID, target.memberName, target.activeTaskName, 0)
+		rSnap, remoteOK = c.mgr.dynamicModel.latestFreshRemoteProgressForTaskUnlocked(target.swarmID, target.memberName, target.activeTaskName, 0)
 	}
 	stepCount := int64(sum.StepCount)
 	if isRemote && remoteOK {
@@ -531,7 +531,7 @@ func (c *contextCompactController) evaluateMember(ctx context.Context, swarmID, 
 			return false, "", ssErr
 		}
 		if isRemote {
-			if rSnap, has := c.mgr.dynamicModel.latestFreshRemoteProgressForTask(swarmID, normMem, canonTask, snapGen); has {
+			if rSnap, has := c.mgr.dynamicModel.latestFreshRemoteProgressForTaskUnlocked(swarmID, normMem, canonTask, snapGen); has {
 				rSnapModel = strings.TrimSpace(rSnap.CurrentModelEnum)
 			}
 		}
@@ -845,7 +845,7 @@ func (c *contextCompactController) waitForSafeStep(ctx context.Context, swarmID,
 			if c.mgr.dynamicModel == nil {
 				return nil, false, nil
 			}
-			rSnap, ok := c.mgr.dynamicModel.latestFreshRemoteProgressForTask(swarmID, normMem, canonTask, snapGen)
+			rSnap, ok := c.mgr.dynamicModel.latestFreshRemoteProgressForTaskUnlocked(swarmID, normMem, canonTask, snapGen)
 			if !ok || rSnap.Killed {
 				return nil, false, nil
 			}
@@ -951,6 +951,37 @@ func (c *contextCompactController) executeGatedCompaction(
 	return overheadMs, true
 }
 
+func (c *contextCompactController) compactionModelsEligible(ls *liveSwarm, normMem, canonTask, curEnum, curLabel, ckptModel string) bool {
+	if c == nil || c.mgr == nil || ls == nil {
+		return false
+	}
+	c.mgr.refreshChildEligibilitySnapshot(ls)
+	ls.mu.RLock()
+	defer ls.mu.RUnlock()
+	if !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive {
+		return false
+	}
+	mem := ls.aggregate.Member(normMem)
+	if mem == nil || mem.State == MemberStateKilled {
+		return false
+	}
+	isRev := mem.Role == RoleVerifier
+	if _, err := ls.checkMemberExecutionEligibilityLocked(mem, canonTask, isRev); err != nil {
+		return false
+	}
+	if strings.TrimSpace(curEnum) != "" && !strings.EqualFold(strings.TrimSpace(curEnum), strings.TrimSpace(mem.ModelEnum)) {
+		if _, err := ls.checkMemberExecutionEligibilityLocked(mem, canonTask, isRev, curEnum, nonEmpty(curLabel, mem.ModelLabel), curEnum); err != nil {
+			return false
+		}
+	}
+	if ckpt := strings.TrimSpace(ckptModel); ckpt != "" {
+		if _, err := ls.checkMemberExecutionEligibilityLocked(mem, canonTask, isRev, ckpt, "", ckpt); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
 func (c *contextCompactController) applyCompaction(
 	ctx context.Context, ls *liveSwarm, isRemote bool, swarmID, convID, comlinkPeer, normMem, canonTask string, snapGen uint64,
 	curEnum, curLabel, metering string, rank int, triggerPoint string, seq int, ctxBefore int64, conf float64, decisionID string, pol ContextCompactPolicy,
@@ -968,6 +999,9 @@ func (c *contextCompactController) applyCompaction(
 		return 0, false
 	}
 	ckptModel := c.resolveCheckpointModel(ctx, pol, metering, rank, curEnum, nil, false)
+	if !c.compactionModelsEligible(ls, normMem, canonTask, curEnum, curLabel, ckptModel) {
+		return 0, false
+	}
 	if (isMidTask && (!c.waitForSafeStep(ctx, swarmID, convID, normMem, canonTask, snapGen, pol, isRemote) || !activeWorkerSession(ls, canonTask, normMem, convID, snapGen))) ||
 		(!isMidTask && (!c.safeIdle(ctx, convID) || !compactBoundaryCurrent(ls, canonTask, normMem, convID, snapGen))) {
 		return 0, false
@@ -975,6 +1009,9 @@ func (c *contextCompactController) applyCompaction(
 	return c.executeGatedCompaction(ls, owner, swarmID, convID, comlinkPeer, normMem, canonTask, snapGen, triggerPoint, seq, ctxBefore, conf, decisionID, ckptModel, pol, isMidTask, isRemote,
 		func(start time.Time, msgID string) (int64, bool, error) {
 			if isRemote {
+				if !c.compactionModelsEligible(ls, normMem, canonTask, curEnum, curLabel, ckptModel) {
+					return 0, false, nil
+				}
 				rCtx, rCancel := context.WithTimeout(ctx, max(defaultRemoteTaperRPCTimeout, c.actionRPCTime))
 				remoteRes, remoteErr := remoteFn(rCtx, RemoteMidTaskTaperRequest{
 					SwarmID: swarmID, Peer: comlinkPeer, MemberName: normMem, TaskName: canonTask, ConvID: convID, Action: decisions.CompactActionCompactNow,
@@ -1014,11 +1051,15 @@ func (c *contextCompactController) applyCompaction(
 				resumePrompt = fmt.Sprintf("Continue executing your leased task %q (gen %d) from the exact step where you left off without redoing finished work or re-reading unchanged files.\nSubmit your completed deliverable via `nex_work_report(swarm_id=%q, task_name=%q, content=\"...\", summary=\"...\", park=true)`.", canonTask, snapGen, swarmID, canonTask)
 				contPrompt = fmt.Sprintf("[Context Compaction #%d]\n%s", seq, resumePrompt)
 			}
+			if !c.compactionModelsEligible(ls, normMem, canonTask, curEnum, curLabel, ckptModel) {
+				return 0, false, nil
+			}
 			sCtx, sCancel := context.WithTimeout(ctx, c.actionRPCTime)
 			sendErr := c.mgr.ls.SendUserCascadeMessage(sCtx, lsclient.SendMessageParams{CascadeID: convID, Prompt: contPrompt, PlanModel: curEnum, CheckpointModel: ckptModel, Compact: true, ClientMessageID: msgID})
 			sCancel()
 			if sendErr != nil {
-				if isMidTask && ctx.Err() == nil && c.safeIdle(ctx, convID) && activeWorkerSession(ls, canonTask, normMem, convID, snapGen) {
+				if isMidTask && ctx.Err() == nil && c.safeIdle(ctx, convID) && activeWorkerSession(ls, canonTask, normMem, convID, snapGen) &&
+					c.compactionModelsEligible(ls, normMem, canonTask, curEnum, curLabel, "") {
 					fCtx, cancel := context.WithTimeout(ctx, c.actionRPCTime)
 					_ = c.mgr.ls.SendUserCascadeMessage(fCtx, lsclient.SendMessageParams{CascadeID: convID, Prompt: resumePrompt, PlanModel: curEnum, ClientMessageID: msgID + "-fallback"})
 					cancel()

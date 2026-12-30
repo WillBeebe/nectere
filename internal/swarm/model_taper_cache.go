@@ -8,9 +8,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/v2/internal/codexmodel"
 	"github.com/WillBeebe/nectere/v2/internal/contextelastic"
 	"github.com/WillBeebe/nectere/v2/internal/decisions"
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/routing"
 )
@@ -33,6 +35,7 @@ type midTaskSwitchCommitInput struct {
 	curEnum            string
 	curLabel           string
 	curRequested       string
+	policySHA          string
 	target             TaperRungDecision
 	breakEven          routing.CacheBreakEvenResult
 	modelsSnap         []lsclient.ModelInfo
@@ -324,6 +327,7 @@ func (c *dynamicModelController) tryFlushPendingSwitchLockedOwner(ctx context.Co
 		modelsSnap    []lsclient.ModelInfo
 		stillEligible bool
 	)
+	c.mgr.refreshChildEligibilitySnapshot(ls)
 	ls.mu.RLock()
 	if ls.active.Load() && ls.aggregate.Hydrated() && ls.aggregate.Status() == SwarmStatusActive && !ls.aggregate.Paused() {
 		pol = c.effectivePolicyLocked(ls)
@@ -337,8 +341,17 @@ func (c *dynamicModelController) tryFlushPendingSwitchLockedOwner(ctx context.Co
 				stillEligible = rec != nil && rec.Status == TaskStatusActive && rec.Generation == cp.Generation && rec.Assignee == cp.MemberName
 			}
 		}
+		if stillEligible {
+			if cp.PolicySHA != "" && strings.TrimSpace(cp.PolicySHA) != strings.TrimSpace(modelguide.EligibilityPolicySHA()) {
+				stillEligible = false
+			} else if _, elErr := ls.checkMemberExecutionEligibilityLocked(mem, cp.TaskName, cp.VerifierOnly, cp.Target.Enum, cp.Target.Label, cp.Target.Alias); elErr != nil {
+				stillEligible = false
+			}
+		}
 		if stillEligible && c.mgr.bucketCtrl != nil {
-			modelsSnap = c.mgr.bucketCtrl.ModelsSnapshot()
+			if raw := c.mgr.bucketCtrl.ModelsSnapshot(); len(raw) > 0 {
+				modelsSnap = ls.filterModelsForMemberLocked(raw, mem, cp.TaskName, cp.VerifierOnly)
+			}
 		}
 	}
 	ls.mu.RUnlock()
@@ -355,7 +368,7 @@ func (c *dynamicModelController) tryFlushPendingSwitchLockedOwner(ctx context.Co
 	ss := prefetchedSS
 	if ss == nil {
 		if cp.IsRemote {
-			rSnap, ok := c.latestFreshRemoteProgressForTask(cp.SwarmID, cp.MemberName, cp.TaskName, cp.Generation)
+			rSnap, ok := c.latestFreshRemoteProgressForTaskUnlocked(cp.SwarmID, cp.MemberName, cp.TaskName, cp.Generation)
 			if !ok {
 				return false // wait until fresh progress arrives or TTL expires
 			}
@@ -439,6 +452,7 @@ func (c *dynamicModelController) tryFlushPendingSwitchLockedOwner(ctx context.Co
 		curEnum:            cp.FromEnum,
 		curLabel:           cp.FromLabel,
 		curRequested:       cp.FromRequested,
+		policySHA:          cp.PolicySHA,
 		target:             cp.Target,
 		breakEven:          cp.BreakEven,
 		modelsSnap:         modelsSnap,
@@ -487,6 +501,138 @@ func (c *dynamicModelController) isVerifierStillEligible(ls *liveSwarm, taskName
 	rec := ls.aggregate.Task(taskName)
 	return rec != nil && (rec.Status == TaskStatusReported || rec.Status == TaskStatusReviewed) &&
 		rec.Generation == gen && !hasMemberReviewedTask(rec, memberName)
+}
+
+func (c *dynamicModelController) verifyMidTaskSwitchEligibilityLocked(
+	ls *liveSwarm,
+	in midTaskSwitchCommitInput,
+) (curMem *MemberRecord, curTask *TaskRecord, tgtFam, guidePrompt string, ok bool) {
+	if c == nil || ls == nil || !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive {
+		return nil, nil, "", "", false
+	}
+	if in.policySHA != "" && strings.TrimSpace(in.policySHA) != strings.TrimSpace(modelguide.EligibilityPolicySHA()) {
+		return nil, nil, "", "", false
+	}
+	curPol := c.effectivePolicyLocked(ls)
+	curTask = ls.aggregate.Task(in.canonTask)
+	curMem = ls.aggregate.Member(in.normMem)
+	memOK := curMem != nil && curMem.ConversationID == in.convID && curMem.State != MemberStateKilled && !curMem.WaitingExplicit && !isMemberProtectedFromTaper(curMem, curPol)
+	var taskOK bool
+	if in.verifierOnly {
+		taskOK = in.action == routing.ActionEscalate && ((in.canonTask == "" && curTask == nil) || (curTask != nil && (curTask.Status == TaskStatusReported || curTask.Status == TaskStatusReviewed) && curTask.Generation == in.snapGen && !hasMemberReviewedTask(curTask, in.normMem)))
+	} else {
+		taskOK = curTask != nil && curTask.Status == TaskStatusActive && curTask.Generation == in.snapGen && curTask.Assignee == in.normMem
+	}
+	if !memOK || !taskOK {
+		return nil, nil, "", "", false
+	}
+	curFam := strings.ToLower(strings.TrimSpace(inferModelFamily(curMem.ModelLabel, curMem.ModelEnum, curMem.ModelRequested)))
+	tgtFam = strings.ToLower(strings.TrimSpace(nonEmpty(in.target.Family, inferModelFamily(in.target.Label, in.target.Enum, in.target.Alias))))
+	if in.verifierOnly && (curFam == "" || tgtFam != curFam) {
+		return nil, nil, "", "", false
+	}
+	genForCommit := in.snapGen
+	if curTask != nil {
+		genForCommit = curTask.Generation
+	}
+	var floorRec *TaskRecord
+	if !in.verifierOnly {
+		floorRec = curTask
+	}
+	// Evaluate fari/model-eligibility/v1 for BOTH local and remote switches.
+	// For verifiers (including floorRec==nil), reviewEligibilityLocked is used
+	// across actual review tasks rather than falling back to readOnly=false.
+	dec, elErr := ls.checkMemberExecutionEligibilityLocked(curMem, in.canonTask, in.verifierOnly, in.target.Enum, in.target.Label, in.target.Alias)
+	if elErr != nil || !dec.Allowed {
+		return nil, nil, "", "", false
+	}
+	if !in.isRemote {
+		guidePrompt = dec.Advice.Prompt()
+	}
+	if !routing.CanCommitMidTaskAction(in.action, genForCommit, curMem.AnnealBlockedGen, curMem.ExplicitModelPin, curMem.AllowSpillover) ||
+		!c.targetPassesCommitGuardsLocked(ls, floorRec, curMem, in.target) {
+		return nil, nil, "", "", false
+	}
+	return curMem, curTask, tgtFam, guidePrompt, true
+}
+
+// verifyRemoteAppliedTargetLocked binds a peer's Applied=true mid-task taper
+// acknowledgement to the requested target model and effort (and fails closed
+// when a protected switch omits concrete ActualModelEnum evidence) so the
+// parent never commits a target when the peer actually applied a different
+// model/effort. Caller MUST hold ls.mu (R or W).
+func verifyRemoteAppliedTargetLocked(ls *liveSwarm, curMem *MemberRecord, in midTaskSwitchCommitInput, res RemoteMidTaskTaperResult) (reason string, mismatched bool) {
+	tgtEnum := strings.TrimSpace(in.target.Enum)
+	tgtLabel := strings.TrimSpace(in.target.Label)
+	tgtAlias := strings.TrimSpace(in.target.Alias)
+	if tgtEnum == "" {
+		return "remote_target_model_missing", false
+	}
+	actEnum := strings.TrimSpace(res.ActualModelEnum)
+	actLabel := strings.TrimSpace(res.ActualModelLabel)
+	actEffortField := strings.ToLower(strings.TrimSpace(res.ActualEffort))
+	if actEffortField == "med" {
+		actEffortField = "medium"
+	}
+	tgtEnumBase, tgtEnumEff := codexmodel.SplitEffort(tgtEnum)
+	if tgtEnumEff == "" {
+		_, tgtEnumEff = codexmodel.SplitEffort(tgtAlias)
+	}
+	_, tgtLabelEff := codexmodel.SplitEffort(tgtLabel)
+
+	protected := ls.isRemoteProgressProtectedLocked(curMem, in.canonTask, tgtEnum, tgtLabel, tgtAlias) ||
+		ls.isRemoteProgressProtectedLocked(curMem, in.canonTask)
+
+	if actEnum == "" {
+		if protected {
+			return "remote_actual_model_missing", false
+		}
+		if actLabel != "" {
+			_, actLabelEff := codexmodel.SplitEffort(actLabel)
+			wantEff := nonEmpty(tgtEnumEff, tgtLabelEff)
+			if actEffortField != "" && actLabelEff != "" && !strings.EqualFold(actEffortField, actLabelEff) {
+				return "remote_actual_effort_mismatch", true
+			}
+			effGot := nonEmpty(actLabelEff, actEffortField)
+			if !strings.EqualFold(effGot, wantEff) {
+				return "remote_actual_effort_mismatch", true
+			}
+			if !strings.EqualFold(actLabel, tgtLabel) && !strings.EqualFold(actLabel, tgtEnum) && (tgtAlias == "" || !strings.EqualFold(actLabel, tgtAlias)) {
+				return "remote_actual_model_mismatch", true
+			}
+		} else if actEffortField != "" && !strings.EqualFold(actEffortField, nonEmpty(tgtEnumEff, tgtLabelEff)) {
+			return "remote_actual_effort_mismatch", true
+		}
+		return "", false
+	}
+
+	actEnumBase, actEnumEff := codexmodel.SplitEffort(actEnum)
+	if !strings.EqualFold(actEnumBase, tgtEnumBase) {
+		return "remote_actual_model_mismatch", true
+	}
+	if actEnumEff != "" && actEffortField != "" && !strings.EqualFold(actEnumEff, actEffortField) {
+		return "remote_actual_effort_mismatch", true
+	}
+	gotEff := nonEmpty(actEnumEff, actEffortField)
+	if !strings.EqualFold(gotEff, tgtEnumEff) {
+		// Allow explicit ActualEffort/effort-only suffix when matching target label effort (if enum omitted effort).
+		if !(tgtEnumEff == "" && tgtLabelEff != "" && strings.EqualFold(gotEff, tgtLabelEff)) {
+			return "remote_actual_effort_mismatch", true
+		}
+	}
+	if actLabel != "" {
+		_, actLabelEff := codexmodel.SplitEffort(actLabel)
+		if (tgtLabelEff != "" || actLabelEff != "") && !strings.EqualFold(actLabelEff, nonEmpty(tgtLabelEff, tgtEnumEff)) {
+			return "remote_actual_effort_mismatch", true
+		}
+		if tgtLabel != "" && !strings.EqualFold(actLabel, tgtLabel) && !strings.EqualFold(actLabel, tgtEnum) && (tgtAlias == "" || !strings.EqualFold(actLabel, tgtAlias)) {
+			return "remote_actual_label_mismatch", true
+		}
+	}
+	if _, actErr := ls.checkMemberExecutionEligibilityLocked(curMem, in.canonTask, in.verifierOnly, actEnum, nonEmpty(actLabel, tgtLabel), nonEmpty(tgtAlias, actEnum)); actErr != nil {
+		return "remote_actual_ineligible", false
+	}
+	return "", false
 }
 
 func (c *dynamicModelController) commitMidTaskSwitch(
@@ -551,6 +697,27 @@ func (c *dynamicModelController) commitMidTaskSwitch(
 		}()
 	}
 
+	c.mgr.refreshChildEligibilitySnapshot(ls)
+	preCheckOK := func() bool {
+		ls.mu.RLock()
+		defer ls.mu.RUnlock()
+		_, _, _, _, ok := c.verifyMidTaskSwitchEligibilityLocked(ls, in)
+		return ok
+	}
+	modelAllowedForMember := func(enum, label, alias string) bool {
+		ls.mu.RLock()
+		defer ls.mu.RUnlock()
+		if !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive {
+			return false
+		}
+		mem := ls.aggregate.Member(in.normMem)
+		if mem == nil || mem.State == MemberStateKilled || mem.ConversationID != in.convID {
+			return false
+		}
+		_, err := ls.checkMemberExecutionEligibilityLocked(mem, in.canonTask, in.verifierOnly, enum, label, alias)
+		return err == nil
+	}
+
 	if in.isRemote {
 		remoteFn := c.remoteMidTaskTaperFunc()
 		if remoteFn == nil {
@@ -570,7 +737,13 @@ func (c *dynamicModelController) commitMidTaskSwitch(
 				remoteCompactNow, remoteCkptModel = false, ""
 			}
 		}
-		if !stillEligible() {
+		if remoteCompactNow && strings.TrimSpace(remoteCkptModel) != "" && !modelAllowedForMember(remoteCkptModel, "", remoteCkptModel) {
+			if el != nil && el.gate != nil {
+				el.gate.ReleaseTicketCheckpoint(taperTicket)
+			}
+			remoteCompactNow, remoteCkptModel = false, ""
+		}
+		if !stillEligible() || !preCheckOK() {
 			return false, "", nil, false
 		}
 		c.setTaperInFlight(flightKey)
@@ -621,6 +794,9 @@ func (c *dynamicModelController) commitMidTaskSwitch(
 			remoteCompactNow, remoteCkptModel = false, ""
 		}
 	} else {
+		if !preCheckOK() {
+			return false, "", nil, false
+		}
 		// Set taperInFlight BEFORE CancelCascadeInvocation so watchdog 35s IDLE stall
 		// recovery NEVER falsely fires while interrupting -> waiting IDLE -> continuing.
 		c.setTaperInFlight(flightKey)
@@ -672,167 +848,192 @@ func (c *dynamicModelController) commitMidTaskSwitch(
 		committed        bool
 		commitCompactNow bool
 		guidePrompt      string
+		actualFailReason string
+		actualMismatched bool
 	)
+	c.mgr.refreshChildEligibilitySnapshot(ls)
 	ls.mu.Lock()
-	if ls.active.Load() && ls.aggregate.Hydrated() && ls.aggregate.Status() == SwarmStatusActive {
-		curPol := c.effectivePolicyLocked(ls)
-		curTask := ls.aggregate.Task(in.canonTask)
-		curMem := ls.aggregate.Member(in.normMem)
-		memOK := curMem != nil && curMem.ConversationID == in.convID && curMem.State != MemberStateKilled && !curMem.WaitingExplicit && !isMemberProtectedFromTaper(curMem, curPol)
-		var taskOK bool
-		if in.verifierOnly {
-			taskOK = in.action == routing.ActionEscalate && ((in.canonTask == "" && curTask == nil) || (curTask != nil && (curTask.Status == TaskStatusReported || curTask.Status == TaskStatusReviewed) && curTask.Generation == in.snapGen && !hasMemberReviewedTask(curTask, in.normMem)))
-		} else {
-			taskOK = curTask != nil && curTask.Status == TaskStatusActive && curTask.Generation == in.snapGen && curTask.Assignee == in.normMem
-		}
-		if memOK && taskOK {
-			curFam := strings.ToLower(strings.TrimSpace(inferModelFamily(curMem.ModelLabel, curMem.ModelEnum, curMem.ModelRequested)))
-			tgtFam := strings.ToLower(strings.TrimSpace(nonEmpty(in.target.Family, inferModelFamily(in.target.Label, in.target.Enum, in.target.Alias))))
-			familyOK := !in.verifierOnly || (curFam != "" && tgtFam == curFam)
-			genForCommit := in.snapGen
-			if curTask != nil {
-				genForCommit = curTask.Generation
-			}
-			var floorRec *TaskRecord
-			if !in.verifierOnly {
-				floorRec = curTask
-			}
-			// Snapshot the target's brief before dropping the lease lock. A
-			// verifier is reviewing the task, not taking over the worker's lease.
-			guideAllowed := true
-			if !in.isRemote {
-				target := MemberRecord{ModelEnum: in.target.Enum, ModelLabel: in.target.Label, ModelRequested: in.target.Alias}
-				if in.verifierOnly {
-					target.Role, target.CostTier = RoleVerifier, curMem.CostTier
-					if curTask != nil {
-						target.CostTier = curTask.CostTier
-					}
+	if curMem, curTask, tgtFam, gp, ok := c.verifyMidTaskSwitchEligibilityLocked(ls, in); ok {
+		guidePrompt = gp
+		actualOK := true
+		if in.isRemote {
+			if reason, mismatched := verifyRemoteAppliedTargetLocked(ls, curMem, in, remoteRes); reason != "" {
+				actualOK = false
+				actualFailReason = reason
+				actualMismatched = mismatched
+				holdMeta := map[string]string{
+					"remote":        "true",
+					"reason":        reason,
+					"target_enum":   in.target.Enum,
+					"target_label":  in.target.Label,
+					"actual_enum":   strings.TrimSpace(remoteRes.ActualModelEnum),
+					"actual_label":  strings.TrimSpace(remoteRes.ActualModelLabel),
+					"actual_effort": strings.TrimSpace(remoteRes.ActualEffort),
+					"decision_id":   in.decisionID,
 				}
-				advice := guideForTask(&target, floorRec)
-				guideAllowed, guidePrompt = advice.Allowed, advice.Prompt()
-			}
-			if familyOK && guideAllowed &&
-				routing.CanCommitMidTaskAction(in.action, genForCommit, curMem.AnnealBlockedGen, curMem.ExplicitModelPin, curMem.AllowSpillover) &&
-				c.targetPassesCommitGuardsLocked(ls, floorRec, curMem, in.target) {
-				prevLabel = nonEmpty(curMem.ModelLabel, nonEmpty(curMem.ModelRequested, nonEmpty(curMem.ModelEnum, "default")))
-				prevRawLabel = curMem.ModelLabel
-				prevEnum = curMem.ModelEnum
-				prevRequested = curMem.ModelRequested
-				prevModelRef := nonEmpty(curMem.ModelRequested, nonEmpty(prevEnum, prevLabel))
-				kind := lifecycle.ModelTaperMid
-				boardAction := "model_tapered"
-				verb := "Tapered"
-				var blockGen uint64
-				if in.action == routing.ActionEscalate {
-					kind = lifecycle.ModelTaperEscalate
-					boardAction = "model_escalated_mid_task"
-					verb = "Escalated"
-					if !in.verifierOnly && curTask != nil {
-						blockGen = curTask.Generation
-					}
+				if in.comlinkPeer != "" {
+					holdMeta["peer"] = in.comlinkPeer
 				}
-				prevEnumRaw, prevLabelRaw, prevReqRaw := curMem.ModelEnum, curMem.ModelLabel, curMem.ModelRequested
-				nextMem, adaptErr := ls.aggregate.AdaptMemberModel(lifecycle.AutomaticModelChange{
-					Expected:        lifecycle.ObserveMemberModel(curMem),
-					Kind:            kind,
-					Requested:       in.target.Alias,
-					Enum:            in.target.Enum,
-					Label:           in.target.Label,
-					Family:          tgtFam,
-					CostTier:        CostTierFromRank(in.target.CostRank),
-					BucketID:        in.target.BucketID,
-					UpdateBucket:    true,
-					PreviousModel:   prevModelRef,
-					BlockGeneration: blockGen,
-					Now:             commitNow,
+				if mismatched {
+					holdMeta["mismatched"] = "true"
+				}
+				_, _ = c.mgr.appendBoardLocked(ls, BoardEntry{
+					Kind:     BoardKindSystem,
+					Action:   "model_taper_reconcile_hold",
+					Author:   RoleCoordinator,
+					Mentions: []string{in.normMem},
+					TaskName: in.canonTask,
+					Channel:  "task:" + in.canonTask,
+					Text: fmt.Sprintf("Held remote mid-task switch for @%s on %q (gen %d) pending reconciliation (%s): requested %s, peer reported enum=%q label=%q effort=%q.",
+						in.normMem, in.canonTask, in.snapGen, reason, in.target.Enum, strings.TrimSpace(remoteRes.ActualModelEnum), strings.TrimSpace(remoteRes.ActualModelLabel), strings.TrimSpace(remoteRes.ActualEffort)),
+					Meta: holdMeta,
 				})
-				if adaptErr == nil && nextMem != nil {
-					curMem = nextMem
-					if c.mgr != nil {
-						c.mgr.OnExperimentModelSwitchLocked(ls, curTask, curMem, prevEnumRaw, prevLabelRaw, prevReqRaw, commitNow)
-					}
-					newTaperSwitches = curMem.TaperSwitches
-					ls.aggregate.Touch(commitNow)
-					ls.dirtySet.MarkMember(in.normMem)
-					ls.dirtySet.MarkMeta()
-
-					meta := map[string]string{
-						"action":           in.action,
-						"category":         in.cat,
-						"checkpoint_group": in.cpGroup,
-						"arm":              in.arm,
-						"from_model":       prevLabel,
-						"from_enum":        prevEnum,
-						"to_model":         in.target.Label,
-						"to_enum":          in.target.Enum,
-						"to_alias":         in.target.Alias,
-						"decision_id":      in.decisionID,
-						"confidence":       fmt.Sprintf("%.3f", in.conf),
-						"taper_switches":   strconv.Itoa(newTaperSwitches),
-					}
-					if in.isRemote {
-						meta["remote"] = "true"
-						if in.comlinkPeer != "" {
-							meta["peer"] = in.comlinkPeer
-						}
-					}
-					if in.crossTier {
-						meta["cross_tier"] = "true"
-					}
-					if in.verifierOnly {
-						meta["verifier_only"] = "true"
-					}
-					if in.isSingleJump {
-						meta["single_jump"] = "true"
-					}
-					if in.deferredForPlanner {
-						meta["deferred_for_planner"] = "true"
-					}
-					if in.cacheColdBefore {
-						meta["cache_cold_before"] = "true"
-					}
-					if in.target.BucketID != "" {
-						meta["bucket_id"] = in.target.BucketID
-					}
-					if curMem.AnnealBlockedGen > 0 {
-						meta["anneal_blocked_gen"] = strconv.FormatUint(curMem.AnnealBlockedGen, 10)
-					}
-					boardCompact := localCompactNow
-					boardCkpt := localCkptModel
-					if in.isRemote {
-						boardCompact = remoteCompactNow
-						boardCkpt = remoteCkptModel
-					}
-					if boardCompact {
-						meta["compact"] = "true"
-					}
-					if boardCkpt != "" {
-						meta["checkpoint_model"] = boardCkpt
-					}
-					_, _ = c.mgr.appendBoardLocked(ls, BoardEntry{
-						Kind:     BoardKindSystem,
-						Action:   boardAction,
-						Author:   RoleCoordinator,
-						Mentions: []string{in.normMem},
-						TaskName: in.canonTask,
-						Channel:  "task:" + in.canonTask,
-						Text: fmt.Sprintf("%s @%s mid-task on %q (gen %d) from %s -> %s (%s, conf=%.2f): %s",
-							verb, in.normMem, in.canonTask, in.snapGen, prevLabel, in.target.Label, in.target.Enum, in.conf, in.target.Note),
-						Meta: meta,
-					})
-					c.mgr.scheduleDirtyFlushLocked(ls)
-
-					if in.action == routing.ActionEscalate && !in.verifierOnly && curTask != nil {
-						c.applyDDPDeltaLocked(ls, curTask, +1, "mid_task_escalate", fmt.Sprintf("escalate:%s:%s:g%d", in.swarmID, in.canonTask, in.snapGen))
-					}
-					committed = true
+				c.mgr.scheduleDirtyFlushLocked(ls)
+			}
+		}
+		if actualOK {
+			prevLabel = nonEmpty(curMem.ModelLabel, nonEmpty(curMem.ModelRequested, nonEmpty(curMem.ModelEnum, "default")))
+			prevRawLabel = curMem.ModelLabel
+			prevEnum = curMem.ModelEnum
+			prevRequested = curMem.ModelRequested
+			prevModelRef := nonEmpty(curMem.ModelRequested, nonEmpty(prevEnum, prevLabel))
+			kind := lifecycle.ModelTaperMid
+			boardAction := "model_tapered"
+			verb := "Tapered"
+			var blockGen uint64
+			if in.action == routing.ActionEscalate {
+				kind = lifecycle.ModelTaperEscalate
+				boardAction = "model_escalated_mid_task"
+				verb = "Escalated"
+				if !in.verifierOnly && curTask != nil {
+					blockGen = curTask.Generation
 				}
+			}
+			prevEnumRaw, prevLabelRaw, prevReqRaw := curMem.ModelEnum, curMem.ModelLabel, curMem.ModelRequested
+			nextMem, adaptErr := ls.aggregate.AdaptMemberModel(lifecycle.AutomaticModelChange{
+				Expected:        lifecycle.ObserveMemberModel(curMem),
+				Kind:            kind,
+				Requested:       in.target.Alias,
+				Enum:            in.target.Enum,
+				Label:           in.target.Label,
+				Family:          tgtFam,
+				CostTier:        CostTierFromRank(in.target.CostRank),
+				BucketID:        in.target.BucketID,
+				UpdateBucket:    true,
+				PreviousModel:   prevModelRef,
+				BlockGeneration: blockGen,
+				Now:             commitNow,
+			})
+			if adaptErr == nil && nextMem != nil {
+				curMem = nextMem
+				if c.mgr != nil {
+					c.mgr.OnExperimentModelSwitchLocked(ls, curTask, curMem, prevEnumRaw, prevLabelRaw, prevReqRaw, commitNow)
+				}
+				newTaperSwitches = curMem.TaperSwitches
+				ls.aggregate.Touch(commitNow)
+				ls.dirtySet.MarkMember(in.normMem)
+				ls.dirtySet.MarkMeta()
+
+				meta := map[string]string{
+					"action":           in.action,
+					"category":         in.cat,
+					"checkpoint_group": in.cpGroup,
+					"arm":              in.arm,
+					"from_model":       prevLabel,
+					"from_enum":        prevEnum,
+					"to_model":         in.target.Label,
+					"to_enum":          in.target.Enum,
+					"to_alias":         in.target.Alias,
+					"decision_id":      in.decisionID,
+					"confidence":       fmt.Sprintf("%.3f", in.conf),
+					"taper_switches":   strconv.Itoa(newTaperSwitches),
+				}
+				if in.isRemote {
+					meta["remote"] = "true"
+					if in.comlinkPeer != "" {
+						meta["peer"] = in.comlinkPeer
+					}
+				}
+				if in.crossTier {
+					meta["cross_tier"] = "true"
+				}
+				if in.verifierOnly {
+					meta["verifier_only"] = "true"
+				}
+				if in.isSingleJump {
+					meta["single_jump"] = "true"
+				}
+				if in.deferredForPlanner {
+					meta["deferred_for_planner"] = "true"
+				}
+				if in.cacheColdBefore {
+					meta["cache_cold_before"] = "true"
+				}
+				if in.target.BucketID != "" {
+					meta["bucket_id"] = in.target.BucketID
+				}
+				if curMem.AnnealBlockedGen > 0 {
+					meta["anneal_blocked_gen"] = strconv.FormatUint(curMem.AnnealBlockedGen, 10)
+				}
+				boardCompact := localCompactNow
+				boardCkpt := localCkptModel
+				if in.isRemote {
+					boardCompact = remoteCompactNow
+					boardCkpt = remoteCkptModel
+				}
+				if boardCompact {
+					meta["compact"] = "true"
+				}
+				if boardCkpt != "" {
+					meta["checkpoint_model"] = boardCkpt
+				}
+				_, _ = c.mgr.appendBoardLocked(ls, BoardEntry{
+					Kind:     BoardKindSystem,
+					Action:   boardAction,
+					Author:   RoleCoordinator,
+					Mentions: []string{in.normMem},
+					TaskName: in.canonTask,
+					Channel:  "task:" + in.canonTask,
+					Text: fmt.Sprintf("%s @%s mid-task on %q (gen %d) from %s -> %s (%s, conf=%.2f): %s",
+						verb, in.normMem, in.canonTask, in.snapGen, prevLabel, in.target.Label, in.target.Enum, in.conf, in.target.Note),
+					Meta: meta,
+				})
+				c.mgr.scheduleDirtyFlushLocked(ls)
+
+				if in.action == routing.ActionEscalate && !in.verifierOnly && curTask != nil {
+					c.applyDDPDeltaLocked(ls, curTask, +1, "mid_task_escalate", fmt.Sprintf("escalate:%s:%s:g%d", in.swarmID, in.canonTask, in.snapGen))
+				}
+				committed = true
 			}
 		}
 	}
 	ls.mu.Unlock()
 
 	if !committed {
+		if in.isRemote && remoteCompactNow && el != nil && el.gate != nil {
+			el.gate.ReleaseTicketCheckpoint(taperTicket)
+		}
+		if in.isRemote && actualFailReason != "" {
+			c.mu.Lock()
+			if rp := c.remoteProgress[remoteMemberKey{swarmID: in.swarmID, memberName: in.normMem}]; rp != nil {
+				rp.snap.EligibilityStale = true
+				rp.snap.IneligibleReason = nonEmpty(rp.snap.IneligibleReason, actualFailReason)
+				if actualMismatched {
+					rp.snap.MixedChain = true
+				}
+				if remoteRes.Usage != nil {
+					merged := clampMonotonicTokenUsage(*remoteRes.Usage, rp.usage)
+					rp.usage = merged
+					rp.hasUsage = hasAnyTokenUsage(merged)
+					rp.usageUpdatedAt = commitNow
+					uCopy := merged
+					rp.snap.Usage = &uCopy
+				}
+				rp.version++
+			}
+			c.mu.Unlock()
+			taperRPCErr = fmt.Errorf("remote taper reconciliation required: %s", actualFailReason)
+		}
 		return false, "", nil, false
 	}
 
@@ -884,8 +1085,15 @@ func (c *dynamicModelController) commitMidTaskSwitch(
 		}
 
 		// The usage and checkpoint lookups above can outlive the lease.
-		if !stillEligible() {
+		c.mgr.refreshChildEligibilitySnapshot(ls)
+		if !stillEligible() || !modelAllowedForMember(in.target.Enum, in.target.Label, in.target.Alias) {
 			return false, "", nil, false
+		}
+		if compactNow && strings.TrimSpace(ckptModel) != "" && !modelAllowedForMember(ckptModel, "", ckptModel) {
+			if el != nil && el.gate != nil {
+				el.gate.ReleaseTicketCheckpoint(taperTicket)
+			}
+			compactNow, ckptModel = false, ""
 		}
 
 		msgID := fmt.Sprintf("nectere-taper-%s-%s-g%d-s%d-%s", in.swarmID, sanitizeName(in.canonTask), in.snapGen, newTaperSwitches, sanitizeName(in.target.Enum))
@@ -925,7 +1133,7 @@ func (c *dynamicModelController) commitMidTaskSwitch(
 		}
 		if sendErr != nil && !lsclient.IsRateLimitErr(sendErr) && (compactNow || ckptModel != "") &&
 			ctx.Err() == nil && c.mgr.contextCompact != nil && c.mgr.contextCompact.safeIdle(ctx, in.convID) &&
-			stillEligible() {
+			stillEligible() && modelAllowedForMember(in.target.Enum, in.target.Label, in.target.Alias) {
 			// The switch is already committed. A rejected checkpoint must
 			// not leave an idle worker stranded on the new model.
 			fCtx, cancel := context.WithTimeout(ctx, c.actionRPCTimeout)
@@ -971,9 +1179,11 @@ func (c *dynamicModelController) commitMidTaskSwitch(
 				merged := clampMonotonicTokenUsage(*remoteRes.Usage, rp.usage)
 				rp.usage = merged
 				rp.hasUsage = hasAnyTokenUsage(merged)
+				rp.usageUpdatedAt = postNow
 				uCopy := merged
 				rp.snap.Usage = &uCopy
 			}
+			rp.version++
 		}
 	}
 	if in.verifierOnly {

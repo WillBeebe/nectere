@@ -429,12 +429,14 @@ type TaperRungRequest struct {
 	Models           []lsclient.ModelInfo
 	Buckets          *BucketQuotaController
 	Congestion       CongestionSnapshot
+	Eligible         func(enum, label, alias string) bool
 	Now              time.Time
 
 	MaxCostTierRank int
 	ReadOnly        bool
 	AllowLiteTail   bool
 	AllowDegraded   bool
+	ModelsExplicit  bool
 }
 
 // TaperRungDecision describes the selected next or previous rung on an isolated
@@ -604,7 +606,8 @@ func isForeignHostCatalogForTaper(req TaperRungRequest, models []lsclient.ModelI
 func taperCatalogAndEval(req TaperRungRequest) ([]lsclient.ModelInfo, *cascadeEvalContext, bool, bool) {
 	effProfile := nonEmpty(strings.TrimSpace(req.ModelProfile), bucketsModelProfile(req.Buckets))
 	models := req.Models
-	if len(models) == 0 && req.Buckets != nil {
+	explicit := req.ModelsExplicit || req.Models != nil
+	if !explicit && len(models) == 0 && req.Buckets != nil {
 		models = req.Buckets.ModelsSnapshot()
 	}
 	if isForeignHostCatalogForTaper(req, models, effProfile) {
@@ -634,6 +637,9 @@ func resolveCurrentIdentityWithCatalog(prof *compiledProfile, req TaperRungReque
 }
 
 func candidatePassesTaperGuards(prof *compiledProfile, req TaperRungRequest, eval *cascadeEvalContext, hasCatalog bool, candEnum string, isLite bool, category, notePrefix string) (TaperRungDecision, bool) {
+	if !hasCatalog && (req.ModelsExplicit || req.Models != nil) {
+		return TaperRungDecision{}, false
+	}
 	var m lsclient.ModelInfo
 	if hasCatalog {
 		var found bool
@@ -658,6 +664,9 @@ func candidatePassesTaperGuards(prof *compiledProfile, req TaperRungRequest, eva
 				break
 			}
 		}
+	}
+	if req.Eligible != nil && !req.Eligible(m.ModelEnum, m.Label, alias) {
+		return TaperRungDecision{}, false
 	}
 	rank := prof.inferCostRank(m.Label, m.ModelEnum, alias)
 
@@ -771,7 +780,7 @@ func selectThinkingRung(req TaperRungRequest, step int) (TaperRungDecision, bool
 		return TaperRungDecision{}, false
 	}
 	_, eval, hasCatalog, foreign := taperCatalogAndEval(req)
-	if foreign {
+	if foreign || (!hasCatalog && (req.ModelsExplicit || req.Models != nil)) {
 		return TaperRungDecision{}, false
 	}
 	prof := currentCompiledProfile()
@@ -814,8 +823,11 @@ func SelectPrevThinkingRung(req TaperRungRequest) (TaperRungDecision, bool) {
 	return selectThinkingRung(req, -1)
 }
 
-func orderedLiteTailCandidates(prof *compiledProfile, models []lsclient.ModelInfo) []string {
+func orderedLiteTailCandidates(prof *compiledProfile, models []lsclient.ModelInfo, modelsExplicit bool) []string {
 	if len(models) == 0 {
+		if modelsExplicit || models != nil {
+			return nil
+		}
 		liteEnum, _, _ := prof.defaultLiteSpec()
 		if liteEnum == "" {
 			return nil
@@ -863,7 +875,7 @@ func selectModelTierRung(req TaperRungRequest, down bool) (TaperRungDecision, bo
 		return TaperRungDecision{}, false
 	}
 	models, eval, hasCatalog, foreign := taperCatalogAndEval(req)
-	if foreign {
+	if foreign || (!hasCatalog && (req.ModelsExplicit || req.Models != nil)) {
 		return TaperRungDecision{}, false
 	}
 	prof := currentCompiledProfile()
@@ -893,7 +905,7 @@ func selectModelTierRung(req TaperRungRequest, down bool) (TaperRungDecision, bo
 			}
 		}
 		if allowLite && curIdx < len(nextEnums) {
-			for _, liteEnum := range orderedLiteTailCandidates(prof, models) {
+			for _, liteEnum := range orderedLiteTailCandidates(prof, models, req.ModelsExplicit || req.Models != nil) {
 				if dec, ok := candidatePassesTaperGuards(prof, req, eval, hasCatalog, liteEnum, true, ModelExpCategoryModelTier, "model_tier lite tail"); ok {
 					return dec, true
 				}
