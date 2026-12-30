@@ -275,15 +275,14 @@ func TestSpawnModelGuideBlocks1PWorkerTo3PHijackAndAllows3PVerifierChoice(t *tes
 	}
 
 	// 3. Under RequireStrictCrossFamily a 3P verifier can still move to a
-	// higher-scoring 3P family (Anthropic over OpenAI), staying cross-family
-	// vs 1P Google.
-	verReq.Requested = "gpt-6-sol"
+	// higher-scoring 3P family (OpenAI over Anthropic), staying cross-family
+	// vs 1P Google. This enum has no guide of its own, so the label's applies.
 	gotVer, err = h.mgr.resolveSpawnCascade([]lsclient.ModelInfo{
-		{Label: "regular", ModelEnum: "gpt-6-sol", BucketID: "3p-wtu-daily", QuotaKnown: true, QuotaPct: 95, ResetTime: reset},
-		{Label: "review-specialist", ModelEnum: "claude-fable-5-2", BucketID: "3p-wtu-daily", QuotaKnown: true, QuotaPct: 95, ResetTime: reset},
+		{Label: "regular", ModelEnum: "claude-opus-4-6", BucketID: "3p-wtu-daily", QuotaKnown: true, QuotaPct: 95, ResetTime: reset},
+		{Label: "review-specialist", ModelEnum: "gpt-6.3-terra", BucketID: "3p-wtu-daily", QuotaKnown: true, QuotaPct: 95, ResetTime: reset},
 	}, verReq, verGuide, true)
 	noErr(t, err, "resolveSpawnCascade upgraded verifier")
-	if gotVer.Resolved.Enum != "claude-fable-5-2" || gotVer.TelemetryReason != "model_guide" {
-		t.Fatalf("expected the guide to upgrade to the higher-scoring 3P Anthropic reviewer, got %+v", gotVer)
+	if gotVer.Resolved.Enum != "gpt-6.3-terra" || gotVer.TelemetryReason != "model_guide" {
+		t.Fatalf("expected the guide to upgrade to the higher-scoring 3P OpenAI reviewer, got %+v", gotVer)
 	}
 }
