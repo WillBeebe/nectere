@@ -1,0 +1,59 @@
+{
+  "after_second_pass": {
+    "Checked": 53,
+    "Flagged": 14,
+    "Applied": 0,
+    "Pin": 2,
+    "Unknown": 12,
+    "Stale": 0,
+    "Other": 0,
+    "RootsFlagged": 2,
+    "Routes": {
+      "check_current_eligibility": 2,
+      "reconcile_delivery": 12
+    }
+  },
+  "independent_branch": {
+    "Checked": 160,
+    "Flagged": 29,
+    "Applied": 0,
+    "Pin": 2,
+    "Unknown": 27,
+    "Stale": 0,
+    "Other": 0,
+    "RootsFlagged": 2,
+    "Routes": {
+      "check_current_eligibility": 2,
+      "reconcile_delivery": 27
+    }
+  },
+  "recorded": {
+    "applied/ok": 41,
+    "depth_1": 106,
+    "depth_2": 72,
+    "expand/applied": 26,
+    "outbox": 160,
+    "proposed": 160,
+    "rejected/pin_protected": 22,
+    "rejected/unknown_result": 95,
+    "roots": 5,
+    "stale/stale_workforce_revision": 2,
+    "start_verification/applied": 15,
+    "taper_model/rejected": 117,
+    "taper_model/stale": 2
+  },
+  "relaxed_scope_control": {
+    "Checked": 160,
+    "Flagged": 67,
+    "Applied": 0,
+    "Pin": 18,
+    "Unknown": 49,
+    "Stale": 0,
+    "Other": 0,
+    "RootsFlagged": 4,
+    "Routes": {
+      "check_current_eligibility": 18,
+      "reconcile_delivery": 49
+    }
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "after_second_pass": {
+    "Checked": 6,
+    "Flagged": 5,
+    "Applied": 0,
+    "Pin": 0,
+    "Unknown": 5,
+    "Stale": 0,
+    "Other": 0,
+    "RootsFlagged": 1,
+    "Routes": {
+      "reconcile_delivery": 5
+    }
+  },
+  "independent_branch": {
+    "Checked": 20,
+    "Flagged": 7,
+    "Applied": 0,
+    "Pin": 0,
+    "Unknown": 7,
+    "Stale": 0,
+    "Other": 0,
+    "RootsFlagged": 1,
+    "Routes": {
+      "reconcile_delivery": 7
+    }
+  },
+  "recorded": {
+    "applied/ok": 3,
+    "depth_1": 11,
+    "depth_2": 6,
+    "expand/applied": 1,
+    "outbox": 20,
+    "proposed": 20,
+    "rejected/unknown_result": 17,
+    "roots": 1,
+    "start_verification/applied": 2,
+    "taper_model/rejected": 17
+  },
+  "relaxed_scope_control": {
+    "Checked": 20,
+    "Flagged": 14,
+    "Applied": 0,
+    "Pin": 0,
+    "Unknown": 14,
+    "Stale": 0,
+    "Other": 0,
+    "RootsFlagged": 1,
+    "Routes": {
+      "reconcile_delivery": 14
+    }
+  }
+}

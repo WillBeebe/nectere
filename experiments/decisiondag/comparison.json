@@ -1,0 +1,85 @@
+{
+  "arms": {
+    "adaptive": {
+      "Actions": 61,
+      "Lookups": 113,
+      "Flags": 34,
+      "Applied": 0,
+      "Pin": 0,
+      "Unknown": 34,
+      "Stale": 0
+    },
+    "fixed": {
+      "Actions": 61,
+      "Lookups": 122,
+      "Flags": 34,
+      "Applied": 0,
+      "Pin": 0,
+      "Unknown": 34,
+      "Stale": 0
+    },
+    "kind": {
+      "Actions": 61,
+      "Lookups": 0,
+      "Flags": 49,
+      "Applied": 0,
+      "Pin": 0,
+      "Unknown": 49,
+      "Stale": 0
+    },
+    "learned": {
+      "Actions": 61,
+      "Lookups": 89,
+      "Flags": 34,
+      "Applied": 0,
+      "Pin": 0,
+      "Unknown": 34,
+      "Stale": 0
+    },
+    "one": {
+      "Actions": 61,
+      "Lookups": 0,
+      "Flags": 0,
+      "Applied": 0,
+      "Pin": 0,
+      "Unknown": 0,
+      "Stale": 0
+    },
+    "two": {
+      "Actions": 61,
+      "Lookups": 61,
+      "Flags": 9,
+      "Applied": 0,
+      "Pin": 0,
+      "Unknown": 9,
+      "Stale": 0
+    }
+  },
+  "evaluation": {
+    "applied/ok": 12,
+    "depth_1": 40,
+    "depth_2": 9,
+    "expand/applied": 6,
+    "outbox": 61,
+    "proposed": 61,
+    "rejected/unknown_result": 49,
+    "roots": 1,
+    "start_verification/applied": 6,
+    "taper_model/rejected": 49
+  },
+  "train": {
+    "applied/ok": 48,
+    "depth_1": 124,
+    "depth_2": 81,
+    "expand/applied": 29,
+    "outbox": 194,
+    "proposed": 194,
+    "rejected/pin_protected": 22,
+    "rejected/unknown_result": 122,
+    "roots": 6,
+    "stale/stale_workforce_revision": 2,
+    "start_verification/applied": 19,
+    "taper_model/rejected": 144,
+    "taper_model/stale": 2
+  }
+}

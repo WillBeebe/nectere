@@ -1,0 +1,44 @@
+{
+  "observed": {
+    "actions": 61,
+    "lookups": 113,
+    "second_lookups": 52,
+    "reconcile": 9,
+    "recheck": 0,
+    "changed_scope": 25,
+    "flagged_applied": 0,
+    "flagged_unknown": 34,
+    "flagged_pin": 0,
+    "flagged_other": 0,
+    "cold_resets": 0,
+    "elapsed_ns": 296692
+  },
+  "synthetic_all_unknowns_apply": {
+    "actions": 61,
+    "lookups": 113,
+    "second_lookups": 52,
+    "reconcile": 0,
+    "recheck": 0,
+    "changed_scope": 0,
+    "flagged_applied": 0,
+    "flagged_unknown": 0,
+    "flagged_pin": 0,
+    "flagged_other": 0,
+    "cold_resets": 0,
+    "elapsed_ns": 255481
+  },
+  "synthetic_every_third_unknown_applies": {
+    "actions": 61,
+    "lookups": 113,
+    "second_lookups": 52,
+    "reconcile": 6,
+    "recheck": 0,
+    "changed_scope": 21,
+    "flagged_applied": 12,
+    "flagged_unknown": 15,
+    "flagged_pin": 0,
+    "flagged_other": 0,
+    "cold_resets": 0,
+    "elapsed_ns": 335683
+  }
+}
