@@ -633,6 +633,7 @@ func main() {
 		closeEarly()
 		log.Fatalf("init Nexum swarm manager: %v", err)
 	}
+	swarmMgr.RetireChildCreation()
 	if regErr := swarmMgr.LoadAgentRegistry(pluginRoot); regErr != nil {
 		log.Printf("[dag-runner] warning: load agent registry from %q failed: %v", pluginRoot, regErr)
 	}

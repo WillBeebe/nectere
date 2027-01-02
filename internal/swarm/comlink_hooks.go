@@ -1019,6 +1019,9 @@ func ValidateRemoteGuidedReview(requested bool) error {
 // ValidateRemoteChildReview also covers dispatches with no parent task name,
 // which do not go through RegisterRemoteDelegatedChild.
 func (m *Manager) ValidateRemoteChildReview(parentSwarmID string) error {
+	if m.ChildCreationRetired() {
+		return ErrChildCreationRetired
+	}
 	parent, err := m.getLiveRaw(parentSwarmID)
 	if err != nil {
 		return err
@@ -1066,6 +1069,9 @@ func (m *Manager) setComlinkDelegatedChild(parentSwarmID, parentTaskName, childI
 
 // RegisterRemoteDelegatedChild binds an active remote Comlink child swarm ID onto parentTaskName.
 func (m *Manager) RegisterRemoteDelegatedChild(parentSwarmID, parentTaskName, childSwarmID string) error {
+	if m.ChildCreationRetired() {
+		return ErrChildCreationRetired
+	}
 	if m == nil {
 		return errors.New("swarm manager unavailable")
 	}

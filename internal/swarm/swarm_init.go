@@ -139,6 +139,9 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 	if parentID, isNested, nErr := m.detectNestedParentSwarm(req); nErr != nil {
 		return nil, nErr
 	} else if isNested {
+		if m.ChildCreationRetired() {
+			return nil, ErrChildCreationRetired
+		}
 		if req.Planner != "" {
 			return nil, errors.New("automatic planning requires a local root swarm")
 		}

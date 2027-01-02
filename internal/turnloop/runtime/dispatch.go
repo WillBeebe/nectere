@@ -816,6 +816,7 @@ func (s *Service) persistAndRecordActionResultLocked(ctx context.Context, dec Co
 	}
 	_ = s.index.ReconcileActionResult(dec.SwarmID, res)
 	s.recordWakeOutcomeInIndex(dec, action, res)
+	s.receiptAdvice.record(dec, action, res, s.nowUTC(res.RecordedAt))
 	_ = s.evidence.RecordActionResult(ctx, res)
 	return nil
 }
@@ -826,6 +827,7 @@ func (s *Service) persistAndRecordFencedActionResultLocked(ctx context.Context, 
 	}
 	_ = s.index.ReconcileActionResult(dec.SwarmID, res)
 	s.recordWakeOutcomeInIndex(dec, action, res)
+	s.receiptAdvice.record(dec, action, res, s.nowUTC(res.RecordedAt))
 	_ = s.evidence.RecordActionResult(ctx, res)
 	return nil
 }

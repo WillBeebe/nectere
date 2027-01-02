@@ -55,6 +55,8 @@ type swarmEvalExtras struct {
 // (elastic), and Package H (evidence) behind a serialized one-writer-per-swarm
 // lane and a durable SQLite WAL idempotent action outbox.
 type Service struct {
+	receiptAdvice receiptAdvice
+
 	outbox     *OutboxStore
 	state      StateProvider
 	actuator   Actuator
@@ -383,6 +385,7 @@ func (s *Service) Stats() ServiceStats {
 	}
 	return ServiceStats{
 		Observer:             s.observer.Stats(),
+		ReceiptAdvice:        s.receiptAdvice.snapshot(),
 		Collective:           colMetrics,
 		Deliberation:         delibMetrics,
 		TurnsProcessed:       s.turnsProcessed.Load(),
@@ -771,6 +774,9 @@ func (s *Service) evaluateCommitAndDispatchLocked(
 	}
 
 	// Project committed decision & latency into Package H evidence.Store.
+	if created {
+		s.receiptAdvice.observe(committed)
+	}
 	_ = s.evidence.RecordDecision(ctx, committed.Snapshot, committed.Batch)
 	_ = s.evidence.RecordPhaseLatency(ctx, contract.PhaseLatencySample{
 		FitToDecision: committed.Batch.EvaluationLatency,

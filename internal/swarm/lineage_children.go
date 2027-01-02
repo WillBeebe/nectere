@@ -714,6 +714,9 @@ type InitRemoteChildSwarmRequest struct {
 // InitRemoteChildSwarm verifies a signed parent DelegationGrant + GrantChain fail-closed
 // and initializes an isolated local child swarm for remote Comlink execution (used by t7b).
 func (m *Manager) InitRemoteChildSwarm(_ context.Context, req InitRemoteChildSwarmRequest) (*SwarmSnapshot, error) {
+	if m.ChildCreationRetired() {
+		return nil, ErrChildCreationRetired
+	}
 	if strings.TrimSpace(req.GoalPurpose) == "" {
 		return nil, errors.New("goal_purpose is required")
 	}

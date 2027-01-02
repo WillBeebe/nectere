@@ -474,6 +474,7 @@ type PoolPollResult struct {
 // cogitamus + adaptive deliberation counters. ExtraInferenceCalls is structurally
 // invariant at 0, and DeliberationPasses is tracked strictly separately from StaleRebases.
 type ServiceStats struct {
+	ReceiptAdvice        ReceiptAdviceStats             `json:"receipt_advice"`
 	Observer             cogito.ObserverStats           `json:"observer"`
 	Collective           collective.EvaluatorMetrics    `json:"collective"`
 	Deliberation         collective.DeliberationMetrics `json:"deliberation"`

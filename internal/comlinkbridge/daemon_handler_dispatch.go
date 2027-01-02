@@ -636,6 +636,9 @@ func (h *InboundDaemonHandler) HandleChildSwarmDispatch(
 	if err := h.requireAllowedParent(meta); err != nil {
 		return err
 	}
+	if h.swarms.ChildCreationRetired() {
+		return swarm.ErrChildCreationRetired
+	}
 	if meta.ProtoVersion == ComlinkProtoV1 {
 		return ErrRemoteParentUnsupported
 	}

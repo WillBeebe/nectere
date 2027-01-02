@@ -207,6 +207,9 @@ type Manager struct {
 	waitQueue      *swarmWaitQueue
 	chainer        *swarmFollowUpChainer
 	plannerLessons *cogitamus.LessonStore
+
+	childCreationRetired atomic.Bool
+
 	// Pointer-containing fields first so Go GC skips the scalar/mutex/atomic tail.
 	v3Accords                 atomic.Pointer[v3.V3AccordManager]
 	localAuthoritySharesOwner atomic.Pointer[v3.LocalAuthorityShares]
