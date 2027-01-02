@@ -31,5 +31,8 @@ func PlanReviewFocus(ctx context.Context, snap *SwarmSnapshot) []string {
 	if err != nil {
 		return nil
 	}
+	if ctx.Err() == nil {
+		observeReviewCoverage(snap.NexumPlanHead, branches, focus)
+	}
 	return focus
 }
